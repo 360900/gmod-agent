@@ -397,19 +397,23 @@ class SoundModelLabelsTest(unittest.TestCase):
         m.labels = ["footsteps", "gunshot", "gunshot: Deagle", "gunshot: M16", "scream"]
         m.meta = {"multilabel": True, "threshold": 0.35}
 
-        class S:
-            def __init__(self, logits):
-                self.logits = np.array([logits], np.float32)
-
-            def run(self, *_):
-                return [self.logits]
-
         def logit(p):
             return float(np.log(p / (1 - p)))
-        m.session = S([logit(0.1), logit(0.9), logit(0.6), logit(0.2), logit(0.5)])
-        self.assertEqual([n for n, _ in m.classify(np.zeros(16000, np.float32))], ["gunshot: Deagle", "scream"])
-        m.session = S([logit(0.1), logit(0.9), logit(0.3), logit(0.2), logit(0.1)])  # weapon unsure
-        self.assertEqual([n for n, _ in m.classify(np.zeros(16000, np.float32))], ["gunshot"])
+        sound = np.random.default_rng(0).normal(0, 0.1, 16000).astype(np.float32)
+        m.logits = lambda mel: np.array([logit(0.1), logit(0.9), logit(0.6), logit(0.2), logit(0.5)])
+        self.assertEqual([n for n, _ in m.classify(sound)], ["gunshot: Deagle", "scream"])
+        m.logits = lambda mel: np.array([logit(0.1), logit(0.9), logit(0.3), logit(0.2), logit(0.1)])
+        self.assertEqual([n for n, _ in m.classify(sound)], ["gunshot"])  # weapon unsure
+        self.assertEqual(m.classify(np.zeros(16000, np.float32)), [])       # silence
+
+    def test_numpy_network_layers(self):
+        from gmod_agent.soundmodel import _conv3x3, _maxpool2
+        x = np.arange(2 * 4 * 5, dtype=np.float32).reshape(2, 4, 5)
+        w = np.zeros((1, 2, 3, 3), np.float32)
+        w[0, 1, 1, 1] = 2.0  # picks channel 1, centre tap
+        self.assertTrue(np.allclose(_conv3x3(x, w, np.array([1.0], np.float32))[0], x[1] * 2 + 1))
+        self.assertEqual(_maxpool2(x).shape, (2, 2, 2))
+        self.assertEqual(float(_maxpool2(x)[0, 0, 0]), 6.0)
 
 
 class KnowledgeTest(unittest.TestCase):

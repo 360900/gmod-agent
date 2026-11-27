@@ -16,13 +16,13 @@ dependencies = [
     "evdev",
     "PyGObject",
     "sherpa-onnx>=2.0",
-    "onnxruntime",
+    "onnx",
     "vpk",
 ]
 
 [project.optional-dependencies]
 # training the sound recognizer; for a CUDA GPU use PyTorch's own index, see the README
-train = ["torch", "onnx"]
+train = ["torch"]
 
 [project.scripts]
 gmod-agent = "gmod_agent.server:main"

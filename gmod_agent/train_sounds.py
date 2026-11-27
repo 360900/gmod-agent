@@ -272,6 +272,14 @@ def train(root: Path, steps: int, batch: int, device: str, seed: int = 0) -> dic
             "second_sound_found": second_rate, "wrong_extra_labels": extra_rate,
             "trained": time.strftime("%Y-%m-%d %H:%M:%S"), "steps": steps}
     (out_dir / sm.META_FILE).write_text(json.dumps(meta, indent=1))
+    sm.convert_onnx(out_dir / sm.MODEL_FILE, out_dir / sm.WEIGHTS_FILE)
+    # the numpy version must compute exactly what the network does
+    probe = torch.randn(1, 1, sm.N_MELS, sm.FRAMES)
+    with torch.no_grad():
+        want = net(probe)[0].numpy()
+    got = sm.SoundModel.load().logits(probe[0, 0].numpy())
+    if not np.allclose(want, got, atol=1e-3):
+        raise RuntimeError(f"numpy model differs from the trained one by {np.abs(want - got).max()}")
     log.info("saved %s (%.0fs total)", out_dir / sm.MODEL_FILE, time.time() - t0)
     return meta
 

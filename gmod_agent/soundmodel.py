@@ -64,33 +64,94 @@ def features(wave: np.ndarray) -> np.ndarray:
     return (mel / 4.0 + 1.0).astype(np.float32)     # roughly -1..1
 
 
-class SoundModel:
-    def __init__(self, path: Path, meta: dict):
-        import onnxruntime as ort
+WEIGHTS_FILE = "soundmodel.npz"
 
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
-        self.session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+
+def convert_onnx(onnx_path: Path, out_path: Path) -> None:
+    """Pull the trained weights out of the ONNX export (batch norm is already folded into the
+    convolutions there) into a numpy file, so playing needs no ONNX runtime."""
+    import onnx
+    from onnx import numpy_helper
+
+    m = onnx.load(str(onnx_path))
+    init = {t.name: numpy_helper.to_array(t) for t in m.graph.initializer}
+    convs = []
+    for node in m.graph.node:
+        if node.op_type == "Conv":
+            w, b = (init[n] for n in node.input[1:3])
+            convs.append((w, b))
+    pools_after = []  # indices of convs followed by a max-pool
+    conv_i = -1
+    for node in m.graph.node:
+        if node.op_type == "Conv":
+            conv_i += 1
+        elif node.op_type == "MaxPool":
+            pools_after.append(conv_i)
+    arrays = {f"w{i}": w for i, (w, _) in enumerate(convs)} | {f"b{i}": b for i, (_, b) in enumerate(convs)}
+    np.savez(out_path, head_w=init["head.1.weight"], head_b=init["head.1.bias"],
+             pools=np.array(pools_after), n=np.array(len(convs)), **arrays)
+
+
+def _conv3x3(x: np.ndarray, w: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Same-padded 3x3 convolution of x (C, H, W) as one matrix product."""
+    c, h, wd = x.shape
+    xp = np.pad(x, ((0, 0), (1, 1), (1, 1)))
+    cols = np.lib.stride_tricks.sliding_window_view(xp, (3, 3), axis=(1, 2))   # (C, H, W, 3, 3)
+    cols = cols.transpose(1, 2, 0, 3, 4).reshape(h * wd, c * 9)
+    out = cols @ w.reshape(w.shape[0], -1).T + b                               # (H*W, Cout)
+    return out.T.reshape(w.shape[0], h, wd)
+
+
+def _maxpool2(x: np.ndarray) -> np.ndarray:
+    c, h, w = x.shape
+    x = x[:, : h // 2 * 2, : w // 2 * 2]
+    return x.reshape(c, h // 2, 2, w // 2, 2).max(axis=(2, 4))
+
+
+class SoundModel:
+    """The trained network, run in numpy (a few ms per sound on the CPU)."""
+
+    def __init__(self, weights: dict, meta: dict):
+        self.n = int(weights["n"])
+        self.convs = [(weights[f"w{i}"].astype(np.float32), weights[f"b{i}"].astype(np.float32)) for i in range(self.n)]
+        self.pools = set(int(i) for i in weights["pools"])
+        self.head_w = weights["head_w"].astype(np.float32)
+        self.head_b = weights["head_b"].astype(np.float32)
         self.labels: list[str] = meta["labels"]
         self.meta = meta
 
     @classmethod
     def load(cls) -> SoundModel | None:
         d = data_dir()
-        model, meta = d / MODEL_FILE, d / META_FILE
-        if not (model.exists() and meta.exists()):
+        weights, meta = d / WEIGHTS_FILE, d / META_FILE
+        if not meta.exists():
             return None
         try:
-            return cls(model, json.loads(meta.read_text()))
-        except Exception as exc:  # broken file or onnxruntime missing
+            if not weights.exists() and (d / MODEL_FILE).exists():
+                convert_onnx(d / MODEL_FILE, weights)
+            with np.load(weights) as z:
+                return cls(dict(z), json.loads(meta.read_text()))
+        except Exception as exc:  # missing or broken files
             log.warning("sound model unavailable: %s", exc)
             return None
+
+    def logits(self, mel: np.ndarray) -> np.ndarray:
+        x = mel[None]                                   # (1, N_MELS, FRAMES)
+        for i, (w, b) in enumerate(self.convs):
+            x = np.maximum(_conv3x3(x, w, b), 0)
+            if i in self.pools:
+                x = _maxpool2(x)
+        h = x.mean(axis=1)                              # over frequency -> (C, T)
+        h = np.concatenate([h.mean(axis=1), h.max(axis=1)])
+        return self.head_w @ h + self.head_b
 
     def classify(self, wave16k: np.ndarray, top: int = 3) -> list[tuple[str, float]]:
         """Every sound the model hears in this audio, most likely first (multi-label: a gunshot
         and footsteps at once give both). Empty when nothing is recognized."""
-        x = features(wave16k)[None, None]
-        logits = self.session.run(None, {"mel": x})[0][0]
+        wave16k = np.asarray(wave16k, np.float32)
+        if not len(wave16k) or np.abs(wave16k).max() < 1e-4:   # silence: nothing to recognize
+            return []
+        logits = self.logits(features(wave16k))
         if self.meta.get("multilabel"):
             p = 1 / (1 + np.exp(-logits))
             threshold = self.meta.get("threshold", 0.4)
