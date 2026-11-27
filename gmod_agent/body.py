@@ -132,6 +132,17 @@ class Body:
                     self._releases.pop(code, None)
             self._still_since = None
 
+    def crouch_jump(self, crouch_ms: float = 1000) -> None:
+        """Jump, then hold crouch right after (never before) to pull the legs up mid-air and
+        clear higher ledges. Crouch is released on its own; walking keys are left alone."""
+        g = self.game
+        space, ctrl = g.input.code("space"), g.input.code("ctrl")
+        g.input.tap(space, 0.03)
+        time.sleep(0.02)
+        with self._lock:
+            g.input.press(ctrl)
+            self._releases[ctrl] = time.monotonic() + crouch_ms / 1000
+
     def stop_move(self) -> None:
         with self._lock:
             for k in MOVE_KEYS:

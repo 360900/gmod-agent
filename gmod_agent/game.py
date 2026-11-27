@@ -92,6 +92,8 @@ Commands, separated by ';' or newlines, run in order. Movement and shooting keep
 background after the call returns, until you change them, so you never stand still while thinking.
   walk <keys> [ms]          hold keys (w, a, s, d, ctrl, space; join with +, e.g. w+a), optionally for ms
   stopmove                  release all movement keys
+  cjump                     crouch jump: jump, then hold crouch 1 s (reaches higher ledges; walk
+                            toward the ledge while doing it). Never in a fight: the server bans it
   shoot [ms] [every_ms]     fire for ms (default 1500, max 4000): hold the trigger, or tap every every_ms
                             for semi-automatic guns (pistol ~380, deagle ~600, rifle ~1500)
   stopshoot / stop          stop firing / stop firing and moving
@@ -454,6 +456,9 @@ class Game:
             ms = f(1)
             self.body.walk(a[0].split("+"), ms)
             return f"walking {a[0]}" + (f" for {ms:g} ms" if ms else "")
+        if op == "cjump":
+            self.body.crouch_jump(min(f(0, 1000.0), 2000))
+            return "crouch jump"
         if op == "stopmove":
             self.body.stop_move()
             return "stopped moving"

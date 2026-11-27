@@ -204,6 +204,21 @@ class CommandTest(unittest.TestCase):
         self.assertAlmostEqual(sum(t[0] for t in g.input.turns), 360, places=6)
         self.assertIn("back where it was", lines[0])
 
+    def test_crouch_jump_crouches_after_jumping(self):
+        g = make_game()
+        order = []
+        g.input.tap = lambda code, hold=0.03: order.append(("tap", code))
+        press = g.input.press
+        g.input.press = lambda code: (order.append(("press", code)), press(code))
+        g.run_commands("walk w; cjump")
+        space, ctrl = g.input.code("space"), g.input.code("ctrl")
+        self.assertLess(order.index(("tap", space)), order.index(("press", ctrl)))   # jump first
+        self.assertIn(ctrl, g.input.held)
+        g.body._releases[ctrl] = 0                    # time passes ...
+        g.body._motor_tick()
+        self.assertNotIn(ctrl, g.input.held)          # ... crouch let go by itself
+        self.assertIn(g.input.code("w"), g.input.held)  # still walking
+
     def test_errors_stop_the_batch(self):
         g = make_game()
         lines, _ = g.run_commands("tap nosuchkey; aim 10")
