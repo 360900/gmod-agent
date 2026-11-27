@@ -39,6 +39,8 @@ class Config:
     focus_guard: bool = True
     listen: bool = True
     speak: bool = True
+    hear_voice: bool = True    # also play the model's voice on the user's default output
+    player_name: str = ""      # the in-game name, so the model recognizes itself
     speech_model_dir: Path | None = None
     instincts: bool = True
     compact: str = "auto"      # what to do at each round boundary: auto | opencode | none | a shell command
@@ -151,7 +153,7 @@ class Game:
                 self.listener = audio.Listener(self.analyzer, self.links)
                 self.listener.start()
             if self.cfg.speak:
-                self.speaker = audio.Speaker(self.links)
+                self.speaker = audio.Speaker(self.links, monitor=self.cfg.hear_voice)
                 self.speaker.start()
             time.sleep(0.3)
             self.links.sync()
@@ -198,7 +200,17 @@ class Game:
             self.events.add("system", f"Calibration applied: yaw x{cal.get('yaw_scale', 1):.4f}, "
                                       f"pitch x{cal.get('pitch_scale', 1):.4f}")
 
+    def open_overlay(self, url: str) -> None:
+        from . import overlay
+
+        overlay.close(getattr(self, "overlay_proc", None), self.focus)
+        self.overlay_proc = overlay.launch(url, self.focus)
+
     def stop(self) -> None:
+        if getattr(self, "overlay_proc", None):
+            from . import overlay
+
+            overlay.close(self.overlay_proc, self.focus)
         for part in (self.speaker, self.listener, self.links):
             if part:
                 part.stop()
@@ -214,6 +226,8 @@ class Game:
 
     # guards -------------------------------------------------------------------------
     def _on_focus(self, focused: bool) -> None:
+        if not hasattr(self, "body"):
+            return  # still starting up: nothing is held yet
         if not focused:
             self.body.stop_all()
             self.input.release_all()

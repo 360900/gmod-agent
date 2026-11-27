@@ -35,6 +35,8 @@ def _prompt(port: int) -> str:
     except (urllib.error.URLError, OSError, ValueError):
         b = {"notes": [], "round": 0}
     extra = []
+    if b.get("name"):
+        extra.append(f"Your in-game name is \"{b['name']}\".")
     if b.get("round"):
         extra.append(f"This is a fresh session for a new round: earlier rounds were played in "
                      f"previous sessions (round boundary #{b['round']}).")
@@ -103,13 +105,25 @@ class Runner:
             except (urllib.error.URLError, OSError, ValueError):
                 time.sleep(2)
 
+    def daemon_up(self) -> bool:
+        try:
+            _get(self.port, "/api/briefing")
+            return True
+        except (urllib.error.URLError, OSError, ValueError):
+            return False
+
     def heartbeat(self) -> None:
+        """Also ends the session when the daemon goes away: without its tools the model can
+        only flail. The main loop starts a new one once the daemon is back."""
+        down_since = None
         while not self.stopping:
-            try:
-                _get(self.port, "/api/briefing")
-            except (urllib.error.URLError, OSError, ValueError):
-                pass
-            time.sleep(3)
+            if self.daemon_up():
+                down_since = None
+            else:
+                down_since = down_since or time.monotonic()
+                if time.monotonic() - down_since > 5 and self.proc and self.proc.poll() is None:
+                    self.restart("daemon went away")
+            time.sleep(2)
 
     def restart(self, reason: str) -> None:
         self.restart_reason = reason
@@ -125,6 +139,10 @@ class Runner:
         threading.Thread(target=self.watch_rounds, daemon=True).start()
         threading.Thread(target=self.heartbeat, daemon=True).start()
         while not self.stopping:
+            if not self.daemon_up():
+                print("[gmod-agent play] waiting for the daemon ...", flush=True)
+                while not self.stopping and not self.daemon_up():
+                    time.sleep(2)
             prompt = _prompt(self.port)
             cmd = (_claude_cmd(self.port, self.model, prompt) if self.client == "claude"
                    else _opencode_cmd(self.model, prompt))

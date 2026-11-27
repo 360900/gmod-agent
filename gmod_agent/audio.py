@@ -77,18 +77,24 @@ class LinkKeeper(threading.Thread):
         self.app = re.compile(app_pattern, re.I)
         self.interval = interval
         self.rules: list[tuple[str, str, str]] = []  # (our node name, game media.class, "in"/"out")
+        self.monitors: list[str] = []                # our nodes also played on the default output
         self.status: dict[str, int] = {}
         self._stop = threading.Event()
 
     def add(self, our_node: str, game_class: str, game_side_direction: str) -> None:
         self.rules.append((our_node, game_class, game_side_direction))
 
+    def add_monitor(self, our_node: str) -> None:
+        self.monitors.append(our_node)
+
     def sync(self) -> None:
         try:
-            nodes, ports, links = _nodes_ports(pw_dump())
+            dump = pw_dump()
+            nodes, ports, links = _nodes_ports(dump)
         except (subprocess.SubprocessError, OSError, json.JSONDecodeError) as exc:
             log.warning("pw-dump failed: %s", exc)
             return
+        self._sync_monitors(dump, nodes, ports, links)
         for our_name, game_class, game_dir in self.rules:
             ours = [i for i, p in nodes.items() if p.get("node.name") == our_name]
             games = [i for i, p in nodes.items()
@@ -108,6 +114,32 @@ class LinkKeeper(threading.Thread):
                             subprocess.run(["pw-link", str(pair[0]), str(pair[1])], capture_output=True, timeout=3)
             self.status[our_name] = count
         return
+
+    def _sync_monitors(self, dump, nodes, ports, links) -> None:
+        """Link our playback nodes to the default output (followed as the user switches it),
+        and drop links to outputs that are no longer the default."""
+        if not self.monitors:
+            return
+        default = None
+        for o in dump:
+            if o.get("type", "").endswith("Metadata") and (o.get("props") or {}).get("metadata.name") == "default":
+                for m in o.get("metadata") or []:
+                    if m.get("key") == "default.audio.sink":
+                        val = m.get("value")
+                        default = val.get("name") if isinstance(val, dict) else None
+        sinks = {i for i, p in nodes.items() if p.get("media.class") == "Audio/Sink"}
+        target = next((i for i in sinks if nodes[i].get("node.name") == default), None)
+        for our_name in self.monitors:
+            for o in (i for i, p in nodes.items() if p.get("node.name") == our_name):
+                outs = _ports_of(ports, o, "out")
+                for out_port in outs.values():
+                    for sink in sinks:
+                        for ch, in_port in _ports_of(ports, sink, "in").items():
+                            linked = (out_port, in_port) in links
+                            if sink == target and ch in ("FL", "FR", "MONO") and not linked:
+                                subprocess.run(["pw-link", str(out_port), str(in_port)], capture_output=True, timeout=3)
+                            elif sink != target and linked:
+                                subprocess.run(["pw-link", "-d", str(out_port), str(in_port)], capture_output=True, timeout=3)
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -345,9 +377,11 @@ class Speaker:
 
     NODE = "gmod-agent-voice"
 
-    def __init__(self, links: LinkKeeper, rate: int = RATE):
+    def __init__(self, links: LinkKeeper, rate: int = RATE, monitor: bool = True):
         self.rate = rate
         links.add(self.NODE, "Stream/Input/Audio", "in")
+        if monitor:
+            links.add_monitor(self.NODE)
         self.links = links
         self.proc: subprocess.Popen | None = None
         self._lock = threading.Lock()

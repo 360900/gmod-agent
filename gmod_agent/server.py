@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import re
 import signal
 import threading
@@ -65,7 +66,11 @@ call wait_for_focus.
 
 def build(game: Game) -> MCPServer:
     width = game.cfg.image_width
-    mcp = MCPServer("gmod-agent", instructions=INSTRUCTIONS.replace("{width}", str(width)))
+    instructions = INSTRUCTIONS.replace("{width}", str(width))
+    if game.cfg.player_name:
+        instructions = (f"Your in-game name is \"{game.cfg.player_name}\": that is you in chat, kill messages, "
+                        f"the scoreboard and when players address you by voice.\n\n") + instructions
+    mcp = MCPServer("gmod-agent", instructions=instructions)
 
     def result(lines: list[str], image: bytes | None, snaps: list[bytes] | None = None):
         game.last_call = time.monotonic()
@@ -243,6 +248,10 @@ def build(game: Game) -> MCPServer:
     async def index(_: Request) -> Response:
         return FileResponse(WEB_DIR / "index.html")
 
+    @mcp.custom_route("/gmod-agent-overlay", methods=["GET"])
+    async def overlay_page(_: Request) -> Response:
+        return FileResponse(WEB_DIR / "index.html")
+
     @mcp.custom_route("/assets/{name}", methods=["GET"])
     async def asset(request: Request) -> Response:
         path = (WEB_DIR / request.path_params["name"]).resolve()
@@ -341,7 +350,17 @@ def build(game: Game) -> MCPServer:
     async def briefing(_: Request) -> Response:
         """For the runner: notes for a fresh session; also its heartbeat."""
         game.runner_seen = time.monotonic()
-        return JSONResponse({"notes": game.notes, "round": game.round_no, "client": game.client_name})
+        return JSONResponse({"notes": game.notes, "round": game.round_no, "client": game.client_name,
+                             "name": game.cfg.player_name})
+
+    @mcp.custom_route("/api/overlay", methods=["POST"])
+    async def open_overlay(request: Request) -> Response:
+        base = f"{request.url.scheme}://{request.url.netloc}/"
+        try:
+            await anyio.to_thread.run_sync(game.open_overlay, base)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return JSONResponse({"ok": True})
 
     @mcp.custom_route("/api/pause", methods=["POST"])
     async def pause(request: Request) -> Response:
@@ -441,6 +460,7 @@ def main() -> None:
     p.add_argument("--sensitivity", type=float, help="mouse sensitivity (default: from the game config)")
     p.add_argument("--image-width", type=int, default=Config.image_width)
     p.add_argument("--ptt-key", default=Config.ptt_key, help="push-to-talk key bound to +voicerecord")
+    p.add_argument("--name", help="your in-game name, so the model recognizes itself (remembered)")
     p.add_argument("--keyboard-layout", help="XKB layout for typing chat, e.g. de or fr(azerty) (default: detected)")
     p.add_argument("--no-focus-guard", action="store_true", help="send input even if the game is not focused")
     p.add_argument("--no-instincts", action="store_true", help="disable the fast local reactions")
@@ -449,14 +469,26 @@ def main() -> None:
                         "session via `gmod-agent play`), opencode, none, or a shell command")
     p.add_argument("--no-listen", action="store_true")
     p.add_argument("--no-speak", action="store_true")
+    p.add_argument("--no-hear-voice", action="store_true",
+                   help="don't play the model's voice on your own speakers or headphones")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    cfg = Config(game_dir=args.game_dir, window_class=args.window_class, fov=args.fov,
+    from .capture import state_dir
+
+    settings_file = state_dir() / "settings.json"
+    try:
+        settings = json.loads(settings_file.read_text())
+    except (OSError, ValueError):
+        settings = {}
+    if args.name is not None:
+        settings["name"] = args.name
+        settings_file.write_text(json.dumps(settings, indent=2))
+    cfg = Config(game_dir=args.game_dir, player_name=settings.get("name", ""), window_class=args.window_class, fov=args.fov,
                  sensitivity=args.sensitivity, image_width=args.image_width, ptt_key=args.ptt_key,
                  keyboard_layout=args.keyboard_layout, instincts=not args.no_instincts,
-                 compact=args.compact,
+                 compact=args.compact, hear_voice=not args.no_hear_voice,
                  focus_guard=not args.no_focus_guard, listen=not args.no_listen, speak=not args.no_speak)
     game = Game(cfg)
     game.start()
@@ -486,6 +518,10 @@ def main() -> None:
     finally:
         game.stop()
         log.info("Stopped; all keys released.")
+        logging.shutdown()
+        # Tool calls blocked in worker threads (wait_for_focus can wait minutes) would keep
+        # the process alive; everything is cleaned up by now.
+        os._exit(0)
 
 
 if __name__ == "__main__":
