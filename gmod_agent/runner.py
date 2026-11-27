@@ -1,0 +1,172 @@
+"""`gmod-agent play`: keep a model playing, with a fresh context every round.
+
+Starts Claude Code (`claude -p`) or opencode (`opencode run`) against the running daemon and
+restarts it whenever it stops. With Claude Code, which can't be compacted from outside, it
+also starts a fresh session at every round end, handing over the notes the model saved with
+remember(). opencode sessions are compacted in place by the daemon instead.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+PROMPT_FILE = Path(__file__).resolve().parent / "knowledge" / "play.md"
+
+
+def _get(port: int, path: str) -> dict:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as r:
+        return json.loads(r.read())
+
+
+def _prompt(port: int) -> str:
+    base = PROMPT_FILE.read_text() if PROMPT_FILE.exists() else "Play Garry's Mod through the gmod tools."
+    try:
+        b = _get(port, "/api/briefing")
+    except (urllib.error.URLError, OSError, ValueError):
+        b = {"notes": [], "round": 0}
+    extra = []
+    if b.get("round"):
+        extra.append(f"This is a fresh session: earlier rounds were played in previous sessions "
+                     f"(round boundary #{b['round']}). Skip reading the whole guide again; use "
+                     f"guide(topic) when you need something.")
+    if b.get("notes"):
+        extra.append("Your notes from earlier rounds:\n" + "\n".join(f"- {n}" for n in b["notes"]))
+    return base + ("\n\n" + "\n\n".join(extra) if extra else "")
+
+
+def _claude_cmd(port: int, model: str | None, prompt: str) -> list[str]:
+    mcp = {"mcpServers": {"gmod": {"type": "http", "url": f"http://127.0.0.1:{port}/mcp"}}}
+    # Only the game tools: no shell, files or web for a model that is playing a game.
+    cmd = ["claude", "-p", prompt, "--mcp-config", json.dumps(mcp), "--strict-mcp-config", "--tools", "",
+           "--allowedTools", "mcp__gmod__*", "ToolSearch",
+           "--output-format", "stream-json", "--verbose"]
+    if model:
+        cmd += ["--model", model]
+    return cmd
+
+
+def _opencode_cmd(model: str | None, prompt: str) -> list[str]:
+    cmd = ["opencode", "run", "--agent", "gmod", "--title", "gmod-agent"]
+    if model:
+        cmd += ["--model", model]
+    return cmd + [prompt]
+
+
+def _show_claude(line: str) -> None:
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        return
+    if msg.get("type") != "assistant":
+        return
+    for part in msg.get("message", {}).get("content", []):
+        if part.get("type") == "text" and part.get("text", "").strip():
+            print("  " + part["text"].strip().replace("\n", " ")[:200], flush=True)
+        elif part.get("type") == "tool_use":
+            args = part.get("input", {})
+            short = args.get("commands") or args.get("text") or args.get("note") or args.get("topic") or ""
+            print(f"  -> {part.get('name', '').removeprefix('mcp__gmod__')} {str(short)[:120]}", flush=True)
+
+
+class Runner:
+    def __init__(self, client: str, port: int, model: str | None):
+        self.client, self.port, self.model = client, port, model
+        self.proc: subprocess.Popen | None = None
+        self.restart_reason = ""
+        self.stopping = False
+
+    def watch_rounds(self) -> None:
+        """Follow the daemon's events; restart Claude Code with a fresh context on compaction."""
+        cursor = 0
+        while not self.stopping:
+            try:
+                req = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/events?after={cursor}", timeout=30)
+                for raw in req:
+                    if self.stopping:
+                        return
+                    line = raw.decode().strip()
+                    if not line.startswith("data: "):
+                        continue
+                    for ev in json.loads(line[6:]):
+                        cursor = max(cursor, ev["id"])
+                        if ev["data"].get("compact") and self.client == "claude":
+                            self.restart("new round: fresh context")
+            except (urllib.error.URLError, OSError, ValueError):
+                time.sleep(2)
+
+    def heartbeat(self) -> None:
+        while not self.stopping:
+            try:
+                _get(self.port, "/api/briefing")
+            except (urllib.error.URLError, OSError, ValueError):
+                pass
+            time.sleep(3)
+
+    def restart(self, reason: str) -> None:
+        self.restart_reason = reason
+        p = self.proc
+        if p and p.poll() is None:
+            p.send_signal(signal.SIGINT)
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    def run(self) -> None:
+        threading.Thread(target=self.watch_rounds, daemon=True).start()
+        threading.Thread(target=self.heartbeat, daemon=True).start()
+        while not self.stopping:
+            prompt = _prompt(self.port)
+            cmd = (_claude_cmd(self.port, self.model, prompt) if self.client == "claude"
+                   else _opencode_cmd(self.model, prompt))
+            print(f"[gmod-agent play] starting {self.client}"
+                  + (f" ({self.restart_reason})" if self.restart_reason else ""), flush=True)
+            self.restart_reason = ""
+            started = time.monotonic()
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                         cwd=Path(__file__).resolve().parent.parent)
+            for line in self.proc.stdout:
+                if self.client == "claude":
+                    _show_claude(line)
+                else:
+                    print("  " + line.rstrip()[:200], flush=True)
+            self.proc.wait()
+            if self.stopping:
+                break
+            if not self.restart_reason:
+                self.restart_reason = f"{self.client} exited with {self.proc.returncode}"
+                if time.monotonic() - started < 10:
+                    time.sleep(5)  # failing fast: don't spin
+
+
+def main(argv: list[str]) -> None:
+    p = argparse.ArgumentParser(prog="gmod-agent play",
+                                description="Keep a model playing through the running daemon, fresh context every round.")
+    p.add_argument("--client", choices=["claude", "opencode"], default="claude")
+    p.add_argument("--model", help="e.g. haiku or sonnet (claude), opencode-go/deepseek-v4.1-flash (opencode)")
+    p.add_argument("--port", type=int, default=8765)
+    args = p.parse_args(argv)
+    exe = "claude" if args.client == "claude" else "opencode"
+    if not shutil.which(exe):
+        raise SystemExit(f"{exe} is not installed")
+    try:
+        _get(args.port, "/api/briefing")
+    except (urllib.error.URLError, OSError) as exc:
+        raise SystemExit(f"The daemon isn't running on port {args.port} ({exc}). Start `gmod-agent` first.")
+    runner = Runner(args.client, args.port, args.model)
+    try:
+        runner.run()
+    except KeyboardInterrupt:
+        runner.stopping = True
+        runner.restart("stopping")
+        print("\n[gmod-agent play] stopped", file=sys.stderr)

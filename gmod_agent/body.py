@@ -1,0 +1,313 @@
+"""The fast loop that runs between model turns.
+
+The model sets intent (walk, shoot, turn) and these keep going in the background until it
+changes them. Instincts react within ~100 ms without the model: facing sounds that matter,
+resolving front/back ambiguity, reloading when the clip runs dry, stopping when blocked.
+Choosing targets and aiming at players stays with the model.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import audio
+
+log = logging.getLogger(__name__)
+
+MOVE_KEYS = ("w", "a", "s", "d", "ctrl", "space")
+
+# Vanilla TTT HUD geometry (cl_hud.lua), in window pixels from the bottom-left corner.
+HUD_MARGIN = 10
+HEALTH_ROW = 90 - 13      # health bar: y = H - 90 .. H - 65; sample its middle
+AMMO_ROW = 55 - 13        # ammo bar:   y = H - 55 .. H - 30
+BAR_X0, BAR_X1 = 20, 250
+ROLE_ROW = 118            # role box above the info panel
+ROLE_X0, ROLE_X1 = 150, 176
+ROLE_COLORS = {"traitor": (200, 25, 25), "innocent": (25, 200, 25), "detective": (25, 25, 200),
+               "none": (100, 100, 100)}
+
+
+@dataclass
+class Hud:
+    role: str | None = None      # traitor | innocent | detective | ghost | none (no active round)
+    hp: int | None = None
+    ammo: float | None = None    # clip fraction 0..1; None = no ammo bar (melee, no weapon)
+    t: float = 0.0
+
+    def text(self) -> str:
+        parts = []
+        if self.role == "ghost":
+            parts.append("DEAD (ghost deathmatch)")
+        elif self.role == "none":
+            parts.append("no active round")
+        elif self.role:
+            parts.append(self.role.upper() if self.role == "traitor" else self.role.capitalize())
+        if self.hp is not None:
+            parts.append(f"HP {self.hp}")
+        if self.ammo is not None:
+            parts.append("clip EMPTY" if self.ammo <= 0.01 else f"clip {self.ammo:.0%}")
+        return " | ".join(parts)
+
+
+def _close(px: np.ndarray, rgb: tuple[int, int, int], tol: int) -> np.ndarray:
+    return (np.abs(px.astype(np.int16) - np.array(rgb, np.int16)) <= tol).all(axis=-1)
+
+
+def read_hud(frame) -> Hud:
+    """Read role, health and clip from the vanilla TTT HUD. Fields stay None when the HUD
+    isn't where vanilla draws it (custom HUD, spectating, menus)."""
+    w, h = frame.size
+    if h < 200 or w < 400:
+        return Hud(t=time.monotonic())
+    strip = np.asarray(frame.crop((0, h - 140, 260, h)))
+    sh = strip.shape[0]
+
+    def bar(row: int, fill, bg, tol=40):
+        line = strip[sh - row, BAR_X0:BAR_X1]
+        fill_px = _close(line, fill, tol)
+        bg_px = _close(line, bg, 45)
+        if fill_px.sum() + bg_px.sum() < 0.5 * len(line):
+            return None  # no bar here
+        idx = np.nonzero(fill_px)[0]
+        return 0.0 if len(idx) == 0 else (idx[-1] + 1) / len(line)
+
+    hp_frac = bar(HEALTH_ROW, (200, 50, 50), (100, 25, 25))
+    ammo = bar(AMMO_ROW, (205, 155, 0), (20, 20, 5))
+    role = None
+    patch = strip[sh - ROLE_ROW - 3: sh - ROLE_ROW + 3, ROLE_X0:ROLE_X1].reshape(-1, 3).mean(0)
+    best = min(ROLE_COLORS, key=lambda k: np.abs(patch - ROLE_COLORS[k]).sum())
+    if np.abs(patch - ROLE_COLORS[best]).sum() < 120:
+        role = best
+    if role is not None and _desaturated(frame):
+        # Dead players on some servers play "ghost deathmatch": the world turns grey and the
+        # role box reuses a role colour, so it says nothing about this round's role.
+        role = "ghost"
+    return Hud(role=role if hp_frac is not None else None,
+               hp=None if hp_frac is None else round(hp_frac * 100),
+               ammo=ammo if hp_frac is not None else None, t=time.monotonic())
+
+
+def _desaturated(frame) -> bool:
+    w, h = frame.size
+    centre = np.asarray(frame.crop((w // 4, h // 6, w * 3 // 4, h * 3 // 4)).resize((128, 72)), np.int16)
+    colourful = (centre.max(-1) - centre.min(-1)) > 16
+    return colourful.mean() < 0.02
+
+
+class Body:
+    def __init__(self, game, instincts: bool = True):
+        self.game = game
+        self.instincts = instincts
+        self.hud = Hud()
+        self._lock = threading.RLock()
+        self._releases: dict[int, float] = {}   # key code -> release time
+        self._fire: dict | None = None           # {"until", "interval", "next"}
+        self.last_model_aim = 0.0
+        self.last_instinct_turn = 0.0
+        self._verify: dict | None = None         # pending front/back check after a turn
+        self._last_gunshot: tuple[float, float] | None = None  # (time, bearing)
+        self._still_since: float | None = None
+        self._prev_small: np.ndarray | None = None
+        self.walking_blocked = False
+        self.in_round = False          # a role was shown since the last round boundary
+        self.last_round_boundary = 0.0
+
+    # background actions -------------------------------------------------------------
+    def walk(self, keys: list[str], ms: float | None) -> None:
+        with self._lock:
+            for k in keys:
+                code = self.game.input.code(k)
+                self.game.input.press(code)
+                if ms:
+                    self._releases[code] = time.monotonic() + ms / 1000
+                else:
+                    self._releases.pop(code, None)
+            self._still_since = None
+
+    def stop_move(self) -> None:
+        with self._lock:
+            for k in MOVE_KEYS:
+                code = self.game.input.code(k)
+                self._releases.pop(code, None)
+                self.game.input.release(code)
+
+    def shoot(self, ms: float, interval_ms: float) -> None:
+        """Fire for ms: hold attack (automatic weapons) or tap every interval_ms (semi-auto)."""
+        with self._lock:
+            until = time.monotonic() + min(ms, 4000) / 1000
+            attack = self.game.input.code("mouse1")
+            if interval_ms <= 0:
+                self.game.input.press(attack)
+                self._fire = {"until": until, "interval": 0, "next": 0}
+            else:
+                self._fire = {"until": until, "interval": max(0.05, interval_ms / 1000), "next": 0}
+
+    def stop_shoot(self) -> None:
+        with self._lock:
+            if self._fire is not None:
+                self._fire = None
+                self.game.input.release(self.game.input.code("mouse1"))
+
+    @property
+    def shooting(self) -> bool:
+        return self._fire is not None
+
+    def stop_all(self) -> None:
+        self.stop_shoot()
+        self.stop_move()
+
+    def walking(self) -> list[str]:
+        held = self.game.input.held
+        return [k for k in ("w", "a", "s", "d") if self.game.input.code(k) in held]
+
+    # loop ---------------------------------------------------------------------------
+    def start(self) -> None:
+        threading.Thread(target=self._motor_loop, daemon=True, name="body-motor").start()
+        threading.Thread(target=self._vision_loop, daemon=True, name="body-vision").start()
+
+    def _motor_loop(self) -> None:
+        while True:
+            time.sleep(0.005)
+            try:
+                self._motor_tick()
+            except Exception:
+                log.exception("motor tick")
+
+    def _motor_tick(self) -> None:
+        now = time.monotonic()
+        inp = self.game.input
+        with self._lock:
+            for code, t in list(self._releases.items()):
+                if now >= t:
+                    del self._releases[code]
+                    inp.release(code)
+            f = self._fire
+            if f is not None:
+                if now >= f["until"] or not self.game.input_allowed():
+                    self.stop_shoot()
+                elif f["interval"] and now >= f["next"]:
+                    inp.tap(inp.code("mouse1"), 0.02)
+                    f["next"] = now + f["interval"]
+
+    def _vision_loop(self) -> None:
+        while True:
+            time.sleep(0.1)
+            try:
+                self._vision_tick()
+            except Exception:
+                log.exception("vision tick")
+
+    def _vision_tick(self) -> None:
+        g = self.game
+        frame = g.capture.frame(timeout=0.2)
+        hud = read_hud(frame)
+        prev = self.hud
+        self.hud = hud
+        now = time.monotonic()
+        self._round_tick(hud.role, now)
+        if hud.role != prev.role and hud.role is not None and prev.t:
+            names = {"none": "round not active", "traitor": "you are a TRAITOR", "innocent": "you are Innocent",
+                     "detective": "you are a Detective", "ghost": "you are dead (ghost deathmatch)"}
+            g.events.add("status", f"Role: {names[hud.role]}", role=hud.role)
+        if hud.hp is not None and prev.hp is not None and hud.hp < prev.hp - 1:
+            dmg = prev.hp - hud.hp
+            g.events.add("hit", f"took {dmg} damage, HP {hud.hp}", damage=dmg, hp=hud.hp)
+            self._on_hit()
+        if hud.hp == 0 and prev.hp:
+            self.stop_all()
+        # clip ran dry while shooting: stop and reload, like anyone would
+        if self.instincts and self.shooting and hud.ammo is not None and hud.ammo <= 0.01:
+            self.stop_shoot()
+            if g.input_allowed():
+                g.input.tap(g.input.code("r"), 0.04)
+                g.events.add("instinct", "clip empty: stopped shooting and reloaded")
+        self._check_blocked(frame, now)
+
+    def _round_tick(self, role: str | None, now: float) -> None:
+        """Round boundary: the grey "no active round" box (round over, then preparing) after a
+        round we took part in. Debounced to one boundary per round."""
+        if role in ("traitor", "innocent", "detective", "ghost"):
+            self.in_round = True
+        elif role == "none" and self.in_round and now - self.last_round_boundary > 60:
+            self.in_round = False
+            self.last_round_boundary = now
+            self.game.on_round_boundary()
+
+    def _check_blocked(self, frame, now: float) -> None:
+        """Walking forward but the view doesn't change: we're pressed against something."""
+        small = np.asarray(frame.convert("L").resize((96, 54)), np.float32)[10:44, 24:72]
+        prev, self._prev_small = self._prev_small, small
+        if prev is None or not self.walking() or not self.instincts:
+            self._still_since = None
+            return
+        if now - max(self.last_model_aim, self.last_instinct_turn) < 0.5:
+            self._still_since = None
+            return
+        if np.abs(small - prev).mean() < 0.6:
+            self._still_since = self._still_since or now
+            if now - self._still_since > 1.2:
+                self.stop_move()
+                self._still_since = None
+                self.game.events.add("instinct", "walking but not moving (blocked): stopped walking")
+        else:
+            self._still_since = None
+
+    # sound instincts ------------------------------------------------------------------
+    THREATS = {"gunshot": -34.0, "explosion": -34.0, "scream": -30.0, "pain": -28.0,
+               "footsteps": -30.0, "beeping": -40.0}
+
+    def on_sound(self, ev: audio.SoundEvent) -> None:
+        if ev.label == "gunshot":
+            self._last_gunshot = (time.monotonic(), ev.bearing)
+        if not self.instincts:
+            return
+        threshold = self.THREATS.get(ev.label)
+        if threshold is None or ev.level_db < threshold:
+            return
+        if ev.label == "footsteps" and abs(ev.bearing) < 45:
+            return  # steps ahead-ish are probably someone you can already see
+        if ev.label == "beeping":
+            self.game.events.add("instinct", f"beeping {audio.bearing_text(ev.bearing)}: possible C4")
+            return
+        now = time.monotonic()
+        v = self._verify
+        if v and now < v["until"] and ev.label == v["label"]:
+            self._verify = None
+            if abs(ev.bearing) > 20:
+                # Still off-centre after turning b toward it, so it was behind (true bearing
+                # 180-b), which leaves exactly 180-2b to go.
+                b = v["bearing"]
+                rest = math.copysign(180 - 2 * abs(b), b)
+                if abs(rest) > 5:
+                    self._turn(rest, f"{ev.label} was behind: turned {rest:+.0f}° more")
+            return
+        self._turn(ev.bearing, f"faced {ev.label} {audio.bearing_text(ev.bearing)}", verify=ev.label)
+
+    def _on_hit(self) -> None:
+        if not self.instincts or not self._last_gunshot:
+            return
+        t, bearing = self._last_gunshot
+        if time.monotonic() - t < 0.6 and abs(bearing) > 10:
+            self._turn(bearing, f"hit: faced the shots {audio.bearing_text(bearing)}", verify="gunshot")
+
+    def _turn(self, yaw: float, what: str, verify: str | None = None) -> None:
+        g = self.game
+        now = time.monotonic()
+        # never fight the model: not while it acts, just aimed, or is shooting at something
+        if (now - self.last_model_aim < 0.8 or now - self.last_instinct_turn < 0.35 or self.shooting
+                or not g.input_allowed() or not g.act_lock.acquire(blocking=False)):
+            return
+        try:
+            g.turn(yaw, 0.0, 70)
+            self.last_instinct_turn = time.monotonic()
+            if verify:
+                self._verify = {"label": verify, "bearing": yaw, "until": self.last_instinct_turn + 1.5}
+        finally:
+            g.act_lock.release()
+        g.events.add("instinct", what, yaw=round(yaw, 1))
