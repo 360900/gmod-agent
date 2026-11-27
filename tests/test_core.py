@@ -459,7 +459,9 @@ class DuoTest(unittest.TestCase):
     def test_orders_reach_only_the_pilot(self):
         g = make_game()
         self.assertIn("none yet", g.orders_text())
-        g.set_orders("Follow the guy in red.   Don't shoot.", "I'm innocent; Tim KOS (killed Sarah)")
+        g.set_orders("Follow the guy in red.   Don't shoot.", "I'm innocent; Tim KOS (killed Sarah)",
+                     "Stay with someone so we have an alibi")
+        self.assertIn("GOAL: Stay with someone so we have an alibi", g.orders_text())
         self.assertIn("Follow the guy in red. Don't shoot.", g.orders_text())
         self.assertIn("SITUATION: I'm innocent; Tim KOS (killed Sarah)", g.orders_text())
         g.orders["t"] -= 60

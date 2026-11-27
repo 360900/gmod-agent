@@ -118,7 +118,7 @@ class Game:
         self.act_lock = threading.Lock()
         self.paused = False
         self.cursors: dict[str, int] = {}   # per agent role: last event each one has seen
-        self.orders = {"text": "", "situation": "", "t": 0.0}
+        self.orders = {"text": "", "situation": "", "goal": "", "t": 0.0}
         self.last_call = time.monotonic()
         self.speech = None   # set by speech.attach()
         self.listener = None
@@ -353,9 +353,11 @@ class Game:
             parts.append("speaking")
         return " | ".join(parts)
 
-    def set_orders(self, text: str, situation: str = "") -> None:
+    def set_orders(self, text: str, situation: str = "", goal: str = "") -> None:
         situation = " ".join(situation.split())[:500] or self.orders.get("situation", "")
-        self.orders = {"text": " ".join(text.split())[:800], "situation": situation, "t": time.monotonic()}
+        goal = " ".join(goal.split())[:300] or self.orders.get("goal", "")
+        self.orders = {"text": " ".join(text.split())[:800], "situation": situation, "goal": goal,
+                       "t": time.monotonic()}
         self.events.add("note", f"orders: {self.orders['text']}", orders=True)
 
     def orders_text(self) -> str:
@@ -365,6 +367,8 @@ class Game:
         age = time.monotonic() - o["t"]
         stale = " (stale: keep playing sensibly on your own)" if age > 30 else ""
         out = f"ORDERS ({age:.0f}s old{stale}): {o['text']}"
+        if o.get("goal"):
+            out += f"\nGOAL: {o['goal']}"
         if o.get("situation"):
             out += f"\nSITUATION: {o['situation']}"
         return out

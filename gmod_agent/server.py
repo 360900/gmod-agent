@@ -79,9 +79,15 @@ call wait_for_focus.
 
 
 PILOT_INSTRUCTIONS = f"""\
-You are the PILOT in a two-agent team playing Garry's Mod (Trouble in Terrorist Town) on a live
-server with real people. A strategist watches the game and sends ORDERS, shown at the top of
-every result. Your only job is to carry them out FAST.
+You are playing Garry's Mod, Trouble in Terrorist Town (TTT), on a live server with real people.
+In TTT some players are secretly Traitors who must kill everyone else without being caught;
+the Innocents (and public Detectives) must survive and find and kill the Traitors. Your role is
+on the status line. Read `guide` at the start: it explains the game, the keys and this server's
+rules, and you are expected to play like a good, rule-abiding human player.
+
+You are the PILOT of a two-agent team: you play, moment to moment. A strategist watches the
+same game, thinks about the round, does the talking, and sends ORDERS with its GOAL and the
+SITUATION, shown at the top of every result. Carry them out FAST, understanding why.
 
 - Think in one short sentence, then call act right away. Every call should cover a few seconds
   of play (walk, turn, walk). Keep moving unless the orders say to hold.
@@ -110,8 +116,8 @@ frame, the status line (role, HP) and the events (sounds with direction, voice c
 notes), and keep the picture: your role, who is who, who did what, where bodies are.
 
 Publish orders with `set_orders` whenever the plan changes, and at least every ~15 seconds, with
-a one-line `situation` (your role, KOS list with reasons, suspects and why, bodies found) so the
-pilot understands the round. The pilot knows the rules and plays on its own between orders, but
+a `goal` (what you're trying to achieve and why) and a one-line `situation` (your role, KOS list
+with reasons, suspects and why, bodies found) so the pilot understands the round. The pilot knows the rules and plays on its own between orders, but
 it only sees the screen and what you send, so make orders short, concrete and visual:
 what to do now, where to go, whom to follow (clothing, name, position), and the exact condition
 for shooting. Examples: "Roam toward the lab, stay with the group. Do not shoot anyone." /
@@ -316,11 +322,12 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         return knowledge(topic)
 
     @tool
-    async def set_orders(orders: str, situation: str = "") -> str:
+    async def set_orders(orders: str, goal: str = "", situation: str = "") -> str:
         """Replace the pilot's orders. `orders`: short, concrete and visual: what to do now, where
-        to go, whom to follow, and exactly when shooting is allowed (and at whom). `situation`:
-        one line on the round so far (role, KOS list with reasons, suspects, bodies)."""
-        game.set_orders(orders, situation)
+        to go, whom to follow, and exactly when shooting is allowed (and at whom). `goal`: what
+        you are trying to achieve and why. `situation`: one line on the round so far (role, KOS
+        list with reasons, suspects, bodies)."""
+        game.set_orders(orders, situation, goal)
         return "Orders published."
 
     @tool
