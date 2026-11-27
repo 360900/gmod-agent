@@ -514,8 +514,9 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="gmod-agent", description="Let an LLM play Garry's Mod through MCP.",
                                 epilog="Run 'gmod-agent calibrate' while the daemon runs to measure aim accuracy.")
     p.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1; the web UI can pause input)")
-    p.add_argument("--lan", action="store_true",
-                   help="also serve the web UI to other devices (phone, tablet), protected by an access token")
+    p.add_argument("--lan", action=argparse.BooleanOptionalAction, default=None,
+                   help="serve on all interfaces (0.0.0.0) so phones and tablets can open the web UI, "
+                        "behind an access token; remembered (--no-lan to stop)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--game-dir", type=Path, help="garrysmod/ folder (auto-detected from Steam)")
     p.add_argument("--window-class", default=Config.window_class, help="regex for the game window class")
@@ -550,7 +551,10 @@ def main() -> None:
         settings = json.loads(settings_file.read_text())
     except (OSError, ValueError):
         settings = {}
-    if args.lan:
+    if args.lan is not None:
+        settings["lan"] = args.lan
+        settings_file.write_text(json.dumps(settings, indent=2))
+    if settings.get("lan"):
         args.host = "0.0.0.0" if args.host == "127.0.0.1" else args.host
         if not settings.get("token"):
             settings["token"] = secrets.token_urlsafe(12)
