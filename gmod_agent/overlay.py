@@ -59,15 +59,64 @@ def _mark_osd(wid: str) -> None:
                    capture_output=True, timeout=3, env=_x_env())
 
 
+def _profile() -> str:
+    return str(state_dir() / "overlay-browser")
+
+
+def _browser_pids() -> list[int]:
+    """Processes of the overlay's own browser instance (identified by its private profile).
+    Chromium keeps one instance per profile, so a relaunch would only hand off to it."""
+    flag = f"--user-data-dir={_profile()}".encode()
+    pids = []
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/cmdline", "rb") as fh:
+                    if flag in fh.read().split(b"\0"):
+                        pids.append(int(d))
+            except OSError:
+                pass
+    return pids
+
+
+def _kill_browser() -> None:
+    import signal
+
+    pids = _browser_pids()
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and _browser_pids():
+        time.sleep(0.1)
+    for pid in _browser_pids():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def _target_rect(focus) -> tuple[int, int, int, int]:
+    """Right side of the screen, between the kill feed (top right) and the weapon list."""
+    dx, dy, dw, dh = focus.desktop_rect or (0, 0, 2560, 1440)
+    width, height = 400, round(dh * 0.6)
+    return round(dx + dw - width - 16), round(dy + dh * 0.17), width, height
+
+
 def launch(url: str, focus) -> subprocess.Popen:
+    _kill_browser()
     exe = browser()
     if exe is None:
         raise RuntimeError(f"no Chromium-based browser found; open {url.rstrip('/')}{PATH} yourself and "
                            "set it to stay on top")
-    profile = state_dir() / "overlay-browser"
+    x, y, w, h = _target_rect(focus)
     proc = subprocess.Popen(
-        # XWayland, so the window type can be set (Wayland clients can't ask to be an OSD)
-        [exe, f"--app={url.rstrip('/')}{PATH}", f"--user-data-dir={profile}", "--window-size=400,860",
+        # XWayland, so the window type can be set (Wayland clients can't ask to be an OSD).
+        # Opened right where it belongs, so it never shows up full size first.
+        [exe, f"--app={url.rstrip('/')}{PATH}", f"--user-data-dir={_profile()}",
+         f"--window-position={x},{y}", f"--window-size={w},{h}",
          "--ozone-platform=x11", f"--class={CLASS}",
          "--no-first-run", "--no-default-browser-check", "--disable-features=Translate"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
@@ -91,16 +140,12 @@ for (const w of workspace.windowList()) {{
 }}
 for (const w of workspace.windowList()) {{
     if (String(w.caption) !== {json.dumps(TITLE)}) continue;
-    const s = workspace.virtualScreenGeometry;
-    const width = 400, height = Math.round(s.height * 0.6);
     w.noBorder = true;
     w.skipTaskbar = true;
     w.skipPager = true;
     w.skipSwitcher = true;
     w.opacity = 0.9;
-    // right side, between the kill feed (top right) and the weapon list (bottom right)
-    w.frameGeometry = {{ x: s.x + s.width - width - 16, y: s.y + Math.round(s.height * 0.17),
-                         width: width, height: height }};
+    w.frameGeometry = {{ x: {x}, y: {y}, width: {w}, height: {h} }};
     // re-evaluate the stacking layer now that it is an on-screen display
     w.keepAbove = false;
     w.keepAbove = true;
@@ -121,6 +166,7 @@ if (g) workspace.activeWindow = g;
 def close(proc: subprocess.Popen | None, focus) -> None:
     if proc and proc.poll() is None:
         proc.terminate()
+    _kill_browser()
     if focus.backend == "kwin":
         try:
             focus._unload_kwin_script(SCRIPT)
