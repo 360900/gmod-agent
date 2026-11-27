@@ -30,7 +30,7 @@ class Config:
     sensitivity: float | None = None
     m_yaw: float | None = None
     m_pitch: float | None = None
-    image_width: int = 1024
+    image_width: int = 768       # smaller frames = fewer tokens = faster model turns
     look_delay_ms: int = 40
     hold_timeout: float = 15.0
     digest_min_db: float = -38.0     # quieter sounds are not reported to the model
@@ -106,6 +106,8 @@ background after the call returns, until you change them, so you never stand sti
   wait <ms>                 pause (blocks; max 5000)
   level                     reset pitch to the horizon
   snap                      also return a frame from this moment (max 3)
+  sweep [n]                 look all around in n steps (default 4) and back; returns a frame per
+                            heading. Use it to check for witnesses before a kill, or to scan a room
 Held keys are released if you make no call for 15 s."""
 
 
@@ -512,8 +514,22 @@ class Game:
             self.input.level()
             self.turned_since[1] = -self.model_pitch  # pitch is now 0, so the total change is -start
             return "level"
+        if op == "sweep":
+            # look all the way around and back, one frame per heading: a fast witness check
+            n = max(2, min(int(f(0, 4)), 6))
+            step = 360 / n
+            for _ in range(n - 1):
+                self.body.last_model_aim = time.monotonic()
+                self.turn(step, 0.0, 60)
+                time.sleep(0.04)
+                if len(snaps) < 6:
+                    data, _ = self.snapshot(after=time.monotonic(), record=False)
+                    snaps.append(data)
+            self.turn(step, 0.0, 60)  # back to the starting heading
+            self.body.last_model_aim = time.monotonic()
+            return f"sweep: {n - 1} frames at {', '.join(f'+{round(step * k)}°' for k in range(1, n))} (view is back where it was)"
         if op == "snap":
-            if len(snaps) < 3:
+            if len(snaps) < 6:
                 data, _ = self.snapshot(after=time.monotonic(), record=False)
                 snaps.append(data)
             return "snap"

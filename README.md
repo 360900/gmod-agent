@@ -83,7 +83,7 @@ can't be compacted from outside, so interactive Claude Code sessions just keep g
 the model saves with `remember` carry over either way. `--compact` changes this.
 
 The game window must stay focused while the model plays. Switching to another window pauses
-all input and releases held keys, and so does the pause button in the web UI (or Space).
+all input and releases held keys, and so does the pause button in the web UI.
 Held keys are also released if the model goes quiet for 15 seconds, and `--no-instincts`
 turns the local reactions off.
 

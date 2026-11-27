@@ -41,8 +41,18 @@ may therefore have turned since your last frame: trust the newest frame. Instinc
 pick targets or shoot; that's always your decision.
 
 Speed: every call returns a fresh frame and everything that happened since your last call.
-Keep thinking to one or two sentences, batch commands, and call again right away. When
-nothing is happening, call `wait_for` so you're woken the moment something does.
+Think in ONE short sentence, then act. Each call should do several seconds of play: a route
+(walk, turn, walk), not a single step. Call again right away. Use `wait_for` only when you
+must hold still (hiding, waiting for a target), never just because nothing is happening.
+
+Play actively: keep moving through the map, check rooms, follow and talk to people. Never stand
+and watch one spot for more than a few seconds unless you are guarding something specific.
+
+Killing: be ABSOLUTELY SURE first, in every role. Innocent or Detective: only shoot someone you
+saw kill an innocent, who is shooting at you or an innocent, or who is proven Traitor (body ID,
+trusted KOS with a valid reason). Traitor: never shoot fellow Traitors, and only attack when no
+one can see you: run `sweep` first, check the digest for nearby footsteps and voices, and if
+anyone else is around, wait or lure the target away. Prefer quiet weapons (knife, silenced pistol).
 
 Seeing: images are {{width}}px wide with the crosshair at the centre. Yellow edge rulers show
 view angles (top/bottom = yaw, sides = pitch). Aim with `aimat x y` (pixels of the last image,
@@ -240,9 +250,19 @@ def build(game: Game) -> MCPServer:
 
     @mcp.tool(structured_output=False)
     async def wait_for_focus(timeout: float = 60.0) -> list:
-        """Block until the user focuses the game again (max 300 s)."""
-        ok = await anyio.to_thread.run_sync(game.focus.wait_focused, max(1.0, min(300.0, timeout)))
-        if ok and not game.paused:
+        """Block until the game is focused and not paused (max 300 s). Call this whenever a tool
+        says BLOCKED, and keep calling it; never stop playing because of a pause."""
+        deadline = time.monotonic() + max(1.0, min(300.0, timeout))
+
+        def wait():
+            while time.monotonic() < deadline:
+                if game.focus.wait_focused(min(1.0, deadline - time.monotonic())) and not game.paused:
+                    return True
+                time.sleep(0.2)
+            return False
+
+        ok = await anyio.to_thread.run_sync(wait)
+        if ok:
             image, _ = await anyio.to_thread.run_sync(game.snapshot)
             return result(["Game focused, you can continue."], image)
         return [f"Still not available ({game.status_line()}). Wait again or stop."]
@@ -525,7 +545,8 @@ def main() -> None:
     p.add_argument("--window-class", default=Config.window_class, help="regex for the game window class")
     p.add_argument("--fov", type=float, help="fov_desired (default: from the game config)")
     p.add_argument("--sensitivity", type=float, help="mouse sensitivity (default: from the game config)")
-    p.add_argument("--image-width", type=int, default=Config.image_width)
+    p.add_argument("--image-width", type=int, default=Config.image_width,
+                   help="width of frames sent to the model (smaller is faster)")
     p.add_argument("--ptt-key", default=Config.ptt_key, help="push-to-talk key bound to +voicerecord")
     p.add_argument("--gpu-voice", action="store_true",
                    help="speak with the GPU (faster; off by default, see README)")

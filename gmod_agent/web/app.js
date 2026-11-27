@@ -73,7 +73,6 @@ async function togglePause() {
   poll();
 }
 $("#pause").onclick = togglePause;
-addEventListener("keydown", e => { if (e.code === "Space" && e.target === document.body) { e.preventDefault(); togglePause(); } });
 
 // radar: front hemisphere is where the bearing points; the mirrored ghost behind shows
 // the other position the same stereo pan could mean.

@@ -186,7 +186,8 @@ class CommandTest(unittest.TestCase):
     def test_click_maps_image_to_desktop(self):
         g = make_game()
         g.snapshot()
-        g.run_commands("click 512 288")
+        w, h = g.model_proj.width, g.model_proj.height
+        g.run_commands(f"click {w / 2} {h / 2}")
         nx, ny, _ = g.input.clicked
         self.assertAlmostEqual(nx * 2560, 68 + 1280, places=6)
         self.assertAlmostEqual(ny * 1440, 720, places=6)
@@ -194,6 +195,14 @@ class CommandTest(unittest.TestCase):
         self.assertAlmostEqual(g.input.pointed[0] * 2560, 68, places=6)
         lines, _ = g.run_commands("click 5000 10")
         self.assertIn("outside", lines[0])
+
+    def test_sweep_looks_around_and_comes_back(self):
+        g = make_game()
+        g.snapshot()
+        lines, snaps = g.run_commands("sweep")
+        self.assertEqual(len(snaps), 3)
+        self.assertAlmostEqual(sum(t[0] for t in g.input.turns), 360, places=6)
+        self.assertIn("back where it was", lines[0])
 
     def test_errors_stop_the_batch(self):
         g = make_game()
