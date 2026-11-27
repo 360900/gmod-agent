@@ -79,6 +79,9 @@ class EventLog:
             return [e for e in self.items if e.id > after_id]
 
 
+MODEL_ACTIVE_S = 30.0
+
+
 class InputBlocked(RuntimeError):
     pass
 
@@ -271,6 +274,11 @@ class Game:
 
     def input_allowed(self) -> bool:
         return not self.paused and self.focus.focused
+
+    def model_playing(self) -> bool:
+        """A model made a call recently. Instincts act only then: with no model connected the
+        user is playing, and the daemon must not touch their view."""
+        return self.calls > 0 and time.monotonic() - self.last_call < MODEL_ACTIVE_S
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
@@ -528,7 +536,7 @@ class Game:
 
     def _ignorable(self, ev: audio.SoundEvent) -> bool:
         """Sounds not worth logging: very quiet, or speech (voice arrives as transcripts)."""
-        if ev.level_db < -45 or ev.label in ("silence", "noise"):
+        if ev.level_db < -45 or ev.label in ("silence", "noise", "ambience", "unknown") and ev.level_db < -30:
             return True
         return ev.label in ("speech", "speech synthesizer") and self.speech is not None and self.speech.can_listen
 

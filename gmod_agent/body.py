@@ -222,7 +222,8 @@ class Body:
         if hud.hp == 0 and prev.hp:
             self.stop_all()
         # clip ran dry while shooting: stop and reload, like anyone would
-        if self.instincts and self.shooting and hud.ammo is not None and hud.ammo <= 0.01:
+        if (self.instincts and self.shooting and g.model_playing()
+                and hud.ammo is not None and hud.ammo <= 0.01):
             self.stop_shoot()
             if g.input_allowed():
                 g.input.tap(g.input.code("r"), 0.04)
@@ -243,7 +244,7 @@ class Body:
         """Walking forward but the view doesn't change: we're pressed against something."""
         small = np.asarray(frame.convert("L").resize((96, 54)), np.float32)[10:44, 24:72]
         prev, self._prev_small = self._prev_small, small
-        if prev is None or not self.walking() or not self.instincts:
+        if prev is None or not self.walking() or not self.instincts or not self.game.model_playing():
             self._still_since = None
             return
         if now - max(self.last_model_aim, self.last_instinct_turn) < 0.5:
@@ -259,25 +260,27 @@ class Body:
             self._still_since = None
 
     # sound instincts ------------------------------------------------------------------
-    THREATS = {"gunshot": -34.0, "explosion": -34.0, "scream": -30.0, "pain": -28.0,
-               "footsteps": -30.0, "beeping": -40.0}
+    # sound category -> how loud it must be to turn toward it
+    THREATS = {"gunshot": -34.0, "explosion": -34.0, "death scream": -30.0, "pain": -28.0,
+               "footsteps": -30.0, "C4 beeping": -40.0, "knife": -30.0, "melee": -30.0}
 
     def on_sound(self, ev: audio.SoundEvent) -> None:
-        if ev.label == "gunshot":
+        cat = ev.label.split(":")[0]
+        if cat == "gunshot":
             self._last_gunshot = (time.monotonic(), ev.bearing)
         if not self.instincts:
             return
-        threshold = self.THREATS.get(ev.label)
+        threshold = self.THREATS.get(cat)
         if threshold is None or ev.level_db < threshold:
             return
-        if ev.label == "footsteps" and abs(ev.bearing) < 45:
+        if cat == "footsteps" and abs(ev.bearing) < 45:
             return  # steps ahead-ish are probably someone you can already see
-        if ev.label == "beeping":
+        if cat == "C4 beeping":
             self.game.events.add("instinct", f"beeping {audio.bearing_text(ev.bearing)}: possible C4")
             return
         now = time.monotonic()
         v = self._verify
-        if v and now < v["until"] and ev.label == v["label"]:
+        if v and now < v["until"] and cat == v["label"]:
             self._verify = None
             if abs(ev.bearing) > 20:
                 # Still off-centre after turning b toward it, so it was behind (true bearing
@@ -287,7 +290,7 @@ class Body:
                 if abs(rest) > 5:
                     self._turn(rest, f"{ev.label} was behind: turned {rest:+.0f}° more")
             return
-        self._turn(ev.bearing, f"faced {ev.label} {audio.bearing_text(ev.bearing)}", verify=ev.label)
+        self._turn(ev.bearing, f"faced {ev.label} {audio.bearing_text(ev.bearing)}", verify=cat)
 
     def _on_hit(self) -> None:
         if not self.instincts or not self._last_gunshot:
@@ -301,7 +304,7 @@ class Body:
         now = time.monotonic()
         # never fight the model: not while it acts, just aimed, or is shooting at something
         if (now - self.last_model_aim < 0.8 or now - self.last_instinct_turn < 0.35 or self.shooting
-                or not g.input_allowed() or not g.act_lock.acquire(blocking=False)):
+                or not g.input_allowed() or not g.model_playing() or not g.act_lock.acquire(blocking=False)):
             return
         try:
             g.turn(yaw, 0.0, 70)
