@@ -175,10 +175,26 @@ class Game:
         sens = self.cfg.sensitivity or float(cv.get("sensitivity", 3))
         m_yaw = self.cfg.m_yaw or float(cv.get("m_yaw", 0.022))
         m_pitch = self.cfg.m_pitch or float(cv.get("m_pitch", 0.022))
-        self.yaw_per_count = abs(m_yaw * sens)
-        self.pitch_per_count = m_pitch * sens  # negative m_pitch = inverted mouse
+        self.nominal_yaw_per_count = abs(m_yaw * sens)
+        self.nominal_pitch_per_count = m_pitch * sens  # negative m_pitch = inverted mouse
+        self.yaw_per_count = self.nominal_yaw_per_count
+        self.pitch_per_count = self.nominal_pitch_per_count
+        from . import calibrate
+        self.apply_calibration(calibrate.load(), log_it=False)
         if float(cv.get("m_customaccel", 0)) != 0:
             log.warning("m_customaccel is on in the game; degree aiming will be off")
+
+    def apply_calibration(self, cal: dict, log_it: bool = True) -> None:
+        """Scale factors measured by calibrate.run (1.0 = the game config was exact)."""
+        self.calibration = cal
+        self.yaw_per_count = self.nominal_yaw_per_count / cal.get("yaw_scale", 1.0)
+        self.pitch_per_count = self.nominal_pitch_per_count / cal.get("pitch_scale", 1.0)
+        if hasattr(self, "input"):
+            self.input.yaw_per_count = self.yaw_per_count
+            self.input.pitch_per_count = self.pitch_per_count
+        if log_it:
+            self.events.add("system", f"Calibration applied: yaw x{cal.get('yaw_scale', 1):.4f}, "
+                                      f"pitch x{cal.get('pitch_scale', 1):.4f}")
 
     def stop(self) -> None:
         for part in (self.speaker, self.listener, self.links):

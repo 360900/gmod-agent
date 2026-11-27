@@ -6,7 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
-import signal
+import threading
 import time
 from pathlib import Path
 
@@ -21,6 +21,7 @@ from .game import ACTIONS_HELP, Config, Game, InputBlocked, Reflex
 
 log = logging.getLogger("gmod_agent")
 WEB_DIR = Path(__file__).parent / "web"
+SHUTDOWN = threading.Event()  # ends the never-ending web streams so shutdown is quick
 
 INSTRUCTIONS = f"""\
 You are playing Garry's Mod (Trouble in Terrorist Town) on a live multiplayer server with real
@@ -241,7 +242,7 @@ def build(game: Game) -> MCPServer:
 
         async def gen():
             last = 0.0
-            while True:
+            while not SHUTDOWN.is_set():
                 if await request.is_disconnected():
                     break
                 start = time.monotonic()
@@ -291,7 +292,7 @@ def build(game: Game) -> MCPServer:
 
         async def gen():
             cursor = after
-            while not await request.is_disconnected():
+            while not SHUTDOWN.is_set() and not await request.is_disconnected():
                 items = game.events.since(cursor)
                 if items:
                     now = time.monotonic()
@@ -302,6 +303,22 @@ def build(game: Game) -> MCPServer:
                 await asyncio.sleep(0.15)
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+    @mcp.custom_route("/api/calibrate", methods=["POST"])
+    async def calibrate_route(_: Request) -> Response:
+        from . import calibrate
+
+        if game.act_lock.locked():
+            return JSONResponse({"error": "busy: an action is running"}, status_code=409)
+        if not await anyio.to_thread.run_sync(game.focus.wait_focused, 30.0):
+            return JSONResponse({"error": "the game window was not focused within 30 s"}, status_code=409)
+        lines: list[str] = []
+        try:
+            res = await anyio.to_thread.run_sync(lambda: calibrate.run(game, lines.append))
+        except (InputBlocked, calibrate.NotResponding) as exc:
+            return JSONResponse({"error": str(exc), "log": lines}, status_code=409)
+        game.events.add("system", "Calibration: " + "; ".join(lines))
+        return JSONResponse({"result": res, "log": lines})
 
     @mcp.custom_route("/api/pause", methods=["POST"])
     async def pause(request: Request) -> Response:
@@ -324,8 +341,49 @@ def _jpeg(game: Game, width: int, after: float) -> bytes:
     return buf.getvalue()
 
 
+def calibrate_cli(argv: list[str]) -> None:
+    import urllib.error
+    import urllib.request
+
+    p = argparse.ArgumentParser(prog="gmod-agent calibrate",
+                                description="Measure aim accuracy in the running game (the daemon must be running).")
+    p.add_argument("--port", type=int, default=8765)
+    args = p.parse_args(argv)
+    print("Switch to Garry's Mod now and stand still facing a detailed wall or scene (no menus open).")
+    print("Your view will spin twice and nudge a few degrees. Waiting up to 30 s for the game to be focused...")
+    req = urllib.request.Request(f"http://127.0.0.1:{args.port}/api/calibrate", method="POST", data=b"")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        data = json.loads(exc.read() or b"{}")
+    except urllib.error.URLError as exc:
+        raise SystemExit(f"Cannot reach the daemon on port {args.port}: {exc.reason}")
+    for line in data.get("log", []):
+        print(" ", line)
+    if "error" in data:
+        raise SystemExit("Calibration failed: " + data["error"])
+    r = data["result"]
+    if "yaw_scale" in r:
+        print(f"Yaw: x{r['yaw_scale']:.4f} (1.0000 = your game config is exact)")
+    if "pitch_scale" in r:
+        print(f"Pitch: x{r['pitch_scale']:.4f}")
+    if "fov_check" in r:
+        print(f"FOV check: {r['fov_check']:.3f} (1.000 = pixel aiming is exact)")
+    if r.get("acceleration_suspected"):
+        print("Fast and slow turns differ: mouse acceleration is active. Turn it off (m_rawinput 1, "
+              "m_customaccel 0 in the game, flat profile for the 'gmod-agent mouse' device).")
+    print("Saved: " + ", ".join(r["saved"]) if r["saved"] else
+          "Nothing saved: the measurements were inconsistent. Stand still facing a static scene and retry.")
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(prog="gmod-agent", description="Let an LLM play Garry's Mod through MCP.")
+    import sys
+
+    if sys.argv[1:2] == ["calibrate"]:
+        return calibrate_cli(sys.argv[2:])
+    p = argparse.ArgumentParser(prog="gmod-agent", description="Let an LLM play Garry's Mod through MCP.",
+                                epilog="Run 'gmod-agent calibrate' while the daemon runs to measure aim accuracy.")
     p.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1; the web UI can pause input)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--game-dir", type=Path, help="garrysmod/ folder (auto-detected from Steam)")
@@ -348,11 +406,19 @@ def main() -> None:
     game.start()
     mcp = build(game)
     log.info("MCP: http://%s:%d/mcp   Web UI: http://%s:%d/", args.host, args.port, args.host, args.port)
-    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+    import uvicorn
+
+    app = mcp.streamable_http_app(host=args.host)
+    # Short graceful shutdown: the video and event streams never finish on their own.
+    class Server(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            SHUTDOWN.set()
+            super().handle_exit(sig, frame)
+
+    server = Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="warning",
+                                   timeout_graceful_shutdown=2))
     try:
-        mcp.run("streamable-http", host=args.host, port=args.port)
-    except KeyboardInterrupt:
-        pass
+        server.run()
     finally:
         game.stop()
         log.info("Stopped; all keys released.")
