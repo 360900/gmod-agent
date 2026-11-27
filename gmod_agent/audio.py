@@ -144,7 +144,7 @@ class SoundEvent:
         return {
             "id": self.id, "label": self.label, "labels": self.labels[:3], "bearing": round(self.bearing, 1),
             "level_db": round(self.level_db, 1), "onset_db": round(self.onset_db, 1),
-            "impulsive": self.impulsive, "duration": round(self.duration, 2), "done": self.done,
+            "impulsive": bool(self.impulsive), "duration": round(self.duration, 2), "done": self.done,
         }
 
 
@@ -233,7 +233,7 @@ class Analyzer:
             sel = (az >= DIR_EDGES[max(0, i - 1)]) & (az <= DIR_EDGES[min(len(DIR_EDGES) - 1, i + 2)])
             bearing = float(np.average(az[sel], weights=power[sel])) if sel.any() else float(DIR_CENTERS[i])
             ev = SoundEvent(id=next(_ids), t_start=now, bearing=bearing, level_db=float(hist_db[i]),
-                            onset_db=float(ratio_db[i]), impulsive=ratio_db[i] > self.onset_db + 8)
+                            onset_db=float(ratio_db[i]), impulsive=bool(ratio_db[i] > self.onset_db + 8))
             self.tracks[ev.id] = _Track(ev, i)
             self.on_event(ev, "onset")
 
