@@ -1,0 +1,192 @@
+"""Knowing whether the game window has keyboard focus, so input never lands in another app.
+
+Backends:
+- KWin (KDE Plasma 6, Wayland or X11): a small KWin script pushes every focus change to us
+  over D-Bus, so checks are free and instant.
+- X11 (any X11 desktop): polls the active window's WM_CLASS with xdotool.
+- none: no guard (only with --no-focus-guard).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+
+from gi.repository import Gio, GLib
+
+log = logging.getLogger(__name__)
+
+OBJ_PATH = "/io/github/gmodagent"
+IFACE = "io.github.gmodagent.Focus"
+XML = f"""
+<node><interface name="{IFACE}">
+  <method name="Active"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="i" direction="in"/></method>
+</interface></node>
+"""
+SCRIPT_NAME = "gmod-agent-focus"
+
+
+class FocusGuard:
+    def __init__(self, window_class: str):
+        self.pattern = re.compile(window_class, re.I)
+        self.active_class = ""
+        self.active_caption = ""
+        self.changed_at = time.monotonic()
+        self.listeners: list = []
+        self.backend = "none"
+        self._event = threading.Condition()
+
+    # state --------------------------------------------------------------------------
+    @property
+    def focused(self) -> bool:
+        if self.backend == "none":
+            return True
+        return bool(self.pattern.search(self.active_class))
+
+    def _set(self, cls: str, caption: str) -> None:
+        was = self.focused
+        with self._event:
+            self.active_class, self.active_caption = cls, caption
+            self.changed_at = time.monotonic()
+            self._event.notify_all()
+        if was != self.focused:
+            for fn in self.listeners:
+                try:
+                    fn(self.focused)
+                except Exception:  # listener bugs must not kill focus tracking
+                    log.exception("focus listener failed")
+
+    def wait_focused(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        with self._event:
+            while not self.focused:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._event.wait(left)
+        return True
+
+    # backends -----------------------------------------------------------------------
+    def start(self, allow_none: bool = False) -> None:
+        if self._kwin_available():
+            self._start_kwin()
+        elif os.environ.get("XDG_SESSION_TYPE") == "x11" and shutil.which("xdotool"):
+            self._start_x11()
+        elif allow_none:
+            log.warning("No focus backend: input is sent regardless of which window is focused")
+        else:
+            raise RuntimeError(
+                "Cannot tell which window is focused on this desktop (supported: KDE Plasma, any X11 "
+                "session). Pass --no-focus-guard to send input anyway."
+            )
+
+    def _kwin_available(self) -> bool:
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            res = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                "NameHasOwner", GLib.Variant("(s)", ("org.kde.KWin",)), None,
+                                Gio.DBusCallFlags.NONE, 2000, None)
+            return res.unpack()[0]
+        except GLib.Error:
+            return False
+
+    def _run_kwin_script(self, name: str, source: str) -> None:
+        bus = self._bus
+        call = lambda path, iface, method, args: bus.call_sync(  # noqa: E731
+            "org.kde.KWin", path, iface, method, args, None, Gio.DBusCallFlags.NONE, 5000, None)
+        try:
+            call("/Scripting", "org.kde.kwin.Scripting", "unloadScript", GLib.Variant("(s)", (name,)))
+        except GLib.Error:
+            pass
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+            f.write(source)
+            path = f.name
+        try:
+            sid = call("/Scripting", "org.kde.kwin.Scripting", "loadScript",
+                       GLib.Variant("(ss)", (path, name))).unpack()[0]
+            call(f"/Scripting/Script{sid}", "org.kde.kwin.Script", "run", None)
+        finally:
+            # KWin reads the file when the script runs; give it a moment before removing it.
+            threading.Timer(2.0, os.unlink, (path,)).start()
+
+    def _start_kwin(self) -> None:
+        # A private connection so our object lives on a name nobody else uses.
+        address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+        self._bus = Gio.DBusConnection.new_for_address_sync(
+            address,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None,
+        )
+        node = Gio.DBusNodeInfo.new_for_xml(XML)
+
+        def on_call(_conn, _sender, _path, _iface, method, params, invocation):
+            if method == "Active":
+                cls, caption, _pid = params.unpack()
+                self._set(cls, caption)
+            invocation.return_value(None)
+
+        self._bus.register_object(OBJ_PATH, node.interfaces[0], on_call, None, None)
+        me = self._bus.get_unique_name()
+        script = f"""
+function report(w) {{
+    callDBus("{me}", "{OBJ_PATH}", "{IFACE}", "Active",
+             w ? String(w.resourceClass) : "", w ? String(w.caption) : "", w ? w.pid : 0);
+}}
+workspace.windowActivated.connect(report);
+report(workspace.activeWindow);
+"""
+        self._run_kwin_script(SCRIPT_NAME, script)
+        self.backend = "kwin"
+        deadline = time.monotonic() + 3
+        while not self.active_class and time.monotonic() < deadline:
+            time.sleep(0.05)
+        log.info("Focus guard: KWin (active window: %s)", self.active_class or "unknown")
+
+    def _start_x11(self) -> None:
+        self.backend = "x11"
+
+        def poll():
+            while True:
+                try:
+                    out = subprocess.run(["xdotool", "getactivewindow", "getwindowclassname"],
+                                         capture_output=True, text=True, timeout=1).stdout.strip()
+                except (subprocess.SubprocessError, OSError):
+                    out = ""
+                if out != self.active_class:
+                    self._set(out, "")
+                time.sleep(0.1)
+
+        threading.Thread(target=poll, daemon=True, name="focus-x11").start()
+
+    # actions ------------------------------------------------------------------------
+    def activate(self, timeout: float = 2.0) -> bool:
+        """Bring the game window to the front. Only KWin and X11 can do this."""
+        if self.backend == "kwin":
+            pat = self.pattern.pattern.replace("\\", "\\\\").replace('"', '\\"')
+            self._run_kwin_script(SCRIPT_NAME + "-activate", f"""
+const re = new RegExp("{pat}", "i");
+for (const w of workspace.windowList()) {{
+    if (w.normalWindow && re.test(String(w.resourceClass))) {{ workspace.activeWindow = w; break; }}
+}}
+""")
+        elif self.backend == "x11":
+            subprocess.run(["xdotool", "search", "--class", self.pattern.pattern, "windowactivate"],
+                           capture_output=True, timeout=2)
+        else:
+            return True
+        return self.wait_focused(timeout)
+
+    def stop(self) -> None:
+        if self.backend == "kwin":
+            for name in (SCRIPT_NAME, SCRIPT_NAME + "-activate"):
+                try:
+                    self._bus.call_sync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
+                                        GLib.Variant("(s)", (name,)), None, Gio.DBusCallFlags.NONE, 2000, None)
+                except GLib.Error:
+                    pass

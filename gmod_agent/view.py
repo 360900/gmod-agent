@@ -1,0 +1,146 @@
+"""Screen geometry: pixel <-> view angle conversion and the overlay the model sees.
+
+Source defines `fov_desired` as the horizontal FOV of a 4:3 view and widens it for wider
+screens while keeping the vertical FOV, so the projection depends only on fov and aspect.
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+
+@dataclass
+class Projection:
+    fov_43: float  # fov_desired
+    width: int
+    height: int
+
+    @property
+    def tan_half_v(self) -> float:
+        return math.tan(math.radians(self.fov_43) / 2) * 0.75
+
+    @property
+    def tan_half_h(self) -> float:
+        return self.tan_half_v * self.width / self.height
+
+    @property
+    def hfov(self) -> float:
+        return math.degrees(2 * math.atan(self.tan_half_h))
+
+    @property
+    def vfov(self) -> float:
+        return math.degrees(2 * math.atan(self.tan_half_v))
+
+    @property
+    def focal(self) -> float:
+        """Focal length in pixels of this image."""
+        return (self.height / 2) / self.tan_half_v
+
+    def pixel_to_turn(self, x: float, y: float, pitch: float = 0.0) -> tuple[float, float]:
+        """Yaw/pitch turn (degrees, +right, +up) that puts pixel (x, y) under the crosshair,
+        exact for a camera currently pitched by `pitch` degrees."""
+        f = self.focal
+        rx, uy = x - self.width / 2, self.height / 2 - y
+        p0 = math.radians(pitch)
+        fwd = f * math.cos(p0) - uy * math.sin(p0)
+        up = f * math.sin(p0) + uy * math.cos(p0)
+        yaw = math.degrees(math.atan2(rx, fwd))
+        new_pitch = math.degrees(math.atan2(up, math.hypot(fwd, rx)))
+        return yaw, new_pitch - pitch
+
+    def yaw_to_x(self, yaw: float) -> float:
+        return self.width / 2 + self.focal * math.tan(math.radians(yaw))
+
+    def pitch_to_y(self, pitch: float) -> float:
+        return self.height / 2 - self.focal * math.tan(math.radians(pitch))
+
+
+def read_source_cvars(cfg_dir: Path) -> dict[str, str]:
+    """Read cvars from config.cfg and autoexec.cfg (later files win)."""
+    cvars: dict[str, str] = {}
+    for name in ("config.cfg", "autoexec.cfg"):
+        path = cfg_dir / name
+        if not path.exists():
+            continue
+        for line in path.read_text(errors="replace").splitlines():
+            m = re.match(r'\s*"?([A-Za-z_][\w]*)"?\s+"?([-\d.]+)"?\s*$', line)
+            if m:
+                cvars[m.group(1).lower()] = m.group(2)
+    return cvars
+
+
+_FONT_CACHE: dict[int, ImageFont.ImageFont] = {}
+
+
+def _font(size: int):
+    if size not in _FONT_CACHE:
+        for name in ("Inter-Regular.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"):
+            try:
+                _FONT_CACHE[size] = ImageFont.truetype(name, size)
+                break
+            except OSError:
+                continue
+        else:
+            _FONT_CACHE[size] = ImageFont.load_default()
+    return _FONT_CACHE[size]
+
+
+def render_for_model(frame: Image.Image, width: int, fov_43: float, rulers: bool = True,
+                     quality: int = 72) -> tuple[bytes, Projection]:
+    """Downscale, draw degree rulers along the edges, and JPEG-encode a frame."""
+    height = round(frame.height * width / frame.width)
+    img = frame.resize((width, height), Image.BILINEAR, reducing_gap=2.0)
+    proj = Projection(fov_43, width, height)
+    if rulers:
+        draw = ImageDraw.Draw(img, "RGBA")
+        font = _font(max(10, width // 85))
+        half_h = proj.hfov / 2
+        for deg in range(-int(half_h) // 10 * 10, int(half_h) + 1, 10):
+            x = proj.yaw_to_x(deg)
+            major = deg % 30 == 0
+            ln = 10 if major else 5
+            for y0, y1 in ((0, ln), (height - ln, height)):
+                draw.line([(x, y0), (x, y1)], fill=(255, 255, 0, 220), width=2 if major else 1)
+            if major and deg:
+                draw.text((x + 2, ln - 1), f"{deg:+d}", fill=(255, 255, 0, 230), font=font,
+                          stroke_width=2, stroke_fill=(0, 0, 0, 200))
+        half_v = proj.vfov / 2
+        for deg in range(-int(half_v) // 10 * 10, int(half_v) + 1, 10):
+            y = proj.pitch_to_y(deg)
+            major = deg % 30 == 0
+            ln = 10 if major else 5
+            for x0, x1 in ((0, ln), (width - ln, width)):
+                draw.line([(x0, y), (x1, y)], fill=(255, 255, 0, 220), width=2 if major else 1)
+            if major and deg:
+                draw.text((ln + 2, y - 7), f"{deg:+d}", fill=(255, 255, 0, 230), font=font,
+                          stroke_width=2, stroke_fill=(0, 0, 0, 200))
+        cx, cy = width / 2, height / 2
+        draw.line([(cx - 6, cy), (cx - 2, cy)], fill=(0, 255, 255, 200))
+        draw.line([(cx + 2, cy), (cx + 6, cy)], fill=(0, 255, 255, 200))
+        draw.line([(cx, cy - 6), (cx, cy - 2)], fill=(0, 255, 255, 200))
+        draw.line([(cx, cy + 2), (cx, cy + 6)], fill=(0, 255, 255, 200))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality)
+    return buf.getvalue(), proj
+
+
+def crop_zoom(frame: Image.Image, cx: float, cy: float, factor: float, out_width: int,
+              model_width: int, quality: int = 80) -> bytes:
+    """Zoom into the frame around (cx, cy) given in model-image coordinates."""
+    scale = frame.width / model_width
+    fx, fy = cx * scale, cy * scale
+    w = frame.width / factor
+    h = frame.height / factor
+    left = min(max(0, fx - w / 2), frame.width - w)
+    top = min(max(0, fy - h / 2), frame.height - h)
+    img = frame.crop((round(left), round(top), round(left + w), round(top + h)))
+    img = img.resize((out_width, round(out_width * h / w)), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality)
+    return buf.getvalue()

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gmod-agent"
+version = "0.1.0"
+description = "Let an LLM (Claude Code, opencode, any MCP client) play Garry's Mod: live vision, mouse aim in degrees, hearing with direction, voice chat."
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3",
+    "numpy",
+    "pillow",
+    "evdev",
+    "PyGObject",
+    "sherpa-onnx>=2.0",
+]
+
+[project.scripts]
+gmod-agent = "gmod_agent.server:main"
+
+[tool.setuptools]
+packages = ["gmod_agent"]
+
+[tool.setuptools.package-data]
+gmod_agent = ["web/*"]
