@@ -37,6 +37,8 @@ RATE16 = 16000
 BINS16 = NFFT * 8000 // RATE  # spectrum bins below 8 kHz -> 16 kHz signal
 DIR_EDGES = np.linspace(-90, 90, 19)  # 10 degree direction bins
 DIR_CENTERS = (DIR_EDGES[:-1] + DIR_EDGES[1:]) / 2
+MASK_FLOOR = 0.15     # gain for other directions in a sound's own audio
+PREROLL_HOPS = 6      # audio kept from before an onset (50 ms) for recognition
 
 
 # PipeWire graph helpers ---------------------------------------------------------------
@@ -216,6 +218,7 @@ class Analyzer:
         self._t0: float | None = None
         self._samples = 0
         self._hops = 0
+        self._recent16: list[np.ndarray] = []
 
     def feed(self, block: np.ndarray, arrival: float | None = None) -> None:
         """Add samples. Time follows the stream's sample clock, re-anchored to the monotonic
@@ -250,6 +253,8 @@ class Analyzer:
         # mono 16 kHz stream for speech recognition (center/sum channel)
         mid16 = (L[: BINS16 + 1] + R[: BINS16 + 1]) / 2
         self._overlap_add(mid16)
+        self._recent16.append(mid16)
+        del self._recent16[:-PREROLL_HOPS]
 
         # onsets: a direction bin rising well above its own background
         ratio_db = hist_db - 10 * np.log10(self.bg)
@@ -266,7 +271,9 @@ class Analyzer:
             bearing = float(np.average(az[sel], weights=power[sel])) if sel.any() else float(DIR_CENTERS[i])
             ev = SoundEvent(id=next(_ids), t_start=now, bearing=bearing, level_db=float(hist_db[i]),
                             onset_db=float(ratio_db[i]), impulsive=bool(ratio_db[i] > self.onset_db + 8))
-            self.tracks[ev.id] = _Track(ev, i)
+            tr = _Track(ev, i)
+            tr.frames16 = list(self._recent16[:-1])  # a little audio from before the onset
+            self.tracks[ev.id] = tr
             self.on_event(ev, "onset")
 
         # continue or end tracks; collect per-track masked audio
@@ -276,7 +283,9 @@ class Analyzer:
         for tid, tr in list(self.tracks.items()):
             i = tr.dir_bin
             lo_az, hi_az = DIR_EDGES[max(0, i - 1)], DIR_EDGES[min(len(DIR_EDGES) - 1, i + 2)]
-            mask = ((full_az >= lo_az) & (full_az <= hi_az)).astype(np.float32)
+            # Soft mask: other directions are turned down (-16 dB), not cut out, so the sound's
+            # spectrum keeps its shape for recognition.
+            mask = np.where((full_az >= lo_az) & (full_az <= hi_az), 1.0, MASK_FLOOR).astype(np.float32)
             tr.frames16.append(mid16 * mask)
             tr.ev.level_db = max(tr.ev.level_db, float(hist_db[i]))
             tr.ev.duration = now - tr.ev.t_start
@@ -330,7 +339,8 @@ class Analyzer:
                 continue
             ev.labels = labels
             if labels:
-                ev.label = labels[0][0]
+                # every sound the classifier names, e.g. "gunshot: Deagle + footsteps"
+                ev.label = " + ".join(name for name, _ in labels)
             self.on_event(ev, "classified")
 
 

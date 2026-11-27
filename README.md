@@ -33,8 +33,9 @@ Speech, sound labels and TTS run locally on the CPU with [sherpa-onnx](https://g
 - KDE Plasma 6 (Wayland or X11) or any X11 session, to know which window has focus.
   Elsewhere, `--no-focus-guard` sends input regardless of focus.
 - Write access to `/dev/uinput` (Steam's `steam-devices` udev rules usually grant it)
-- Python 3.11+, PyGObject, GStreamer with the PipeWire plugin
-  (Arch: `python-gobject gst-plugin-pipewire`, Debian/Ubuntu: `python3-gi gstreamer1.0-pipewire`)
+- Python 3.11+, PyGObject, GStreamer with the PipeWire plugin, ffmpeg
+  (Arch: `python-gobject gst-plugin-pipewire ffmpeg`, Debian/Ubuntu: `python3-gi gstreamer1.0-pipewire ffmpeg`)
+- For the overlay on Wayland: a Chromium-based browser, `xdotool` and `xprop`
 
 ## Install
 
@@ -75,6 +76,22 @@ turns the local reactions off.
 
 Options: `gmod-agent --help` (FOV, sensitivity and push-to-talk key are read from the game
 config; `--keyboard-layout` overrides the detected layout used to type chat).
+
+## Sound recognition
+
+Sounds are recognized from the game's own sound files (Source and GMod archives plus the
+workshop content the server sent you), so gunshots name the weapon. Train the recognizer once,
+and again when you join a server with new content:
+
+```sh
+.venv/bin/pip install -e '.[train]' --extra-index-url https://download.pytorch.org/whl/cu130  # NVIDIA GPU
+.venv/bin/gmod-agent train-sounds        # ~10 min on a recent GPU, much longer on CPU
+```
+
+It trains a small network on those files under simulated in-game conditions (distance, echo,
+pitch, overlapping sounds, noise) and saves it to `~/.local/share/gmod-agent/`; playing only
+needs the CPU. Without a trained model, sounds are matched against the files directly, which is
+less accurate. `tools/eval_sounds.py` measures recognition through the live audio pipeline.
 
 ## Tools
 

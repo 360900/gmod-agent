@@ -256,10 +256,15 @@ class Voice:
 
 
 # glue ----------------------------------------------------------------------------------
+LIBRARY_MIN_SCORE = 0.5  # tuned with tools/eval_sounds.py
+
+
 class SpeechSystem:
     def __init__(self, game):
         self.game = game
         self.tagger = self.transcriber = self.voice = None
+        self.library = None
+        self.model = None
         self.speaking = False
         self.why_not = ""
         self._q: queue.Queue = queue.Queue()
@@ -281,6 +286,9 @@ class SpeechSystem:
             except Exception as exc:
                 log.exception("sound tagger unavailable")
                 g.events.add("system", f"Sound labels unavailable: {exc}")
+            # The game's own sound files identify sounds far better; build that library in the
+            # background (first time ~20 s) and switch over when it's ready.
+            threading.Thread(target=self._load_library, daemon=True, name="soundlib").start()
             try:
                 self.transcriber = Transcriber(self._heard)
                 g.analyzer.speech_sink = self.transcriber.feed
@@ -298,6 +306,49 @@ class SpeechSystem:
             self.why_not = "speaking is disabled (--no-speak)"
         g.events.add("system", "Speech ready: " + ", ".join(
             n for n, ok in (("sound labels", self.tagger), ("listening", self.transcriber), ("voice", self.voice)) if ok))
+
+    def _load_library(self) -> None:
+        from . import soundlib
+
+        from .soundmodel import SoundModel
+
+        g = self.game
+        if not g.cfg.game_dir:
+            return
+        model = SoundModel.load()
+        if model is not None:
+            self.model = model
+            g.analyzer.classify = self.classify
+            stale = model.meta.get("signature") != soundlib._sources_signature(g.cfg.game_dir.parent)
+            g.events.add("system", f"Recognizing sounds with the trained model ({len(model.labels)} labels)"
+                         + ("; the game's sound files changed since training, run `gmod-agent train-sounds` "
+                            "to include new ones" if stale else ""))
+        try:
+            lib = soundlib.SoundLibrary.load_or_build(
+                g.cfg.game_dir.parent,
+                progress=lambda done, total: log.info("Indexing game sounds: %d/%d", done, total))
+        except Exception as exc:
+            log.exception("sound library unavailable")
+            g.events.add("system", f"Game sound library unavailable: {exc}")
+            return
+        self.library = lib
+        if self.model is None:
+            g.analyzer.classify = self.classify
+            g.events.add("system", f"Recognizing sounds from {len(lib.paths)} game sound files "
+                                   "(`gmod-agent train-sounds` trains a more accurate model)")
+
+    def classify(self, wave16k: np.ndarray) -> list[tuple[str, float]]:
+        """Game sound library first; the generic model only for sounds that aren't game files."""
+        if self.model is not None:
+            return self.model.classify(wave16k) or [("unknown", 0.0)]
+        hits = self.library.classify(wave16k) if self.library is not None else []
+        if hits and hits[0][1] >= LIBRARY_MIN_SCORE:
+            return hits[:1]  # the matcher ranks alternatives; only its best guess is a claim
+        if self.tagger is not None:
+            generic = self.tagger.classify(wave16k)
+            if generic and generic[0][1] >= 0.5 and generic[0][0] in ("music", "speech", "alarm", "siren"):
+                return generic[:1]
+        return [("unknown", 0.0)]
 
     def _heard(self, text: str, seconds: float) -> None:
         self.game.events.add("heard", text, seconds=round(seconds, 1))

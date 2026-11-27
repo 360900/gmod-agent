@@ -49,7 +49,10 @@ corrected for turns since) or `aim yaw pitch` in degrees. The status line reads 
 (role, HP, clip). Use zoom for small text and distant players.
 
 Hearing: sounds come with a bearing relative to the crosshair (+right, -left). Stereo can't tell
-front from back, so both readings are given. Other players' voice chat arrives as 'heard' text.
+front from back, so both readings are given. Sounds are recognized from the game's own sound
+files, so gunshots name the weapon ("gunshot: Deagle"). Silenced Pistol and Knife are Traitor
+weapons: hearing them nearby makes whoever is there "high sus". Other players' voice chat
+arrives as 'heard' text.
 
 Talking: say() speaks in voice chat (team=true as Traitor: Traitors only). chat() types.
 Keep it short and natural.
@@ -446,6 +449,10 @@ def main() -> None:
 
     if sys.argv[1:2] == ["calibrate"]:
         return calibrate_cli(sys.argv[2:])
+    if sys.argv[1:2] == ["train-sounds"]:
+        from .train_sounds import main as train
+
+        return train(sys.argv[2:])
     if sys.argv[1:2] == ["play"]:
         from .runner import main as play
 

@@ -261,12 +261,14 @@ class Body:
 
     # sound instincts ------------------------------------------------------------------
     # sound category -> how loud it must be to turn toward it
-    THREATS = {"gunshot": -34.0, "explosion": -34.0, "death scream": -30.0, "pain": -28.0,
+    THREATS = {"gunshot": -34.0, "explosion": -34.0, "scream": -30.0,
                "footsteps": -30.0, "C4 beeping": -40.0, "knife": -30.0, "melee": -30.0}
 
     def on_sound(self, ev: audio.SoundEvent) -> None:
-        cat = ev.label.split(":")[0]
-        if cat == "gunshot":
+        cats = [part.split(":")[0].strip() for part in ev.label.split(" + ")]
+        # react to the most threatening sound in the mix
+        cat = min(cats, key=lambda c: list(self.THREATS).index(c) if c in self.THREATS else 99)
+        if "gunshot" in cats:
             self._last_gunshot = (time.monotonic(), ev.bearing)
         if not self.instincts:
             return

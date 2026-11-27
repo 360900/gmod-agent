@@ -154,6 +154,7 @@ def make_game():
     from gmod_agent.body import Body
 
     g = Game(Config())
+    g.calls, g.last_call = 1, time.monotonic()  # a model is playing
     g.fov = 100
     g.input = FakeInput()
     g.focus = FakeFocus()
@@ -284,7 +285,7 @@ class BodyTest(unittest.TestCase):
     def test_turns_around_when_the_sound_was_behind(self):
         g = make_game()
         ev = lambda b: audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-20, onset_db=20, impulsive=True,
-                                        label="gunshot")
+                                        label="gunshot: Deagle")
         g.body.on_sound(ev(40))           # first guess: in front, 40 right
         self.assertAlmostEqual(g.input.turns[-1][0], 40)
         g.body.last_instinct_turn -= 1    # pretend time passed
@@ -294,15 +295,26 @@ class BodyTest(unittest.TestCase):
     def test_front_sound_needs_no_second_turn(self):
         g = make_game()
         ev = lambda b: audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-20, onset_db=20, impulsive=True,
-                                        label="gunshot")
+                                        label="gunshot: Deagle")
         g.body.on_sound(ev(-60))
         g.body.last_instinct_turn -= 1
         g.body.on_sound(ev(-3))
         self.assertEqual(len(g.input.turns), 1)
 
+    def test_instincts_never_act_without_a_model(self):
+        g = make_game()
+        g.calls = 0  # nobody connected: the user is playing
+        loud = audio.SoundEvent(id=1, t_start=0, bearing=60, level_db=-15, onset_db=20, impulsive=True,
+                                label="gunshot: Deagle")
+        g.body.on_sound(loud)
+        self.assertEqual(g.input.turns, [])
+        g.calls, g.last_call = 5, time.monotonic() - 120  # the model stopped two minutes ago
+        g.body.on_sound(loud)
+        self.assertEqual(g.input.turns, [])
+
     def test_instincts_stay_out_of_the_models_way(self):
         g = make_game()
-        loud = audio.SoundEvent(id=1, t_start=0, bearing=60, level_db=-15, onset_db=20, impulsive=True, label="gunshot")
+        loud = audio.SoundEvent(id=1, t_start=0, bearing=60, level_db=-15, onset_db=20, impulsive=True, label="gunshot: Deagle")
         g.run_commands("aim 5")
         g.body.on_sound(loud)                  # the model just aimed: don't yank the view
         self.assertEqual(len(g.input.turns), 1)
@@ -311,7 +323,7 @@ class BodyTest(unittest.TestCase):
         g.body.on_sound(loud)                  # shooting at something: don't turn
         self.assertEqual(len(g.input.turns), 1)
         g.body.stop_shoot()
-        quiet = audio.SoundEvent(id=2, t_start=0, bearing=60, level_db=-44, onset_db=9, impulsive=False, label="gunshot")
+        quiet = audio.SoundEvent(id=2, t_start=0, bearing=60, level_db=-44, onset_db=9, impulsive=False, label="gunshot: Deagle")
         g.body.on_sound(quiet)                 # far away: not worth turning for
         self.assertEqual(len(g.input.turns), 1)
         g.body.on_sound(loud)
@@ -348,6 +360,34 @@ class RoundTest(unittest.TestCase):
         self.assertIn("mcp__gmod__*", cmd)
         self.assertEqual(cmd[cmd.index("--model") + 1], "haiku")
         self.assertIn("127.0.0.1:8765/mcp", cmd[cmd.index("--mcp-config") + 1])
+
+
+class SoundLibraryTest(unittest.TestCase):
+    def test_categorize(self):
+        from gmod_agent.soundlib import categorize
+        self.assertEqual(categorize("weapons/deagle/deagle-1.wav"), ("gunshot", "Deagle"))
+        self.assertEqual(categorize("weapons/usp/usp1.wav"), ("gunshot", "Silenced Pistol"))
+        self.assertEqual(categorize("weapons/deagle/de_clipin.wav")[0], "reloading")
+        self.assertEqual(categorize("weapons/c4/c4_beep1.wav"), ("C4 beeping", "C4"))
+        self.assertEqual(categorize("player/footsteps/concrete1.wav")[0], "footsteps")
+        self.assertEqual(categorize("vo/npc/male01/pain07.wav")[0], "scream")
+        self.assertEqual(categorize("player/pl_pain5.wav")[0], "scream")
+        self.assertIsNone(categorize("weapons/deagle/de_deploy.wav"))
+        self.assertIsNone(categorize("npc/dog/bark.wav"))
+
+    def test_matches_degraded_sounds(self):
+        from gmod_agent.soundlib import SoundLibrary, fingerprint
+        rng = np.random.default_rng(0)
+        t = np.arange(16000) / 16000
+        bang = (rng.normal(0, 1, 16000) * np.exp(-t * 25)).astype(np.float32)
+        beep = (np.sin(2 * np.pi * 2900 * t) * (t < 0.12)).astype(np.float32)
+        steps = np.zeros(16000, np.float32)
+        steps[:1500] = rng.normal(0, 0.4, 1500) * np.exp(-np.arange(1500) / 200)
+        lib = SoundLibrary(np.stack([fingerprint(x) for x in (bang, beep, steps)]),
+                           [("gunshot", "Deagle"), ("C4 beeping", "C4"), ("footsteps", "concrete")], ["a", "b", "c"])
+        quiet_late_bang = np.concatenate([np.zeros(3000, np.float32), bang * 0.01]) + rng.normal(0, 1e-4, 19000).astype(np.float32)
+        self.assertEqual(lib.classify(quiet_late_bang)[0][0], "gunshot: Deagle")
+        self.assertEqual(lib.classify(beep * 0.05)[0][0], "C4 beeping")
 
 
 class KnowledgeTest(unittest.TestCase):
