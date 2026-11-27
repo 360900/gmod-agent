@@ -9,6 +9,7 @@ Backends:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -27,7 +28,7 @@ IFACE = "io.github.gmodagent.Focus"
 XML = f"""
 <node><interface name="{IFACE}">
   <method name="Active"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="i" direction="in"/>
-    <arg type="ad" direction="in"/><arg type="ad" direction="in"/></method>
+    <arg type="s" direction="in"/><arg type="s" direction="in"/></method>
 </interface></node>
 """
 SCRIPT_NAME = "gmod-agent-focus"
@@ -119,6 +120,10 @@ class FocusGuard:
             # KWin reads the file when the script runs; give it a moment before removing it.
             threading.Timer(2.0, os.unlink, (path,)).start()
 
+    def _unload_kwin_script(self, name: str) -> None:
+        self._bus.call_sync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
+                            GLib.Variant("(s)", (name,)), None, Gio.DBusCallFlags.NONE, 2000, None)
+
     def _start_kwin(self) -> None:
         # A private connection so our object lives on a name nobody else uses.
         address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
@@ -132,21 +137,26 @@ class FocusGuard:
         def on_call(_conn, _sender, _path, _iface, method, params, invocation):
             if method == "Active":
                 cls, caption, _pid, win, desk = params.unpack()
+                # geometry arrives as JSON: KWin's callDBus can't send typed arrays reliably
+                try:
+                    desk, win = json.loads(desk or "[]"), json.loads(win or "[]")
+                except ValueError:
+                    desk, win = [], []
                 if len(desk) == 4:
-                    self.desktop_rect = tuple(desk)
+                    self.desktop_rect = tuple(map(float, desk))
                 if len(win) == 4 and self.pattern.search(cls):
-                    self.window_rect = tuple(win)
+                    self.window_rect = tuple(map(float, win))
                 self._set(cls, caption)
             invocation.return_value(None)
 
         self._bus.register_object(OBJ_PATH, node.interfaces[0], on_call, None, None)
         me = self._bus.get_unique_name()
         script = f"""
-function rect(g) {{ return [g.x, g.y, g.width, g.height]; }}
+function rect(g) {{ return JSON.stringify([g.x, g.y, g.width, g.height]); }}
 function report(w) {{
     callDBus("{me}", "{OBJ_PATH}", "{IFACE}", "Active",
              w ? String(w.resourceClass) : "", w ? String(w.caption) : "", w ? w.pid : 0,
-             w ? rect(w.clientGeometry) : [], rect(workspace.virtualScreenGeometry));
+             w ? rect(w.clientGeometry) : "", rect(workspace.virtualScreenGeometry));
 }}
 let tracked = null;
 function onActivated(w) {{
