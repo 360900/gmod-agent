@@ -6,6 +6,7 @@ const LABEL = { note: "intent", action: "input", sound: "sound", heard: "heard",
 const qsLayout = location.pathname.endsWith("/gmod-agent-overlay") ? "overlay"
   : new URLSearchParams(location.search).get("layout");
 const state = { events: [], filters: new Set(KINDS), s: null, layout: qsLayout || localStorage.layout || "console", modelId: -1, modelAt: 0 };
+if (matchMedia("(max-width: 900px)").matches && !qsLayout) state.layout = "console";  // stacked on phones
 if (state.layout === "overlay" && !qsLayout) state.layout = "console";
 const els = {};
 
@@ -29,7 +30,8 @@ function mount() {
   const view = els.view;
   if (view) {  // the overlay floats over the game itself, so it has no video
     els.live = el("img", { class: "live", alt: "Live game view" });
-    els.live.src = "/stream.mjpg?fps=20&w=1280";
+    const small = matchMedia("(max-width: 900px)").matches;  // phones: lighter stream over Wi-Fi
+    els.live.src = small ? "/stream.mjpg?fps=12&w=960" : "/stream.mjpg?fps=20&w=1280";
     els.overlay = el("svg:svg", { class: "overlay", viewBox: "0 0 1000 562.5", preserveAspectRatio: "xMidYMid meet" });
     const veil = el("div", { class: "paused-veil" }, "Input paused");
     view.append(els.live, els.overlay, veil);

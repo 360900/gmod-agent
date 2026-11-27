@@ -227,3 +227,19 @@ body.mode-overlay #app { height: calc(100% - 40px); }
 .layout-overlay .timeline { flex: 1; min-height: 0; }
 .layout-overlay .row { grid-template-columns: 44px 1fr; padding: 5px 10px; font-size: 12.5px; line-height: 17px; }
 .layout-overlay .row .t { font-size: 11px; line-height: 17px; }
+
+/* Phones and tablets: one column, the view on top, everything else below it. */
+@media (max-width: 900px) {
+  body { overflow: auto; }
+  header { grid-template-columns: 1fr auto; height: auto; min-height: 50px; padding: 6px 10px; }
+  header .title, header .switcher { display: none; }
+  header .left { flex-wrap: wrap; }
+  #app { height: auto; }
+  .layout-console { display: flex; flex-direction: column; height: auto; padding: 8px; gap: 8px; }
+  .layout-console .main { display: flex; flex-direction: column; gap: 8px; }
+  .layout-console .view { aspect-ratio: 16 / 9; }
+  .layout-console .lower { display: flex; flex-direction: column; gap: 8px; }
+  .layout-console .lower .card > :last-child { min-height: 180px; }
+  .layout-console .side { display: flex; flex-direction: column; gap: 8px; }
+  .layout-console .side .card:first-child { max-height: 70vh; }
+}

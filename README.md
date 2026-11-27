@@ -66,8 +66,11 @@ The first start downloads about 650 MB of speech and sound models to
    The name is remembered for later starts.
 2. Optional: while alive in game and standing still, run `.venv/bin/gmod-agent calibrate` and
    switch to the game. It spins the view and measures from the image whether aiming is exact.
-3. Open the web UI at http://127.0.0.1:8765/. On one monitor, click **Overlay** there: a small
-   panel floats over the game (even fullscreen, on KDE) without taking focus.
+3. Open the web UI at http://127.0.0.1:8765/. With one monitor, watch it on a phone or tablet
+   instead: start the daemon with `--lan`, scan the printed QR code, or open the printed link
+   (it carries an access token; without it other devices get nothing). If a firewall is
+   active, allow the port on your local network, for example with ufw:
+   `sudo ufw allow in on <interface> to any port 8765 proto tcp`.
 4. Start a model:
    - `.venv/bin/gmod-agent play` runs Claude Code headless with only the game tools
      (`--model haiku` is fastest). `--client opencode` runs opencode with DeepSeek V4.1 Flash.

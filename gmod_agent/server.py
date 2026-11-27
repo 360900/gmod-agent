@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import signal
 import threading
 import time
@@ -396,6 +397,59 @@ def knowledge(topic: str = "") -> str:
     return "\n\n".join(sections)
 
 
+class TokenGate:
+    """Requests from other machines must carry the access token (?token=..., then a cookie, or
+    an Authorization: Bearer header). The web UI can pause the bot and the MCP endpoint drives
+    the game, so nobody else on the network may use them. This machine is always allowed."""
+
+    COOKIE = "gmodagent_token"
+
+    def __init__(self, app, token: str):
+        self.app, self.token = app, token
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        host = (scope.get("client") or ("", 0))[0]
+        if host in ("127.0.0.1", "::1", "localhost"):
+            return await self.app(scope, receive, send)
+        from http.cookies import SimpleCookie
+        from urllib.parse import parse_qs
+
+        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+        query = parse_qs(scope.get("query_string", b"").decode()).get("token", [""])[0]
+        cookie = SimpleCookie(headers.get("cookie", ""))
+        cookie_tok = cookie[self.COOKIE].value if self.COOKIE in cookie else ""
+        bearer = headers.get("authorization", "").removeprefix("Bearer ").strip()
+        if not any(secrets.compare_digest(t, self.token) for t in (query, cookie_tok, bearer) if t):
+            body = b"gmod-agent: open the link that includes the access token."
+            await send({"type": "http.response.start", "status": 401,
+                        "headers": [(b"content-type", b"text/plain"), (b"content-length", str(len(body)).encode())]})
+            return await send({"type": "http.response.body", "body": body})
+        if query:  # remember the token so links inside the UI work without it
+            async def send_with_cookie(msg):
+                if msg["type"] == "http.response.start":
+                    msg = dict(msg, headers=list(msg.get("headers", [])) + [
+                        (b"set-cookie", f"{self.COOKIE}={self.token}; Path=/; HttpOnly; SameSite=Strict".encode())])
+                await send(msg)
+            return await self.app(scope, receive, send_with_cookie)
+        return await self.app(scope, receive, send)
+
+
+def lan_addresses() -> list[tuple[str, str]]:
+    """(interface, IPv4) of real network interfaces (no Docker bridges or loopback)."""
+    import subprocess
+
+    out = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True).stdout
+    res = []
+    for line in out.splitlines():
+        parts = line.split()
+        iface, ip = parts[1], parts[3].split("/")[0]
+        if not iface.startswith(("docker", "br-", "veth", "virbr", "lxc")):
+            res.append((iface, ip))
+    return res
+
+
 def _jpeg(game: Game, width: int, after: float) -> bytes:
     import io
 
@@ -460,6 +514,8 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="gmod-agent", description="Let an LLM play Garry's Mod through MCP.",
                                 epilog="Run 'gmod-agent calibrate' while the daemon runs to measure aim accuracy.")
     p.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1; the web UI can pause input)")
+    p.add_argument("--lan", action="store_true",
+                   help="also serve the web UI to other devices (phone, tablet), protected by an access token")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--game-dir", type=Path, help="garrysmod/ folder (auto-detected from Steam)")
     p.add_argument("--window-class", default=Config.window_class, help="regex for the game window class")
@@ -494,6 +550,11 @@ def main() -> None:
         settings = json.loads(settings_file.read_text())
     except (OSError, ValueError):
         settings = {}
+    if args.lan:
+        args.host = "0.0.0.0" if args.host == "127.0.0.1" else args.host
+        if not settings.get("token"):
+            settings["token"] = secrets.token_urlsafe(12)
+            settings_file.write_text(json.dumps(settings, indent=2))
     for key in ("name", "voice"):
         if getattr(args, key) is not None:
             settings[key] = getattr(args, key)
@@ -510,7 +571,22 @@ def main() -> None:
     log.info("MCP: http://%s:%d/mcp   Web UI: http://%s:%d/", args.host, args.port, args.host, args.port)
     import uvicorn
 
-    app = mcp.streamable_http_app(host=args.host)
+    app = mcp.streamable_http_app(host="127.0.0.1")  # MCP clients connect locally
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        token = settings.get("token") or secrets.token_urlsafe(12)
+        app = TokenGate(app, token)
+        for iface, ip in lan_addresses():
+            url = f"http://{ip}:{args.port}/?token={token}"
+            log.info("Web UI on %s: %s", iface, url)
+        lan = next((ip for iface, ip in lan_addresses() if not iface.startswith("tailscale")), None)
+        if lan:
+            import shutil
+            import subprocess
+
+            if shutil.which("qrencode"):
+                qr = subprocess.run(["qrencode", "-t", "UTF8", f"http://{lan}:{args.port}/?token={token}"],
+                                    capture_output=True, text=True).stdout
+                print("Scan with your phone:\n" + qr, flush=True)
     # Short graceful shutdown: the video and event streams never finish on their own.
     class Server(uvicorn.Server):
         def handle_exit(self, sig, frame):

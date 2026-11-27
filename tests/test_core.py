@@ -416,6 +416,36 @@ class SoundModelLabelsTest(unittest.TestCase):
         self.assertEqual(float(_maxpool2(x)[0, 0, 0]), 6.0)
 
 
+class TokenGateTest(unittest.TestCase):
+    def call(self, gate, client, query=b"", headers=()):
+        import asyncio
+        sent = []
+
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        async def send(msg):
+            sent.append(msg)
+
+        g = gate(app)
+        scope = {"type": "http", "client": (client, 1), "query_string": query, "headers": list(headers)}
+        asyncio.run(g(scope, None, send))
+        return sent[0]["status"], dict(sent[0].get("headers", []))
+
+    def test_gate(self):
+        from gmod_agent.server import TokenGate
+        gate = lambda app: TokenGate(app, "s3cret")  # noqa: E731
+        self.assertEqual(self.call(gate, "127.0.0.1")[0], 200)                       # this machine
+        self.assertEqual(self.call(gate, "192.168.1.50")[0], 401)                    # phone, no token
+        self.assertEqual(self.call(gate, "192.168.1.50", b"token=wrong")[0], 401)
+        status, headers = self.call(gate, "192.168.1.50", b"token=s3cret")
+        self.assertEqual(status, 200)
+        self.assertIn(b"gmodagent_token=s3cret", headers[b"set-cookie"])           # remembered
+        self.assertEqual(self.call(gate, "192.168.1.50", headers=[(b"cookie", b"gmodagent_token=s3cret")])[0], 200)
+        self.assertEqual(self.call(gate, "100.64.0.2", headers=[(b"authorization", b"Bearer s3cret")])[0], 200)
+
+
 class KnowledgeTest(unittest.TestCase):
     def test_topics(self):
         from gmod_agent.server import knowledge
