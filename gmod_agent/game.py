@@ -117,7 +117,8 @@ class Game:
         self.events = EventLog()
         self.act_lock = threading.Lock()
         self.paused = False
-        self.model_cursor = 0
+        self.cursors: dict[str, int] = {}   # per agent role: last event each one has seen
+        self.orders = {"text": "", "situation": "", "t": 0.0}
         self.last_call = time.monotonic()
         self.speech = None   # set by speech.attach()
         self.listener = None
@@ -352,11 +353,29 @@ class Game:
             parts.append("speaking")
         return " | ".join(parts)
 
-    def digest(self, mark: bool = True) -> str:
+    def set_orders(self, text: str, situation: str = "") -> None:
+        situation = " ".join(situation.split())[:500] or self.orders.get("situation", "")
+        self.orders = {"text": " ".join(text.split())[:800], "situation": situation, "t": time.monotonic()}
+        self.events.add("note", f"orders: {self.orders['text']}", orders=True)
+
+    def orders_text(self) -> str:
+        o = self.orders
+        if not o["text"]:
+            return "ORDERS: none yet. Play on your own by the rules: roam, stay with people, don't shoot."
+        age = time.monotonic() - o["t"]
+        stale = " (stale: keep playing sensibly on your own)" if age > 30 else ""
+        out = f"ORDERS ({age:.0f}s old{stale}): {o['text']}"
+        if o.get("situation"):
+            out += f"\nSITUATION: {o['situation']}"
+        return out
+
+    def digest(self, mark: bool = True, who: str = "solo") -> str:
         """Everything that happened since the model's previous call, compressed."""
-        evs = [e for e in self.events.since(self.model_cursor) if e.kind != "action"]
+        evs = [e for e in self.events.since(self.cursors.get(who, 0)) if e.kind != "action"]
+        if who == "pilot":  # the pilot gets its orders separately, and needs little else
+            evs = [e for e in evs if not e.data.get("orders")]
         if mark:
-            self.model_cursor = self.events.next_id - 1
+            self.cursors[who] = self.events.next_id - 1
         header = ""
         if mark and self.notes_pending:
             self.notes_pending = False

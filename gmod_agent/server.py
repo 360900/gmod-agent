@@ -78,22 +78,95 @@ call wait_for_focus.
 """
 
 
-def build(game: Game) -> MCPServer:
+PILOT_INSTRUCTIONS = f"""\
+You are the PILOT in a two-agent team playing Garry's Mod (Trouble in Terrorist Town) on a live
+server with real people. A strategist watches the game and sends ORDERS, shown at the top of
+every result. Your only job is to carry them out FAST.
+
+- Think in one short sentence, then call act right away. Every call should cover a few seconds
+  of play (walk, turn, walk). Keep moving unless the orders say to hold.
+- Aim with `aimat x y` on the last image ({{width}}px wide, crosshair at the centre) and fire in
+  the same call: `aimat 400 210; shoot 600`. Shoot ONLY when the orders allow shooting that
+  person and you clearly see them, or when someone is shooting at you right now.
+- The strategist plans and talks; you play. Orders are guidance, not a leash: if they are
+  missing, stale or don't fit what you see, keep playing sensibly by the rules below (roam,
+  stay with people, ID bodies). Never stand still waiting for orders.
+- A local fast loop turns you toward gunshots and footsteps behind you and reloads; trust the
+  newest frame. Menus or popups block mouse look: close them (`tap esc` or `click x y`).
+- If a tool says BLOCKED, call wait_for_focus and keep calling it. `guide(topic)` has details.
+
+{{PILOT_CARD}}
+
+{ACTIONS_HELP}
+"""
+
+STRATEGIST_INSTRUCTIONS = """\
+You are the STRATEGIST in a two-agent team playing Garry's Mod (Trouble in Terrorist Town) on a
+live server with real people. You cannot move or shoot. A fast pilot executes your orders.
+
+Read `guide` once at the start: it has the rules of TTT and of this server, which must be
+followed strictly. Then loop without stopping: `wait_for` (a few seconds) or `look`, read the
+frame, the status line (role, HP) and the events (sounds with direction, voice chat, the pilot's
+notes), and keep the picture: your role, who is who, who did what, where bodies are.
+
+Publish orders with `set_orders` whenever the plan changes, and at least every ~15 seconds, with
+a one-line `situation` (your role, KOS list with reasons, suspects and why, bodies found) so the
+pilot understands the round. The pilot knows the rules and plays on its own between orders, but
+it only sees the screen and what you send, so make orders short, concrete and visual:
+what to do now, where to go, whom to follow (clothing, name, position), and the exact condition
+for shooting. Examples: "Roam toward the lab, stay with the group. Do not shoot anyone." /
+"KOS Tim (green jacket, killed Sarah): shoot him on sight." / As Traitor: "Follow the player in
+the red shirt; kill him only when sweep shows nobody else around."
+
+Allow a kill only when you are ABSOLUTELY SURE it is permitted: as Innocent/Detective only for
+someone seen killing an innocent, shooting at you or an innocent, or proven Traitor; as Traitor
+only with no witnesses, never fellow Traitors. Keep the pilot active: roaming, never idling.
+
+You do the talking: `say` (voice, team=true for Traitors only) and `chat`. Save lessons for
+later rounds with `remember`. If a tool says BLOCKED, call wait_for_focus and keep calling it.
+"""
+
+ROLE_TOOLS = {
+    "solo": {"look", "act", "zoom", "wait_for", "say", "chat", "remember", "guide", "focus_game", "wait_for_focus"},
+    "pilot": {"look", "act", "zoom", "wait_for", "guide", "focus_game", "wait_for_focus"},
+    "strategist": {"look", "zoom", "wait_for", "say", "chat", "remember", "guide", "set_orders", "wait_for_focus"},
+}
+
+
+def build(game: Game, role: str = "solo") -> MCPServer:
     width = game.cfg.image_width
-    instructions = INSTRUCTIONS.replace("{width}", str(width))
+    base = {"solo": INSTRUCTIONS, "pilot": PILOT_INSTRUCTIONS, "strategist": STRATEGIST_INSTRUCTIONS}[role]
+    instructions = base.replace("{width}", str(width)).replace(
+        "{PILOT_CARD}", (KNOWLEDGE_DIR / "pilot_card.md").read_text().strip())
     if game.cfg.player_name:
         instructions = (f"Your in-game name is \"{game.cfg.player_name}\": that is you in chat, kill messages, "
                         f"the scoreboard and when players address you by voice.\n\n") + instructions
-    mcp = MCPServer("gmod-agent", instructions=instructions)
+    mcp = MCPServer(f"gmod-agent-{role}" if role != "solo" else "gmod-agent", instructions=instructions)
+    record = role != "strategist"   # the strategist's looks must not move the pilot's aim reference
+    own_frame: dict = {}            # the strategist's last frame, for zoom
+
+    def tool(fn):
+        """Register a tool only for the roles that have it."""
+        if fn.__name__ in ROLE_TOOLS[role]:
+            return mcp.tool(structured_output=False)(fn)
+        return fn
+
+    def snapshot(after=None):
+        data, proj = game.snapshot(after, record=record)
+        if not record:
+            own_frame["frame"] = game.capture.frame(timeout=0.1)
+            own_frame["proj"] = proj
+        return data, proj
 
     def result(lines: list[str], image: bytes | None, snaps: list[bytes] | None = None):
         game.last_call = time.monotonic()
         game.calls += 1
         parts: list = []
         text = "\n".join(lines)
-        digest = game.digest()
+        digest = game.digest(who=role)
         status = game.status_line()
-        parts.append("\n".join(x for x in (text, digest, status) if x))
+        orders = game.orders_text() if role == "pilot" else ""
+        parts.append("\n".join(x for x in (orders, text, digest, status) if x))
         for s in snaps or []:
             parts.append(Image(data=s, format="jpeg"))
         if image is not None:
@@ -123,17 +196,17 @@ def build(game: Game) -> MCPServer:
         if name:
             game.client_name = name
 
-    @mcp.tool(structured_output=False)
+    @tool
     async def look(note: str = "", ctx: Context = None) -> list:
         """Get the current frame and everything that happened since your last call.
         `note`: optional one-line intent, shown to the human watching."""
         identify(ctx)
         if note:
             note_event("note", note)
-        data, _ = await anyio.to_thread.run_sync(game.snapshot)
+        data, _ = await anyio.to_thread.run_sync(snapshot)
         return result([], data)
 
-    @mcp.tool(structured_output=False)
+    @tool
     async def act(commands: str, note: str = "", look: bool = True, ctx: Context = None) -> list:
         """Run a batch of input commands in order at full speed, then return a fresh frame.
         Example: "aimat 512 300; fire 3 90; down w; aim -30". See the server instructions for
@@ -151,21 +224,22 @@ def build(game: Game) -> MCPServer:
         if look:
             t = time.monotonic() + game.cfg.look_delay_ms / 1000
             await anyio.sleep(game.cfg.look_delay_ms / 1000)
-            image, _ = await anyio.to_thread.run_sync(game.snapshot, t)
+            image, _ = await anyio.to_thread.run_sync(snapshot, t)
         return result(lines, image, snaps)
 
-    @mcp.tool(structured_output=False)
+    @tool
     async def zoom(x: float, y: float, factor: float = 3.0) -> list:
         """Magnify the last image around pixel (x, y) at full game resolution (factor 2-8).
         Coordinates in the zoomed image are NOT valid for aimat; aim using the normal image."""
-        if game.model_frame is None:
+        frame = game.model_frame if record else own_frame.get("frame")
+        proj = game.model_proj if record else own_frame.get("proj")
+        if frame is None:
             return ["No image yet; call look first."]
         factor = max(1.5, min(8.0, factor))
-        data = await anyio.to_thread.run_sync(
-            lambda: view.crop_zoom(game.model_frame, x, y, factor, 768, game.model_proj.width))
+        data = await anyio.to_thread.run_sync(lambda: view.crop_zoom(frame, x, y, factor, 768, proj.width))
         return [f"zoom x{factor:g} around ({x:g},{y:g})", Image(data=data, format="jpeg")]
 
-    @mcp.tool(structured_output=False)
+    @tool
     async def wait_for(what: str = "any", timeout: float = 5.0, look: bool = True) -> list:
         """Wait until something happens instead of polling: `what` is 'any' (sounds, voice,
         getting hit, instincts, role changes), 'sound', 'voice' (someone talks), or a regex
@@ -183,10 +257,10 @@ def build(game: Game) -> MCPServer:
         hits = await anyio.to_thread.run_sync(game.wait_for_event, kinds, label, timeout)
         image = None
         if look:
-            image, _ = await anyio.to_thread.run_sync(game.snapshot)
+            image, _ = await anyio.to_thread.run_sync(snapshot)
         return result([] if hits else [f"Nothing matching '{what}' within {timeout:g}s."], image)
 
-    @mcp.tool(structured_output=False)
+    @tool
     async def say(text: str, team: bool = False) -> list:
         """Speak in voice chat (text-to-speech, push-to-talk handled). team=true as Traitor
         talks to Traitors only. Returns immediately; you can keep acting while it talks."""
@@ -201,7 +275,7 @@ def build(game: Game) -> MCPServer:
         game.speech.say(text, team)
         return result([f"speaking{' to Traitors' if team else ''}: {text}"], None)
 
-    @mcp.tool(structured_output=False)
+    @tool
     async def chat(text: str, team: bool = False) -> list:
         """Type a message in text chat (team=true for team/traitor chat)."""
         text = text.replace("\n", " ")[:200]
@@ -225,7 +299,7 @@ def build(game: Game) -> MCPServer:
         note_event("said", f"{'team ' if team else ''}chat: {text}")
         return result([f"chat sent: {text}"], None)
 
-    @mcp.tool(structured_output=False)
+    @tool
     async def remember(note: str) -> str:
         """Save a short note that survives context compaction at the end of each round: things
         worth knowing in later rounds (who plays fair, who RDMs, map knowledge, lessons). Keep
@@ -233,7 +307,7 @@ def build(game: Game) -> MCPServer:
         game.remember(note)
         return f"Saved ({len(game.notes)} notes)."
 
-    @mcp.tool(structured_output=False)
+    @tool
     async def guide(topic: str = "") -> str:
         """TTT knowledge: roles, keys, HUD, weapons, shop items, bodies and DNA, karma, talking,
         what to do when, menus, and this server's rules. Empty topic = everything (read it once
@@ -241,14 +315,22 @@ def build(game: Game) -> MCPServer:
         'menus', 'rules'."""
         return knowledge(topic)
 
-    @mcp.tool(structured_output=False)
+    @tool
+    async def set_orders(orders: str, situation: str = "") -> str:
+        """Replace the pilot's orders. `orders`: short, concrete and visual: what to do now, where
+        to go, whom to follow, and exactly when shooting is allowed (and at whom). `situation`:
+        one line on the round so far (role, KOS list with reasons, suspects, bodies)."""
+        game.set_orders(orders, situation)
+        return "Orders published."
+
+    @tool
     async def focus_game() -> list:
         """Bring the game window to the front. Only at the start of a session or when the
         user asks; if focus was lost mid-game, the user did that on purpose."""
         ok = await anyio.to_thread.run_sync(game.focus.activate)
         return [("Game focused." if ok else "Could not focus the game window.") + "\n" + game.status_line()]
 
-    @mcp.tool(structured_output=False)
+    @tool
     async def wait_for_focus(timeout: float = 60.0) -> list:
         """Block until the game is focused and not paused (max 300 s). Call this whenever a tool
         says BLOCKED, and keep calling it; never stop playing because of a pause."""
@@ -263,9 +345,12 @@ def build(game: Game) -> MCPServer:
 
         ok = await anyio.to_thread.run_sync(wait)
         if ok:
-            image, _ = await anyio.to_thread.run_sync(game.snapshot)
+            image, _ = await anyio.to_thread.run_sync(snapshot)
             return result(["Game focused, you can continue."], image)
         return [f"Still not available ({game.status_line()}). Wait again or stop."]
+
+    if role != "solo":
+        return mcp
 
     # web UI ----------------------------------------------------------------------------
     @mcp.custom_route("/", methods=["GET"])
@@ -456,6 +541,28 @@ class TokenGate:
         return await self.app(scope, receive, send)
 
 
+def combined_app(game: Game, solo: MCPServer):
+    """One web app with the solo MCP endpoint (/mcp), the two-agent endpoints
+    (/pilot/mcp, /strategist/mcp) and the web UI."""
+    from contextlib import AsyncExitStack, asynccontextmanager
+
+    from starlette.applications import Starlette
+
+    apps = [solo.streamable_http_app(host="127.0.0.1")]
+    for role in ("pilot", "strategist"):
+        apps.append(build(game, role).streamable_http_app(streamable_http_path=f"/{role}/mcp", host="127.0.0.1"))
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with AsyncExitStack() as stack:
+            for a in apps:
+                await stack.enter_async_context(a.router.lifespan_context(a))
+            yield
+
+    routes = [r for a in apps[1:] for r in a.routes] + list(apps[0].routes)
+    return Starlette(routes=routes, lifespan=lifespan)
+
+
 def lan_addresses() -> list[tuple[str, str]]:
     """(interface, IPv4) of real network interfaces (no Docker bridges or loopback)."""
     import subprocess
@@ -599,10 +706,11 @@ def main() -> None:
     game = Game(cfg)
     game.start()
     mcp = build(game)
+    log.info("Two-agent endpoints: /strategist/mcp and /pilot/mcp")
     log.info("MCP: http://%s:%d/mcp   Web UI: http://%s:%d/", args.host, args.port, args.host, args.port)
     import uvicorn
 
-    app = mcp.streamable_http_app(host="127.0.0.1")  # MCP clients connect locally
+    app = combined_app(game, mcp)
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         token = settings.get("token") or secrets.token_urlsafe(12)
         if settings.get("auth", True):

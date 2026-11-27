@@ -455,6 +455,34 @@ class TokenGateTest(unittest.TestCase):
         self.assertEqual(self.call(gate, "100.64.0.2", headers=[(b"authorization", b"Bearer s3cret")])[0], 200)
 
 
+class DuoTest(unittest.TestCase):
+    def test_orders_reach_only_the_pilot(self):
+        g = make_game()
+        self.assertIn("none yet", g.orders_text())
+        g.set_orders("Follow the guy in red.   Don't shoot.", "I'm innocent; Tim KOS (killed Sarah)")
+        self.assertIn("Follow the guy in red. Don't shoot.", g.orders_text())
+        self.assertIn("SITUATION: I'm innocent; Tim KOS (killed Sarah)", g.orders_text())
+        g.orders["t"] -= 60
+        self.assertIn("stale", g.orders_text())
+        g.events.add("heard", "where is everyone")
+        pilot, strat = g.digest(who="pilot"), g.digest(who="strategist")
+        self.assertNotIn("orders:", pilot)          # shown at the top instead
+        self.assertIn("where is everyone", pilot)
+        self.assertIn("where is everyone", strat)   # each role has its own cursor
+        self.assertEqual(g.digest(who="pilot"), "")
+
+    def test_role_tools(self):
+        from gmod_agent.server import ROLE_TOOLS
+        self.assertNotIn("act", ROLE_TOOLS["strategist"])     # the strategist can't move or shoot
+        self.assertNotIn("say", ROLE_TOOLS["pilot"])          # the pilot doesn't talk
+        self.assertIn("set_orders", ROLE_TOOLS["strategist"])
+
+    def test_duo_commands(self):
+        from gmod_agent.runner import ROLES, _claude_cmd
+        cmd = _claude_cmd(8765, "haiku", "go", ROLES["pilot"][0])
+        self.assertIn("127.0.0.1:8765/pilot/mcp", cmd[cmd.index("--mcp-config") + 1])
+
+
 class KnowledgeTest(unittest.TestCase):
     def test_topics(self):
         from gmod_agent.server import knowledge
