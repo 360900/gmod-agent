@@ -179,17 +179,33 @@ class WindowCapture:
             modes = CURSOR_HIDDEN
         return CURSOR_EMBEDDED if modes & CURSOR_EMBEDDED else CURSOR_HIDDEN
 
+    MAX_FPS = 30  # frames the compositor copies for us; the game itself may render far more
+
     def _start_pipeline(self, fd: int, node: int) -> None:
-        desc = (
-            f"pipewiresrc fd={fd} path={node} always-copy=false do-timestamp=true keepalive-time=1000 "
-            "! video/x-raw,format={BGRx,BGRA,RGBx,RGBA,xRGB,ARGB,xBGR,ABGR,RGB,BGR},framerate=[0/1,60/1] "
-            "! appsink name=sink max-buffers=1 drop=true sync=false emit-signals=true"
-        )
-        self._pipeline = Gst.parse_launch(desc)
-        self._appsink = self._pipeline.get_by_name("sink")
-        self._appsink.connect("new-sample", self._on_sample)
-        self._pipeline.set_state(Gst.State.PLAYING)
-        self.frame(timeout=5.0)  # fail early if no frame ever arrives
+        """Ask for at most MAX_FPS frames: every captured frame is copied from the GPU into
+        memory by the compositor, and copying every frame of a fullscreen game (170+/s) is heavy
+        GPU work right next to the game. Falls back to an uncapped stream if refused."""
+        formats = "format={BGRx,BGRA,RGBx,RGBA,xRGB,ARGB,xBGR,ABGR,RGB,BGR}"
+        for caps in (f"video/x-raw,{formats},framerate=0/1,max-framerate={self.MAX_FPS}/1",
+                     f"video/x-raw,{formats}"):
+            own_fd = os.dup(fd)  # each attempt owns a connection; a failed one closes its own
+            desc = (f"pipewiresrc fd={own_fd} path={node} always-copy=false do-timestamp=true keepalive-time=1000 "
+                    f"! {caps} ! appsink name=sink max-buffers=1 drop=true sync=false emit-signals=true")
+            self._pipeline = Gst.parse_launch(desc)
+            self._appsink = self._pipeline.get_by_name("sink")
+            self._appsink.connect("new-sample", self._on_sample)
+            self._pipeline.set_state(Gst.State.PLAYING)
+            try:
+                self.frame(timeout=5.0)  # fail early if no frame ever arrives
+            except PortalError:
+                self._pipeline.set_state(Gst.State.NULL)
+                log.warning("capture with a frame-rate cap failed; trying without")
+                continue
+            seq, t0 = self._seq, time.monotonic()
+            time.sleep(1.0)
+            log.info("Capturing at %.0f frames/s", (self._seq - seq) / (time.monotonic() - t0))
+            return
+        raise PortalError("No frame received from PipeWire")
 
     # The streaming thread only stores a reference; conversion happens on demand.
     _cond = threading.Condition()
