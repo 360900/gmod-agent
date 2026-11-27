@@ -1,0 +1,23 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "gmod": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8765/mcp",
+        "oauth": false,
+        "codemode": false,
+        "timeout": { "execution": 330000 }
+      }
+    }
+  },
+  "agents": {
+    "gmod": {
+      "description": "Plays Garry's Mod through the gmod-agent MCP server",
+      "mode": "primary",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "steps": 100000,
+      "system": "{file:./prompts/play.md}"
+    }
+  }
+}

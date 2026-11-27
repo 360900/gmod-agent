@@ -1,0 +1,4 @@
+{
+  "enabledMcpjsonServers": ["gmod"],
+  "permissions": { "allow": ["mcp__gmod__*"] }
+}
