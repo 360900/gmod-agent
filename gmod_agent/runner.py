@@ -36,9 +36,8 @@ def _prompt(port: int) -> str:
         b = {"notes": [], "round": 0}
     extra = []
     if b.get("round"):
-        extra.append(f"This is a fresh session: earlier rounds were played in previous sessions "
-                     f"(round boundary #{b['round']}). Skip reading the whole guide again; use "
-                     f"guide(topic) when you need something.")
+        extra.append(f"This is a fresh session for a new round: earlier rounds were played in "
+                     f"previous sessions (round boundary #{b['round']}).")
     if b.get("notes"):
         extra.append("Your notes from earlier rounds:\n" + "\n".join(f"- {n}" for n in b["notes"]))
     return base + ("\n\n" + "\n\n".join(extra) if extra else "")
