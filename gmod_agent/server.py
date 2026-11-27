@@ -467,6 +467,8 @@ def main() -> None:
     p.add_argument("--sensitivity", type=float, help="mouse sensitivity (default: from the game config)")
     p.add_argument("--image-width", type=int, default=Config.image_width)
     p.add_argument("--ptt-key", default=Config.ptt_key, help="push-to-talk key bound to +voicerecord")
+    p.add_argument("--gpu-voice", action="store_true",
+                   help="speak with the GPU (faster; off by default, see README)")
     p.add_argument("--voice", help="TTS voice, e.g. kokoro:am_michael, kokoro:bm_george, piper:0 (remembered)")
     p.add_argument("--name", help="your in-game name, so the model recognizes itself (remembered)")
     p.add_argument("--keyboard-layout", help="XKB layout for typing chat, e.g. de or fr(azerty) (default: detected)")
@@ -481,6 +483,8 @@ def main() -> None:
                    help="don't play the model's voice on your own speakers or headphones")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
+    if args.gpu_voice:
+        os.environ["GMOD_AGENT_GPU_VOICE"] = "1"
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     from .capture import state_dir

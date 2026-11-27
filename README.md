@@ -28,7 +28,9 @@ Speech, sound labels and TTS run locally with [sherpa-onnx](https://github.com/k
 (Parakeet v3, Kokoro, CED). No audio leaves your machine. The voice is Kokoro's `am_michael`;
 `--voice kokoro:<name>` picks another (male: am_adam, am_echo, am_eric, am_fenrir, am_liam,
 am_michael, am_onyx, am_puck, bm_daniel, bm_fable, bm_george, bm_lewis) and `--voice piper:<id>`
-the lighter Piper voices. On an NVIDIA GPU, sherpa-onnx's CUDA build speaks about 5x faster:
+the lighter Piper voices. With sherpa-onnx's CUDA build and `--gpu-voice` it speaks about 5x
+faster on an NVIDIA GPU; it's off by default because a second GPU client next to the game
+coincided with a driver error that froze the game once:
 
 ```sh
 .venv/bin/pip install "sherpa-onnx==2.0.3+cuda13.cudnn9.onnxruntime1.28.2" -f https://k2-fsa.github.io/sherpa/onnx/cuda.html

@@ -118,6 +118,8 @@ def launch(url: str, focus) -> subprocess.Popen:
         [exe, f"--app={url.rstrip('/')}{PATH}", f"--user-data-dir={_profile()}",
          f"--window-position={x},{y}", f"--window-size={w},{h}",
          "--ozone-platform=x11", f"--class={CLASS}",
+         # software rendering: never a second graphics client on the GPU next to the game
+         "--disable-gpu", "--disable-gpu-compositing",
          "--no-first-run", "--no-default-browser-check", "--disable-features=Translate"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
     )

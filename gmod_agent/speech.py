@@ -303,8 +303,13 @@ class Voice:
 
 
 def _provider() -> str:
-    """GPU when this sherpa-onnx build supports it and a CUDA device exists; CPU otherwise."""
+    """CPU unless GMOD_AGENT_GPU_VOICE=1 (set by --gpu-voice): a second GPU client next to the
+    game has coincided with a GPU driver error that froze it. On the GPU only when this
+    sherpa-onnx build supports CUDA and a CUDA device exists."""
     import ctypes.util
+
+    if os.environ.get("GMOD_AGENT_GPU_VOICE") != "1":
+        return "cpu"
 
     try:
         import sherpa_onnx
