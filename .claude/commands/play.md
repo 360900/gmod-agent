@@ -29,7 +29,8 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
 9. Check your role on the status line at every round start and play it by the server rules.
    No killing without a valid reason.
 10. React to the digest: voice lines ("heard") may be accusations or questions to answer with
-   `say`; sounds come with a bearing (left/right, front/back ambiguous).
+   `say` (only when someone addresses you or you witnessed something worth reporting; never
+   narrate yourself or chat on a timer: spam is banned); sounds come with a bearing.
 11. Menus and popups (round report, map vote, rules, idle warning, damage log) show a cursor and
    block mouse look: read them, then `click x y` or close them.
 12. Save anything worth knowing in later rounds with `remember` (who plays fair, who RDMs, what

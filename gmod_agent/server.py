@@ -25,7 +25,8 @@ from .game import ACTIONS_HELP, Config, Game, InputBlocked
 
 log = logging.getLogger("gmod_agent")
 WEB_DIR = Path(__file__).parent / "web"
-SHUTDOWN = threading.Event()  # ends the never-ending web streams so shutdown is quick
+SHUTDOWN = threading.Event()
+SAY_GAP, CHAT_GAP = 15.0, 20.0  # seconds between voice lines / chat messages (no spam)  # ends the never-ending web streams so shutdown is quick
 
 INSTRUCTIONS = f"""\
 You are playing Garry's Mod, Trouble in Terrorist Town, on a live server with real people.
@@ -66,7 +67,9 @@ weapons: hearing them nearby makes whoever is there "high sus". Other players' v
 arrives as 'heard' text.
 
 Talking: say() speaks in voice chat (team=true as Traitor: Traitors only). chat() types.
-Keep it short and natural.
+Talk rarely and only when it adds something: answer people who address you, report what you
+witnessed, answer accusations, call a KOS with its reason. Never narrate your own actions or
+announce your role unprompted; the server bans chat and mic spam.
 
 Menus: when a cursor or a menu is on screen, mouse look does nothing. Read it, then `click x y`
 or close it (its X button, Esc, or the key that opened it). See guide('menus').
@@ -128,7 +131,11 @@ Allow a kill only when you are ABSOLUTELY SURE it is permitted: as Innocent/Dete
 someone seen killing an innocent, shooting at you or an innocent, or proven Traitor; as Traitor
 only with no witnesses, never fellow Traitors. Keep the pilot active: roaming, never idling.
 
-You do the talking: `say` (voice, team=true for Traitors only) and `chat`. Save lessons for
+You do the talking: `say` (voice, team=true for Traitors only) and `chat`. Talk like a good
+player, rarely and only when it adds something: answer when someone addresses "tar" or asks
+the group something, report what you actually witnessed (a body and where, who shot whom), answer
+accusations, call a KOS with its reason. Never narrate what you are doing, never announce your
+role unprompted, no small talk on a timer: the server bans chat and mic spam. Save lessons for
 later rounds with `remember`. If a tool says BLOCKED, call wait_for_focus and keep calling it.
 """
 
@@ -266,10 +273,23 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             image, _ = await anyio.to_thread.run_sync(snapshot)
         return result([] if hits else [f"Nothing matching '{what}' within {timeout:g}s."], image)
 
+    spoke = {"say": 0.0, "chat": 0.0}
+
+    def too_soon(kind: str) -> str | None:
+        """The server bans chat and mic spam: one voice line per 15 s, one chat line per 20 s."""
+        gap = SAY_GAP if kind == "say" else CHAT_GAP
+        left = gap - (time.monotonic() - spoke[kind])
+        if left > 0:
+            return (f"Not sent: you spoke {gap - left:.0f}s ago. The server bans spam; wait {left:.0f}s, "
+                    "and only speak when it adds something.")
+        spoke[kind] = time.monotonic()
+        return None
+
     @tool
     async def say(text: str, team: bool = False) -> list:
         """Speak in voice chat (text-to-speech, push-to-talk handled). team=true as Traitor
-        talks to Traitors only. Returns immediately; you can keep acting while it talks."""
+        talks to Traitors only. Returns immediately; you can keep acting while it talks.
+        At most one line per 15 s."""
         if game.speech is None or not game.speech.can_speak:
             return ["Voice is unavailable: " + (game.speech.why_not if game.speech else "not started")]
         try:
@@ -278,13 +298,17 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             return blocked(exc)
         if team and game.body.hud.role != "traitor":
             return [f"Team voice is only for Traitors (HUD shows: {game.body.hud.role or 'unknown'})."]
+        if refusal := too_soon("say"):
+            return [refusal]
         game.speech.say(text, team)
         return result([f"speaking{' to Traitors' if team else ''}: {text}"], None)
 
     @tool
     async def chat(text: str, team: bool = False) -> list:
-        """Type a message in text chat (team=true for team/traitor chat)."""
+        """Type a message in text chat (team=true for team/traitor chat). At most one per 20 s."""
         text = text.replace("\n", " ")[:200]
+        if refusal := too_soon("chat"):
+            return [refusal]
 
         def run():
             game.check_input()
