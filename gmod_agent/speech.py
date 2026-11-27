@@ -24,6 +24,7 @@ MODELS = {
     "asr": ("asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
             "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"),
     "tts": ("tts-models/vits-piper-en_US-libritts_r-medium.tar.bz2", "vits-piper-en_US-libritts_r-medium"),
+    "kokoro": ("tts-models/kokoro-multi-lang-v1_0.tar.bz2", "kokoro-multi-lang-v1_0"),
     "lexicon": ("tts-models/lexicon-en-us.txt", "lexicon-en-us.txt"),
     "tagger": ("audio-tagging-models/sherpa-onnx-ced-small-audio-tagging-2024-04-19.tar.bz2",
                "sherpa-onnx-ced-small-audio-tagging-2024-04-19"),
@@ -208,42 +209,88 @@ GAME_WORDS = {
 }
 
 
-class Voice:
-    """Piper (VITS) through sherpa-onnx with a lexicon; unknown words are spelled out."""
+# Pronunciations for game words the voices' dictionaries lack, in Kokoro's phoneme notation
+# (built from the sounds of words it does know: "Deagle" = dee + gull).
+KOKORO_EXTRA = {
+    "deagle": "d ˈ i ɡ ə l", "deagles": "d ˈ i ɡ ə l z", "glock": "ɡ l ˈ ɑ k", "famas": "f ˈ æ m ə s",
+    "aug": "ˈ ɔ ɡ", "kos": "k ˈ A ˈ O ˈ ɛ s", "rdm": "ˈ ɑ ɹ d ˈ i ˈ ɛ m", "afk": "ˈ A ˈ ɛ f k ˈ A",
+    "gmod": "ɡ ˈ i m ˈ ɑ d", "ttt": "t ˈ i t ˈ i t ˈ i",
+    "rdm'd": "ˈ ɑ ɹ d ˈ i ˈ ɛ m d", "rdmed": "ˈ ɑ ɹ d ˈ i ˈ ɛ m d", "kos'd": "k ˈ A ˈ O ˈ ɛ s t",
+    "kosed": "k ˈ A ˈ O ˈ ɛ s t",
+    "id'd": "ˈ I d ˈ i d", "ided": "ˈ I d ˈ i d", "id'ing": "ˈ I d ˈ i ɪ ŋ",
+}
 
-    def __init__(self, speaker_id: int = 0, speed: float = 1.05, threads: int = 4):
+
+class Voice:
+    """Text to speech through sherpa-onnx: Kokoro (default, natural) or Piper (fastest on CPU).
+    `spec` is "kokoro:<voice>" (e.g. kokoro:am_michael) or "piper:<speaker id>". Unknown words
+    would be dropped silently, so they are spelled out instead; game words get pronunciations."""
+
+    def __init__(self, spec: str = "kokoro:am_michael", speed: float = 1.05, threads: int = 4):
         import sherpa_onnx as so
 
-        v = ensure("tts")
-        lex = ensure("lexicon")
-        onnx = next(v.glob("*.onnx"))
-        self.tts = so.OfflineTts(so.OfflineTtsConfig(
-            model=so.OfflineTtsModelConfig(
-                vits=so.OfflineTtsVitsModelConfig(model=str(onnx), tokens=str(v / "tokens.txt"), lexicon=str(lex)),
-                num_threads=threads),
-            max_num_sentences=1))
-        self.words = set()
-        with open(lex, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                w = line.split(maxsplit=1)[0] if line.strip() else ""
-                if w:
-                    self.words.add(w.lower())
         self.so = so
-        self.sid = speaker_id
         self.speed = speed
+        engine, _, voice = spec.partition(":")
+        self.engine = engine
+        if engine == "kokoro":
+            d = ensure("kokoro")
+            extra = d / "lexicon-gmod-agent.txt"
+            extra.write_text("".join(f"{w} {ph}\n" for w, ph in KOKORO_EXTRA.items()), encoding="utf-8")
+            names = self._kokoro_speakers(d / "model.onnx")
+            voice = voice or "am_michael"
+            if voice not in names:
+                raise ValueError(f"unknown Kokoro voice {voice!r}; male voices: "
+                                 + ", ".join(n for n in names if n[1] == "m" and n[0] in "ab"))
+            self.sid = names.index(voice)
+            model = so.OfflineTtsModelConfig(
+                kokoro=so.OfflineTtsKokoroModelConfig(
+                    model=str(d / "model.onnx"), voices=str(d / "voices.bin"), tokens=str(d / "tokens.txt"),
+                    lexicon=f"{extra},{d / 'lexicon-us-en.txt'}", lang="en-us"),
+                num_threads=threads, provider=_provider())
+            lexicons = [extra, d / "lexicon-us-en.txt"]
+        else:
+            v = ensure("tts")
+            lex = ensure("lexicon")
+            model = so.OfflineTtsModelConfig(
+                vits=so.OfflineTtsVitsModelConfig(model=str(next(v.glob("*.onnx"))), tokens=str(v / "tokens.txt"),
+                                                  lexicon=str(lex)),
+                num_threads=threads, provider=_provider())
+            self.sid = int(voice or 0)
+            lexicons = [lex]
+        self.tts = so.OfflineTts(so.OfflineTtsConfig(model=model, max_num_sentences=1))
+        self.words: set[str] = set()
+        for path in lexicons:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.strip():
+                        self.words.add(line.split(maxsplit=1)[0].lower())
+
+    @staticmethod
+    def _kokoro_speakers(model_path: Path) -> list[str]:
+        """Speaker names in ID order, from the model's metadata (a few KB at the file's start)."""
+        import onnx
+
+        m = onnx.load(str(model_path), load_external_data=False)
+        meta = {p.key: p.value for p in m.metadata_props}
+        pairs = [p.split("->") for p in meta.get("id2speaker", "").split(",") if "->" in p]
+        return [name for _, name in sorted(pairs, key=lambda kv: int(kv[0]))]
 
     def normalize(self, text: str) -> str:
+        text = re.sub(r"H\.?U\.?G\.?E\.?(-?249)?", "huge", text, flags=re.I)
         out = []
         for tok in re.findall(r"[A-Za-z']+|\d+|[.,!?;:]", text):
             low = tok.lower()
             if tok.isdigit():
                 out.append(number_words(int(tok)))
-            elif low in GAME_WORDS:
-                out.append(GAME_WORDS[low])
+            elif tok in ("ID", "IDs"):  # identify (a body), not "id"
+                out.append("I D" + ("s" if tok.endswith("s") else ""))
             elif low in self.words or low.strip("'") in self.words or not tok[0].isalnum():
                 out.append(tok)
-            elif tok.isupper() or low.strip("'") not in self.words:
-                out.append(" ".join(tok.upper().strip("'")))  # spell unknown words letter by letter
+            elif low in GAME_WORDS:
+                out.append(GAME_WORDS[low])
+            else:
+                out.append(" ".join(c for c in tok.upper() if c.isalpha()))  # spell unknown words
         text = " ".join(out)
         return re.sub(r"\s+([.,!?;:])", r"\1", text)
 
@@ -253,6 +300,20 @@ class Voice:
         g.speed = self.speed
         a = self.tts.generate(self.normalize(text), g)
         return np.asarray(a.samples, np.float32), a.sample_rate
+
+
+def _provider() -> str:
+    """GPU when this sherpa-onnx build supports it and a CUDA device exists; CPU otherwise."""
+    import ctypes.util
+
+    try:
+        import sherpa_onnx
+
+        cuda_build = "cuda" in getattr(sherpa_onnx, "__version__", "") or any(
+            "cuda" in p.name for p in Path(sherpa_onnx.__file__).parent.rglob("*.so*"))
+    except Exception:
+        cuda_build = False
+    return "cuda" if cuda_build and ctypes.util.find_library("cuda") else "cpu"
 
 
 # glue ----------------------------------------------------------------------------------
@@ -297,7 +358,8 @@ class SpeechSystem:
                 g.events.add("system", f"Voice chat transcription unavailable: {exc}")
         if g.speaker is not None:
             try:
-                self.voice = Voice()
+                self.voice = Voice(g.cfg.voice)
+                self.voice.synth("Ready.")  # warm up (the GPU's first run takes most of a second)
                 threading.Thread(target=self._speak_loop, daemon=True, name="tts").start()
             except Exception as exc:
                 self.why_not = str(exc)

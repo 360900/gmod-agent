@@ -467,6 +467,7 @@ def main() -> None:
     p.add_argument("--sensitivity", type=float, help="mouse sensitivity (default: from the game config)")
     p.add_argument("--image-width", type=int, default=Config.image_width)
     p.add_argument("--ptt-key", default=Config.ptt_key, help="push-to-talk key bound to +voicerecord")
+    p.add_argument("--voice", help="TTS voice, e.g. kokoro:am_michael, kokoro:bm_george, piper:0 (remembered)")
     p.add_argument("--name", help="your in-game name, so the model recognizes itself (remembered)")
     p.add_argument("--keyboard-layout", help="XKB layout for typing chat, e.g. de or fr(azerty) (default: detected)")
     p.add_argument("--no-focus-guard", action="store_true", help="send input even if the game is not focused")
@@ -489,10 +490,12 @@ def main() -> None:
         settings = json.loads(settings_file.read_text())
     except (OSError, ValueError):
         settings = {}
-    if args.name is not None:
-        settings["name"] = args.name
-        settings_file.write_text(json.dumps(settings, indent=2))
-    cfg = Config(game_dir=args.game_dir, player_name=settings.get("name", ""), window_class=args.window_class, fov=args.fov,
+    for key in ("name", "voice"):
+        if getattr(args, key) is not None:
+            settings[key] = getattr(args, key)
+            settings_file.write_text(json.dumps(settings, indent=2))
+    cfg = Config(game_dir=args.game_dir, player_name=settings.get("name", ""),
+                 voice=settings.get("voice", Config.voice), window_class=args.window_class, fov=args.fov,
                  sensitivity=args.sensitivity, image_width=args.image_width, ptt_key=args.ptt_key,
                  keyboard_layout=args.keyboard_layout, instincts=not args.no_instincts,
                  compact=args.compact, hear_voice=not args.no_hear_voice,

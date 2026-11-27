@@ -24,8 +24,15 @@ Claude Code, opencode, or any MCP client that accepts images in tool results.
 - **Web UI** with the live view, the model's intents and inputs, what it saw and where it aimed,
   a sound radar, and a pause button.
 
-Speech, sound labels and TTS run locally on the CPU with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
-(Parakeet v3, Piper, CED). No audio leaves your machine.
+Speech, sound labels and TTS run locally with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
+(Parakeet v3, Kokoro, CED). No audio leaves your machine. The voice is Kokoro's `am_michael`;
+`--voice kokoro:<name>` picks another (male: am_adam, am_echo, am_eric, am_fenrir, am_liam,
+am_michael, am_onyx, am_puck, bm_daniel, bm_fable, bm_george, bm_lewis) and `--voice piper:<id>`
+the lighter Piper voices. On an NVIDIA GPU, sherpa-onnx's CUDA build speaks about 5x faster:
+
+```sh
+.venv/bin/pip install "sherpa-onnx==2.0.3+cuda13.cudnn9.onnxruntime1.28.2" -f https://k2-fsa.github.io/sherpa/onnx/cuda.html
+```
 
 ## Requirements
 

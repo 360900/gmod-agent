@@ -41,6 +41,7 @@ class Config:
     speak: bool = True
     hear_voice: bool = True    # also play the model's voice on the user's default output
     player_name: str = ""      # the in-game name, so the model recognizes itself
+    voice: str = "kokoro:am_michael"  # text-to-speech voice, see speech.Voice
     speech_model_dir: Path | None = None
     instincts: bool = True
     compact: str = "auto"      # what to do at each round boundary: auto | opencode | none | a shell command
