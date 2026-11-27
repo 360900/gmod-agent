@@ -160,7 +160,7 @@ function renderState(s) {
     const rows = [
       ["Role", role], ["Health", h.hp ?? "?"], ["Clip", h.ammo == null ? "none" : `${Math.round(h.ammo * 100)}%`],
       ["Moving", s.walking.length ? s.walking.join("+") : "no"], ["Shooting", s.shooting ? "yes" : "no"],
-      ["Instincts", s.instincts ? "on" : "off"],
+      ["Instincts", s.instincts ? "on" : "off"], ["Space", s.space || "not measuring"],
     ];
     els.body.replaceChildren(el("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", { class: k === "Role" ? `role-${h.role}` : "" }, String(v))])));
   }

@@ -447,6 +447,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             "live_sounds": live,
             "hud": {"role": game.body.hud.role, "hp": game.body.hud.hp, "ammo": game.body.hud.ammo},
             "walking": game.body.walking(), "shooting": game.body.shooting, "instincts": game.body.instincts,
+            "space": game.depth.text().removeprefix("space: ") if getattr(game, "depth", None) else "",
             "last_call_ago": round(now - game.last_call, 1),
             "links": game.links.status if game.links else {},
             "capture_fps_age": round(game.capture.frame_age, 3),
