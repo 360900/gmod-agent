@@ -1,0 +1,354 @@
+"""Local speech and sound models through sherpa-onnx: sound tagging, voice-chat transcription
+and text-to-speech. Models download once into ~/.local/share/gmod-agent/models."""
+
+from __future__ import annotations
+
+import csv
+import logging
+import os
+import queue
+import re
+import sys
+import tarfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+MODELS = {
+    "vad": ("asr-models/silero_vad.onnx", "silero_vad.onnx"),
+    "asr": ("asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+            "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"),
+    "tts": ("tts-models/vits-piper-en_US-libritts_r-medium.tar.bz2", "vits-piper-en_US-libritts_r-medium"),
+    "lexicon": ("tts-models/lexicon-en-us.txt", "lexicon-en-us.txt"),
+    "tagger": ("audio-tagging-models/sherpa-onnx-ced-small-audio-tagging-2024-04-19.tar.bz2",
+               "sherpa-onnx-ced-small-audio-tagging-2024-04-19"),
+}
+
+
+def models_dir() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    path = Path(base) / "gmod-agent" / "models"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def ensure(name: str) -> Path:
+    """Download and unpack a model if missing; return its path."""
+    url_path, local = MODELS[name]
+    root = models_dir()
+    target = root / local
+    if target.exists():
+        return target
+    url = BASE + url_path
+    tmp = root / (Path(url_path).name + ".part")
+    log.info("Downloading %s ...", url)
+    with urllib.request.urlopen(url, timeout=60) as resp, open(tmp, "wb") as out:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        last = 0.0
+        while chunk := resp.read(1 << 20):
+            out.write(chunk)
+            done += len(chunk)
+            if total and time.monotonic() - last > 2:
+                last = time.monotonic()
+                log.info("  %s: %d%%", local, done * 100 // total)
+    if url_path.endswith(".tar.bz2"):
+        with tarfile.open(tmp) as tar:
+            tar.extractall(root, filter="data")
+        tmp.unlink()
+    else:
+        tmp.rename(target)
+    if not target.exists():
+        raise RuntimeError(f"{url} did not contain {local}")
+    return target
+
+
+# sound tagging ------------------------------------------------------------------------
+# AudioSet class -> short game-oriented label. Unlisted classes keep their own name.
+SIMPLE = {
+    "Gunshot, gunfire": "gunshot", "Machine gun": "gunshot", "Fusillade": "gunshot",
+    "Artillery fire": "gunshot", "Cap gun": "gunshot", "Gun": "gunshot",
+    "Explosion": "explosion", "Burst, pop": "explosion", "Boom": "explosion",
+    "Walk, footsteps": "footsteps", "Run": "footsteps", "Shuffle": "footsteps",
+    "Screaming": "scream", "Yell": "scream", "Shout": "scream", "Groan": "pain", "Grunt": "pain",
+    "Speech": "speech", "Male speech, man speaking": "speech", "Female speech, woman speaking": "speech",
+    "Conversation": "speech", "Narration, monologue": "speech", "Child speech, kid speaking": "speech",
+    "Beep, bleep": "beeping", "Alarm": "alarm", "Smoke detector, smoke alarm": "alarm", "Buzzer": "alarm",
+    "Music": "music", "Glass": "glass", "Shatter": "glass", "Breaking": "breaking",
+    "Door": "door", "Slam": "door", "Knock": "knock", "Thump, thud": "thud",
+    "Fire": "fire", "Crackle": "fire", "Ricochet": "ricochet", "Whoosh, swoosh, swish": "whoosh",
+    "Mechanisms": "mechanism", "Clicking": "click", "Tick": "tick", "Tick-tock": "tick",
+    "Splash, splatter": "splash", "Water": "water", "Vehicle": "vehicle", "Silence": "silence",
+    "Clip-clop": "footsteps", "Horse": "footsteps", "Slap, smack": "impact", "Whack, thwack": "impact",
+    "Heart murmur": "thud", "Heart sounds, heartbeat": "thud", "Wood": "impact", "Bang": "gunshot",
+    "Pink noise": "noise", "Chop": "impact", "Clang": "metal impact", "Ding": "ding", "Jingle, tinkle": "jingle",
+}
+# Labels that describe the recording rather than the source; the next label is more useful.
+GENERIC = {
+    "Sound effect", "Inside, small room", "Inside, large room or hall", "Inside, public space",
+    "Outside, urban or manmade", "Outside, rural or natural", "Noise", "Environmental noise", "Static",
+    "Hum", "Mains hum", "Echo", "Reverberation", "White noise", "Pink noise", "Silence", "Drum machine",
+    "Electronic music", "Video game music", "Sampler", "Synthesizer",
+}
+MIN_PROB = 0.12
+
+
+class Tagger:
+    def __init__(self, threads: int = 2):
+        import sherpa_onnx as so
+
+        d = ensure("tagger")
+        self.at = so.AudioTagging(so.AudioTaggingConfig(
+            model=so.AudioTaggingModelConfig(ced=str(d / "model.onnx"), num_threads=threads),
+            labels=str(d / "class_labels_indices.csv"), top_k=5))
+        self._lock = threading.Lock()
+
+    def classify(self, wave16k: np.ndarray) -> list[tuple[str, float]]:
+        if len(wave16k) < 16000 * 0.5:
+            wave16k = np.pad(wave16k, (0, int(16000 * 0.5) - len(wave16k)))
+        with self._lock:
+            s = self.at.create_stream()
+            s.accept_waveform(16000, wave16k.astype(np.float32))
+            res = self.at.compute(s)
+        out: list[tuple[str, float]] = []
+        for e in res:
+            if e.name in GENERIC or e.prob < MIN_PROB:
+                continue
+            name = SIMPLE.get(e.name, e.name.lower())
+            if not any(n == name for n, _ in out):
+                out.append((name, round(float(e.prob), 2)))
+        return out or [("unknown", 0.0)]
+
+
+# voice chat transcription ---------------------------------------------------------------
+class Transcriber:
+    """Silero VAD finds utterances; Parakeet transcribes each one (~0.3 s after it ends)."""
+
+    def __init__(self, on_text, threads: int = 4):
+        import sherpa_onnx as so
+
+        vc = so.VadModelConfig()
+        vc.silero_vad.model = str(ensure("vad"))
+        vc.silero_vad.min_silence_duration = 0.3
+        vc.silero_vad.min_speech_duration = 0.25
+        vc.silero_vad.threshold = 0.5
+        vc.sample_rate = 16000
+        self.vad = so.VoiceActivityDetector(vc, buffer_size_in_seconds=30)
+        d = ensure("asr")
+        self.asr = so.OfflineRecognizer.from_transducer(
+            encoder=str(d / "encoder.int8.onnx"), decoder=str(d / "decoder.int8.onnx"),
+            joiner=str(d / "joiner.int8.onnx"), tokens=str(d / "tokens.txt"),
+            model_type="nemo_transducer", num_threads=threads)
+        self.on_text = on_text
+        self.q: queue.Queue = queue.Queue(maxsize=500)
+        self.buf = np.zeros(0, np.float32)
+        self.active = False
+        threading.Thread(target=self._loop, daemon=True, name="asr").start()
+
+    def feed(self, samples: np.ndarray) -> None:
+        try:
+            self.q.put_nowait(samples)
+        except queue.Full:
+            pass
+
+    def _loop(self) -> None:
+        while True:
+            self.buf = np.concatenate([self.buf, self.q.get()])
+            while len(self.buf) >= 512:
+                self.vad.accept_waveform(self.buf[:512])
+                self.buf = self.buf[512:]
+            self.active = self.vad.is_speech_detected()
+            while not self.vad.empty():
+                seg = np.array(self.vad.front.samples, np.float32)
+                self.vad.pop()
+                try:
+                    s = self.asr.create_stream()
+                    s.accept_waveform(16000, seg)
+                    self.asr.decode_stream(s)
+                    text = s.result.text.strip()
+                except Exception:
+                    log.exception("transcription failed")
+                    continue
+                if len(re.sub(r"\W", "", text)) >= 2:
+                    self.on_text(text, len(seg) / 16000)
+
+
+# text to speech -------------------------------------------------------------------------
+_ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " \
+        "sixteen seventeen eighteen nineteen".split()
+_TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def number_words(n: int) -> str:
+    if n < 0:
+        return "minus " + number_words(-n)
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return _TENS[n // 10] + ("" if n % 10 == 0 else " " + _ONES[n % 10])
+    if n < 1000:
+        return _ONES[n // 100] + " hundred" + ("" if n % 100 == 0 else " " + number_words(n % 100))
+    for size, word in ((10**9, "billion"), (10**6, "million"), (1000, "thousand")):
+        if n >= size:
+            rest = n % size
+            return number_words(n // size) + " " + word + ("" if rest == 0 else " " + number_words(rest))
+    return str(n)
+
+
+GAME_WORDS = {
+    "ttt": "T T T", "gmod": "gee mod", "rdm": "R D M", "kos": "K O S", "afk": "A F K", "gg": "G G",
+    "lol": "lol", "c4": "C four", "dna": "D N A", "hp": "H P", "traitor": "traitor", "detective": "detective",
+    "innocent": "innocent", "kos'd": "K O S'd", "pls": "please", "ty": "thank you", "np": "no problem",
+    "wtf": "what the heck", "omg": "oh my god", "idk": "I don't know", "btw": "by the way",
+}
+
+
+class Voice:
+    """Piper (VITS) through sherpa-onnx with a lexicon; unknown words are spelled out."""
+
+    def __init__(self, speaker_id: int = 0, speed: float = 1.05, threads: int = 4):
+        import sherpa_onnx as so
+
+        v = ensure("tts")
+        lex = ensure("lexicon")
+        onnx = next(v.glob("*.onnx"))
+        self.tts = so.OfflineTts(so.OfflineTtsConfig(
+            model=so.OfflineTtsModelConfig(
+                vits=so.OfflineTtsVitsModelConfig(model=str(onnx), tokens=str(v / "tokens.txt"), lexicon=str(lex)),
+                num_threads=threads),
+            max_num_sentences=1))
+        self.words = set()
+        with open(lex, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                w = line.split(maxsplit=1)[0] if line.strip() else ""
+                if w:
+                    self.words.add(w.lower())
+        self.so = so
+        self.sid = speaker_id
+        self.speed = speed
+
+    def normalize(self, text: str) -> str:
+        out = []
+        for tok in re.findall(r"[A-Za-z']+|\d+|[.,!?;:]", text):
+            low = tok.lower()
+            if tok.isdigit():
+                out.append(number_words(int(tok)))
+            elif low in GAME_WORDS:
+                out.append(GAME_WORDS[low])
+            elif low in self.words or low.strip("'") in self.words or not tok[0].isalnum():
+                out.append(tok)
+            elif tok.isupper() or low.strip("'") not in self.words:
+                out.append(" ".join(tok.upper().strip("'")))  # spell unknown words letter by letter
+        text = " ".join(out)
+        return re.sub(r"\s+([.,!?;:])", r"\1", text)
+
+    def synth(self, text: str) -> tuple[np.ndarray, int]:
+        g = self.so.GenerationConfig()
+        g.sid = self.sid
+        g.speed = self.speed
+        a = self.tts.generate(self.normalize(text), g)
+        return np.asarray(a.samples, np.float32), a.sample_rate
+
+
+# glue ----------------------------------------------------------------------------------
+class SpeechSystem:
+    def __init__(self, game):
+        self.game = game
+        self.tagger = self.transcriber = self.voice = None
+        self.speaking = False
+        self.why_not = ""
+        self._q: queue.Queue = queue.Queue()
+
+    @property
+    def can_speak(self) -> bool:
+        return self.voice is not None and self.game.speaker is not None
+
+    @property
+    def can_listen(self) -> bool:
+        return self.transcriber is not None
+
+    def load(self) -> None:
+        g = self.game
+        if g.analyzer is not None:
+            try:
+                self.tagger = Tagger()
+                g.analyzer.classify = self.tagger.classify
+            except Exception as exc:
+                log.exception("sound tagger unavailable")
+                g.events.add("system", f"Sound labels unavailable: {exc}")
+            try:
+                self.transcriber = Transcriber(self._heard)
+                g.analyzer.speech_sink = self.transcriber.feed
+            except Exception as exc:
+                log.exception("transcriber unavailable")
+                g.events.add("system", f"Voice chat transcription unavailable: {exc}")
+        if g.speaker is not None:
+            try:
+                self.voice = Voice()
+                threading.Thread(target=self._speak_loop, daemon=True, name="tts").start()
+            except Exception as exc:
+                self.why_not = str(exc)
+                log.exception("TTS unavailable")
+        else:
+            self.why_not = "speaking is disabled (--no-speak)"
+        g.events.add("system", "Speech ready: " + ", ".join(
+            n for n, ok in (("sound labels", self.tagger), ("listening", self.transcriber), ("voice", self.voice)) if ok))
+
+    def _heard(self, text: str, seconds: float) -> None:
+        self.game.events.add("heard", text, seconds=round(seconds, 1))
+
+    def say(self, text: str) -> None:
+        self._q.put(text)
+
+    def _speak_loop(self) -> None:
+        from .inputdev import key_code
+
+        g = self.game
+        ptt = key_code(g.cfg.ptt_key)
+        while True:
+            text = self._q.get()
+            try:
+                samples, rate = self.voice.synth(text)
+            except Exception:
+                log.exception("TTS failed")
+                continue
+
+            def before():
+                g.check_input()
+                g.input.press(ptt)
+                time.sleep(0.2)  # the voice channel opens a moment after the key goes down
+
+            def after():
+                g.input.release(ptt)
+
+            self.speaking = True
+            try:
+                g.speaker.play(samples, rate, before, after)
+                g.events.add("said", text)
+            except Exception as exc:
+                g.input.release(ptt)
+                g.events.add("system", f"Could not speak: {exc}")
+            finally:
+                self.speaking = False
+
+    def stop(self) -> None:
+        pass
+
+
+def attach(game) -> None:
+    system = SpeechSystem(game)
+    game.speech = system
+    # Loading takes a few seconds (and a download on first run); don't hold up the game.
+    threading.Thread(target=system.load, daemon=True, name="speech-load").start()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    for name in (sys.argv[1:] or MODELS):
+        print(ensure(name))

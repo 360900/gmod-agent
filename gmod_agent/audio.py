@@ -1,0 +1,406 @@
+"""Game audio in and out through PipeWire, without touching the user's default devices.
+
+Listening: a private capture node is linked to every output stream of the game.
+Speaking: a private playback node is linked into the game's microphone input stream (next
+to the real microphone, which stays linked), and push-to-talk is held while it plays.
+
+Direction: Source pans sounds by level only (left gain 1 - d, right gain 1 + d, with d the
+dot product of the listener's right vector and the direction to the sound), so for every
+time-frequency bin, (R - L) / (R + L) gives sin(azimuth). Bins are pooled into a direction
+histogram; separate peaks are separate sources, each tracked and classified on its own.
+Stereo cannot tell front from back: a bearing of +40 means 40 degrees right of the
+crosshair, or 140 (behind on the right).
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import logging
+import math
+import queue
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+RATE = 48000
+HOP = 480            # 10 ms analysis hop
+NFFT = 1920          # 40 ms window, Hann at 1/4 overlap reconstructs exactly
+RATE16 = 16000
+BINS16 = NFFT * 8000 // RATE  # spectrum bins below 8 kHz -> 16 kHz signal
+DIR_EDGES = np.linspace(-90, 90, 19)  # 10 degree direction bins
+DIR_CENTERS = (DIR_EDGES[:-1] + DIR_EDGES[1:]) / 2
+
+
+# PipeWire graph helpers ---------------------------------------------------------------
+def pw_dump() -> list[dict]:
+    out = subprocess.run(["pw-dump", "--no-colors"], capture_output=True, text=True, timeout=5).stdout
+    return json.loads(out or "[]")
+
+
+def _nodes_ports(dump: list[dict]):
+    nodes, ports, links = {}, {}, set()
+    for o in dump:
+        t = o.get("type", "")
+        info = o.get("info") or {}
+        props = info.get("props") or {}
+        if t.endswith("Node"):
+            nodes[o["id"]] = props
+        elif t.endswith("Port"):
+            ports[o["id"]] = props
+        elif t.endswith("Link"):
+            links.add((info.get("output-port-id"), info.get("input-port-id")))
+    return nodes, ports, links
+
+
+def _ports_of(ports: dict, node_id: int, direction: str) -> dict[str, int]:
+    """channel -> port id, monitor ports excluded."""
+    res = {}
+    for pid, p in ports.items():
+        if p.get("node.id") == node_id and p.get("port.direction") == direction and not p.get("port.monitor"):
+            res[p.get("audio.channel") or p.get("port.name", "")] = pid
+    return res
+
+
+class LinkKeeper(threading.Thread):
+    """Keeps our private nodes linked to the game's streams as the game opens and closes them."""
+
+    def __init__(self, app_pattern: str, interval: float = 2.0):
+        super().__init__(daemon=True, name="pw-links")
+        self.app = re.compile(app_pattern, re.I)
+        self.interval = interval
+        self.rules: list[tuple[str, str, str]] = []  # (our node name, game media.class, "in"/"out")
+        self.status: dict[str, int] = {}
+        self._stop = threading.Event()
+
+    def add(self, our_node: str, game_class: str, game_side_direction: str) -> None:
+        self.rules.append((our_node, game_class, game_side_direction))
+
+    def sync(self) -> None:
+        try:
+            nodes, ports, links = _nodes_ports(pw_dump())
+        except (subprocess.SubprocessError, OSError, json.JSONDecodeError) as exc:
+            log.warning("pw-dump failed: %s", exc)
+            return
+        for our_name, game_class, game_dir in self.rules:
+            ours = [i for i, p in nodes.items() if p.get("node.name") == our_name]
+            games = [i for i, p in nodes.items()
+                     if p.get("media.class") == game_class and self.app.search(p.get("application.name", ""))]
+            count = 0
+            for o in ours:
+                our_ports = _ports_of(ports, o, "in" if game_dir == "out" else "out")
+                for g in games:
+                    game_ports = _ports_of(ports, g, game_dir)
+                    for ch, gp in game_ports.items():
+                        op = our_ports.get(ch) or our_ports.get("MONO") or next(iter(our_ports.values()), None)
+                        if op is None:
+                            continue
+                        pair = (gp, op) if game_dir == "out" else (op, gp)
+                        count += 1
+                        if pair not in links:
+                            subprocess.run(["pw-link", str(pair[0]), str(pair[1])], capture_output=True, timeout=3)
+            self.status[our_name] = count
+        return
+
+    def run(self) -> None:
+        while not self._stop.is_set():
+            self.sync()
+            self._stop.wait(self.interval)
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+# sound events -------------------------------------------------------------------------
+_ids = itertools.count(1)
+
+
+@dataclass
+class SoundEvent:
+    id: int
+    t_start: float           # time.monotonic()
+    bearing: float           # degrees, + right, front hemisphere (mirror for behind)
+    level_db: float          # peak level of this source, dBFS
+    onset_db: float          # how far above its background it rose
+    impulsive: bool          # sharp attack (gunshots, impacts, footsteps)
+    duration: float = 0.0
+    label: str = "unknown"
+    labels: list[tuple[str, float]] = field(default_factory=list)
+    done: bool = False
+
+    def describe(self) -> str:
+        side = "ahead" if abs(self.bearing) < 7 else (f"{abs(self.bearing):.0f}° {'right' if self.bearing > 0 else 'left'}")
+        loud = "very loud" if self.level_db > -12 else "loud" if self.level_db > -22 else "medium" if self.level_db > -34 else "quiet"
+        return f"{self.label} {side} ({loud}, {self.level_db:.0f} dB, {self.duration:.1f}s)"
+
+    def as_dict(self) -> dict:
+        return {
+            "id": self.id, "label": self.label, "labels": self.labels[:3], "bearing": round(self.bearing, 1),
+            "level_db": round(self.level_db, 1), "onset_db": round(self.onset_db, 1),
+            "impulsive": self.impulsive, "duration": round(self.duration, 2), "done": self.done,
+        }
+
+
+class _Track:
+    def __init__(self, ev: SoundEvent, dir_bin: int):
+        self.ev = ev
+        self.dir_bin = dir_bin
+        self.quiet_hops = 0
+        self.frames16: list[np.ndarray] = []  # masked 16 kHz spectra for reconstruction
+        self.classified = False
+
+
+class Analyzer:
+    """Turns a 48 kHz stereo stream into direction-tagged sound events."""
+
+    def __init__(self, on_event: Callable[[SoundEvent, str], None],
+                 classify: Callable[[np.ndarray], list[tuple[str, float]]] | None = None,
+                 onset_db: float = 9.0, floor_db: float = -55.0):
+        self.on_event = on_event
+        self.classify = classify
+        self.onset_db = onset_db
+        self.floor_db = floor_db
+        self.window = np.hanning(NFFT + 1)[:-1].astype(np.float32)
+        self.buf = np.zeros((0, 2), np.float32)
+        self.bg = np.full(len(DIR_CENTERS), 1e-9)
+        self.tracks: dict[int, _Track] = {}
+        lo, hi = int(120 * NFFT / RATE), int(12000 * NFFT / RATE)
+        self.band = slice(lo, hi)
+        self.level_db = -120.0
+        self.histogram_db = np.full(len(DIR_CENTERS), -120.0)
+        self.mono16 = np.zeros(0, np.float32)  # rolling 16 kHz mono for speech recognition
+        self._cls_queue: queue.Queue = queue.Queue(maxsize=16)
+        threading.Thread(target=self._classifier_loop, daemon=True, name="audio-classify").start()
+        # 16 kHz overlap-add state
+        self._ola = np.zeros(NFFT // 3, np.float32)
+        self.speech_sink: Callable[[np.ndarray], None] | None = None
+        self._t0: float | None = None
+        self._samples = 0
+        self._hops = 0
+
+    def feed(self, block: np.ndarray, arrival: float | None = None) -> None:
+        """Add samples. Time follows the stream's sample clock, re-anchored to the monotonic
+        clock when it drifts, so event times and durations stay exact."""
+        arrival = time.monotonic() if arrival is None else arrival
+        start = arrival - len(block) / RATE
+        if self._t0 is None or abs(self._t0 + self._samples / RATE - start) > 0.25:
+            self._t0 = start - self._samples / RATE
+        self._samples += len(block)
+        self.buf = np.concatenate([self.buf, block])
+        while len(self.buf) >= NFFT:
+            self._hop(self.buf[:NFFT])
+            self.buf = self.buf[HOP:]
+
+    def _hop(self, frame: np.ndarray) -> None:
+        self._hops += 1
+        # time at the centre of this analysis window
+        now = self._t0 + (self._samples - len(self.buf) + NFFT / 2) / RATE
+        spec = np.fft.rfft(frame * self.window[:, None], axis=0)  # (bins, 2)
+        L, R = spec[:, 0], spec[:, 1]
+        ml, mr = np.abs(L), np.abs(R)
+        band = self.band
+        power = (ml[band] ** 2 + mr[band] ** 2)
+        pan = (mr[band] - ml[band]) / (mr[band] + ml[band] + 1e-12)
+        az = np.degrees(np.arcsin(np.clip(pan, -1, 1)))
+        norm = (self.window.sum() ** 2) / 2
+        hist = np.histogram(az, bins=DIR_EDGES, weights=power)[0] / norm + 1e-12
+        hist_db = 10 * np.log10(hist)
+        self.histogram_db = hist_db
+        self.level_db = float(10 * np.log10(power.sum() / norm + 1e-12))
+
+        # mono 16 kHz stream for speech recognition (center/sum channel)
+        mid16 = (L[: BINS16 + 1] + R[: BINS16 + 1]) / 2
+        self._overlap_add(mid16)
+
+        # onsets: a direction bin rising well above its own background
+        ratio_db = hist_db - 10 * np.log10(self.bg)
+        smooth = np.convolve(hist, [0.25, 0.5, 0.25], mode="same")
+        peaks = [i for i in range(len(hist))
+                 if smooth[i] >= smooth[max(0, i - 1)] and smooth[i] >= smooth[min(len(hist) - 1, i + 1)]]
+        for i in peaks:
+            if self._hops < 50 or hist_db[i] < self.floor_db or ratio_db[i] < self.onset_db:
+                continue
+            if any(abs(t.dir_bin - i) <= 1 for t in self.tracks.values()):
+                continue
+            # refine bearing: energy-weighted mean of azimuths within this peak's bins
+            sel = (az >= DIR_EDGES[max(0, i - 1)]) & (az <= DIR_EDGES[min(len(DIR_EDGES) - 1, i + 2)])
+            bearing = float(np.average(az[sel], weights=power[sel])) if sel.any() else float(DIR_CENTERS[i])
+            ev = SoundEvent(id=next(_ids), t_start=now, bearing=bearing, level_db=float(hist_db[i]),
+                            onset_db=float(ratio_db[i]), impulsive=ratio_db[i] > self.onset_db + 8)
+            self.tracks[ev.id] = _Track(ev, i)
+            self.on_event(ev, "onset")
+
+        # continue or end tracks; collect per-track masked audio
+        if self.tracks:
+            low_l, low_r = ml[: BINS16 + 1], mr[: BINS16 + 1]
+            full_az = np.degrees(np.arcsin(np.clip((low_r - low_l) / (low_r + low_l + 1e-12), -1, 1)))
+        for tid, tr in list(self.tracks.items()):
+            i = tr.dir_bin
+            lo_az, hi_az = DIR_EDGES[max(0, i - 1)], DIR_EDGES[min(len(DIR_EDGES) - 1, i + 2)]
+            mask = ((full_az >= lo_az) & (full_az <= hi_az)).astype(np.float32)
+            tr.frames16.append(mid16 * mask)
+            tr.ev.level_db = max(tr.ev.level_db, float(hist_db[i]))
+            tr.ev.duration = now - tr.ev.t_start
+            if ratio_db[i] < 3 or hist_db[i] < self.floor_db:
+                tr.quiet_hops += 1
+            else:
+                tr.quiet_hops = 0
+            ended = tr.quiet_hops >= 15 or tr.ev.duration > 6
+            if not tr.classified and (ended or tr.ev.duration >= 0.5):
+                tr.classified = True
+                self._submit(tr)
+            if ended:
+                tr.ev.done = True
+                del self.tracks[tid]
+                self.on_event(tr.ev, "end")
+
+        # background: follows quickly downwards, slowly upwards (~2 s)
+        up = hist > self.bg
+        self.bg = np.where(up, self.bg + (hist - self.bg) * 0.005, self.bg + (hist - self.bg) * 0.2)
+
+    def _overlap_add(self, spec16: np.ndarray) -> None:
+        n16 = NFFT // 3
+        frame = np.fft.irfft(spec16, n=n16).astype(np.float32) / 6  # 1/3 for decimation, Hann at 1/4 hop sums to 2
+        self._ola += frame
+        hop16 = HOP // 3
+        out = self._ola[:hop16].copy()
+        self._ola = np.concatenate([self._ola[hop16:], np.zeros(hop16, np.float32)])
+        if self.speech_sink is not None:
+            self.speech_sink(out)
+
+    def _submit(self, tr: _Track) -> None:
+        if self.classify is None:
+            return
+        n16, hop16 = NFFT // 3, HOP // 3
+        frames = tr.frames16
+        wave = np.zeros(hop16 * (len(frames) + 4) + n16, np.float32)
+        for k, s in enumerate(frames):
+            wave[k * hop16: k * hop16 + n16] += np.fft.irfft(s, n=n16).astype(np.float32) / 6
+        try:
+            self._cls_queue.put_nowait((tr.ev, wave))
+        except queue.Full:
+            log.debug("classifier busy, dropping event %s", tr.ev.id)
+
+    def _classifier_loop(self) -> None:
+        while True:
+            ev, wave = self._cls_queue.get()
+            try:
+                labels = self.classify(wave)
+            except Exception:
+                log.exception("sound classification failed")
+                continue
+            ev.labels = labels
+            if labels:
+                ev.label = labels[0][0]
+            self.on_event(ev, "classified")
+
+
+class Listener:
+    """Captures the game's audio through a private PipeWire node and feeds the analyzer."""
+
+    NODE = "gmod-agent-listen"
+
+    def __init__(self, analyzer: Analyzer, links: LinkKeeper):
+        self.analyzer = analyzer
+        links.add(self.NODE, "Stream/Output/Audio", "out")
+        self.proc: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        self.proc = subprocess.Popen(
+            ["pw-record", "--raw", "--format", "f32", "--rate", str(RATE), "--channels", "2",
+             "--latency", "10ms", "-P",
+             f'{{ node.name = "{self.NODE}" node.description = "gmod-agent listening" '
+             f'node.autoconnect = false media.role = "Communication" }}', "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+        )
+        threading.Thread(target=self._read, daemon=True, name="audio-read").start()
+
+    def _read(self) -> None:
+        chunk = HOP * 2 * 4
+        while self.proc and self.proc.poll() is None:
+            data = self.proc.stdout.read(chunk)
+            if not data:
+                break
+            block = np.frombuffer(data[: len(data) // 8 * 8], np.float32).reshape(-1, 2)
+            try:
+                self.analyzer.feed(block)
+            except Exception:
+                log.exception("audio analysis failed")
+
+    def stop(self) -> None:
+        if self.proc:
+            self.proc.terminate()
+            self.proc = None
+
+
+class Speaker:
+    """Plays mono audio into the game's microphone input through a private node."""
+
+    NODE = "gmod-agent-voice"
+
+    def __init__(self, links: LinkKeeper, rate: int = RATE):
+        self.rate = rate
+        links.add(self.NODE, "Stream/Input/Audio", "in")
+        self.links = links
+        self.proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+
+    def start(self) -> None:
+        self.proc = subprocess.Popen(
+            ["pw-cat", "--playback", "--raw", "--format", "f32", "--rate", str(self.rate), "--channels", "1",
+             "--latency", "20ms", "-P",
+             f'{{ node.name = "{self.NODE}" node.description = "gmod-agent voice" node.autoconnect = false }}',
+             "-"],
+            stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+        )
+
+    def play(self, samples: np.ndarray, rate: int, before: Callable[[], None] | None = None,
+             after: Callable[[], None] | None = None) -> float:
+        """Play samples (float32 mono) and block until done. Returns seconds played."""
+        if rate != self.rate:
+            n = int(len(samples) * self.rate / rate)
+            samples = np.interp(np.linspace(0, len(samples) - 1, n), np.arange(len(samples)), samples)
+        samples = np.clip(samples, -1, 1).astype(np.float32)
+        with self._lock:
+            if before:
+                before()
+            t0 = time.monotonic()
+            pad = np.zeros(int(self.rate * 0.05), np.float32)
+            data = np.concatenate([pad, samples, pad]).tobytes()
+            step = self.rate // 10 * 4
+            for k in range(0, len(data), step):
+                self.proc.stdin.write(data[k:k + step])
+                # pace roughly at real time so push-to-talk timing is right
+                ahead = (k + step) / 4 / self.rate - (time.monotonic() - t0)
+                if ahead > 0.25:
+                    time.sleep(ahead - 0.25)
+            dur = len(data) / 4 / self.rate
+            left = dur - (time.monotonic() - t0) + 0.15
+            if left > 0:
+                time.sleep(left)
+            if after:
+                after()
+        return dur
+
+    def stop(self) -> None:
+        if self.proc:
+            self.proc.terminate()
+            self.proc = None
+
+
+def bearing_text(b: float) -> str:
+    if abs(b) < 7:
+        return "ahead/behind"
+    return f"{abs(b):.0f}° {'right' if b > 0 else 'left'}"
+
+
+def mirror_behind(b: float) -> float:
+    """The other bearing consistent with the same stereo pan (sound behind the player)."""
+    return math.copysign(180 - abs(b), b) if b else 180.0
