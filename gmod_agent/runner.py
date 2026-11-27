@@ -21,6 +21,7 @@ import urllib.request
 from pathlib import Path
 
 KNOWLEDGE = Path(__file__).resolve().parent / "knowledge"
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PROMPT_FILE = KNOWLEDGE / "play.md"
 ROLES = {  # role -> (MCP path, starting prompt)
     "solo": ("/mcp", KNOWLEDGE / "play.md"),
@@ -52,7 +53,8 @@ def _prompt(port: int, role: str = "solo") -> str:
     return base + ("\n\n" + "\n\n".join(extra) if extra else "")
 
 
-def _claude_cmd(port: int, model: str | None, prompt: str, path: str = "/mcp") -> list[str]:
+def _claude_cmd(port: int, model: str | None, prompt: str, path: str = "/mcp",
+                effort: str | None = None) -> list[str]:
     mcp = {"mcpServers": {"gmod": {"type": "http", "url": f"http://127.0.0.1:{port}{path}"}}}
     # Only the game tools: no shell, files or web for a model that is playing a game.
     cmd = ["claude", "-p", prompt, "--mcp-config", json.dumps(mcp), "--strict-mcp-config", "--tools", "",
@@ -60,6 +62,8 @@ def _claude_cmd(port: int, model: str | None, prompt: str, path: str = "/mcp") -
            "--output-format", "stream-json", "--verbose"]
     if model:
         cmd += ["--model", model]
+    if effort:
+        cmd += ["--effort", effort]
     return cmd
 
 
@@ -88,8 +92,8 @@ def _show_claude(line: str, prefix: str = "") -> None:
 
 
 class Runner:
-    def __init__(self, client: str, port: int, model: str | None, role: str = "solo"):
-        self.client, self.port, self.model, self.role = client, port, model, role
+    def __init__(self, client: str, port: int, model: str | None, role: str = "solo", effort: str | None = None):
+        self.client, self.port, self.model, self.role, self.effort = client, port, model, role, effort
         self.prefix = {"solo": "", "pilot": "[P]", "strategist": "[S]"}[role]
         self.proc: subprocess.Popen | None = None
         self.restart_reason = ""
@@ -153,9 +157,11 @@ class Runner:
                 while not self.stopping and not self.daemon_up():
                     time.sleep(2)
             prompt = _prompt(self.port, self.role)
-            cmd = (_claude_cmd(self.port, self.model, prompt, ROLES[self.role][0]) if self.client == "claude"
+            cmd = (_claude_cmd(self.port, self.model, prompt, ROLES[self.role][0], self.effort)
+                   if self.client == "claude"
                    else _opencode_cmd(self.model, prompt))
-            print(f"[gmod-agent play]{self.prefix} starting {self.client} ({self.role}, {self.model or 'default model'})"
+            print(f"[gmod-agent play]{self.prefix} starting {self.client} ({self.role}, {self.model or 'default model'}"
+                  + (f", effort {self.effort}" if self.effort else "") + ")"
                   + (f" ({self.restart_reason})" if self.restart_reason else ""), flush=True)
             self.restart_reason = ""
             started = time.monotonic()
@@ -182,8 +188,11 @@ def main(argv: list[str]) -> None:
     p.add_argument("--model", help="e.g. haiku or sonnet (claude), opencode-go/deepseek-v4.1-flash (opencode)")
     p.add_argument("--duo", action="store_true",
                    help="two agents: a strategist that sets orders and a fast pilot that carries them out")
-    p.add_argument("--strategist-model", default="sonnet")
-    p.add_argument("--pilot-model", default="haiku")
+    p.add_argument("--effort", choices=EFFORTS, help="Claude Code effort level (solo)")
+    p.add_argument("--strategist-model", default="opus")
+    p.add_argument("--strategist-effort", choices=EFFORTS, default="high")
+    p.add_argument("--pilot-model", default="opus")
+    p.add_argument("--pilot-effort", choices=EFFORTS, default="low", help="low keeps the pilot quick")
     p.add_argument("--port", type=int, default=8765)
     args = p.parse_args(argv)
     exe = "claude" if args.client == "claude" else "opencode"
@@ -195,9 +204,9 @@ def main(argv: list[str]) -> None:
         _get(args.port, "/api/briefing")
     except (urllib.error.URLError, OSError) as exc:
         raise SystemExit(f"The daemon isn't running on port {args.port} ({exc}). Start `gmod-agent` first.")
-    runners = ([Runner("claude", args.port, args.strategist_model, "strategist"),
-                Runner("claude", args.port, args.pilot_model, "pilot")] if args.duo
-               else [Runner(args.client, args.port, args.model)])
+    runners = ([Runner("claude", args.port, args.strategist_model, "strategist", args.strategist_effort),
+                Runner("claude", args.port, args.pilot_model, "pilot", args.pilot_effort)] if args.duo
+               else [Runner(args.client, args.port, args.model, effort=args.effort)])
     threads = [threading.Thread(target=r.run, daemon=True, name=f"runner-{r.role}") for r in runners]
     for t in threads:
         t.start()

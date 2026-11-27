@@ -481,8 +481,9 @@ class DuoTest(unittest.TestCase):
 
     def test_duo_commands(self):
         from gmod_agent.runner import ROLES, _claude_cmd
-        cmd = _claude_cmd(8765, "haiku", "go", ROLES["pilot"][0])
+        cmd = _claude_cmd(8765, "opus", "go", ROLES["pilot"][0], "low")
         self.assertIn("127.0.0.1:8765/pilot/mcp", cmd[cmd.index("--mcp-config") + 1])
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "low")
 
 
 class KnowledgeTest(unittest.TestCase):
