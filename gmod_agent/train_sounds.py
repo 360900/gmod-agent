@@ -176,8 +176,12 @@ def train(root: Path, steps: int, batch: int, device: str, seed: int = 0) -> dic
 
     t0 = time.time()
     waves, labels = load_clips(root)
-    classes = sorted(set(labels))
+    # Gunshots get two labels: "gunshot" and the weapon ("gunshot: Deagle"), so a shot is still
+    # reported when the weapon is uncertain.
+    classes = sorted(set(labels) | {"gunshot"})
     y = np.array([classes.index(lab) for lab in labels])
+    parent = np.array([classes.index(lab.split(":")[0]) if lab.startswith("gunshot:") else classes.index(lab)
+                       for lab in labels])
     # balanced sampling: categories equally often, then weapons/files within them
     cats = [lab.split(":")[0] for lab in labels]
     by_cat = collections.defaultdict(list)
@@ -192,6 +196,7 @@ def train(root: Path, steps: int, batch: int, device: str, seed: int = 0) -> dic
     rng = np.random.default_rng(seed)
     aug = Augmenter(torch.tensor(waves, device=dev), dev)
     yt = torch.tensor(y, device=dev)
+    pt = torch.tensor(parent, device=dev)
     net = build_net(len(classes)).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=3e-3, total_steps=steps, pct_start=0.1)
@@ -208,9 +213,11 @@ def train(root: Path, steps: int, batch: int, device: str, seed: int = 0) -> dic
         other = torch.tensor(sample(batch), device=dev)
         with torch.no_grad():
             x, audible, unsure = aug(idx, other, gen)
-            target = torch.maximum(eye[yt[idx]], eye[yt[other]] * audible[:, None])
-            # don't grade the second sound's label when it may or may not be audible
-            weight = 1 - eye[yt[other]] * unsure[:, None] * (1 - eye[yt[idx]])
+            main_t = torch.maximum(eye[yt[idx]], eye[pt[idx]])
+            other_t = torch.maximum(eye[yt[other]], eye[pt[other]])
+            target = torch.maximum(main_t, other_t * audible[:, None])
+            # don't grade the second sound's labels when it may or may not be audible
+            weight = 1 - other_t * unsure[:, None] * (1 - main_t)
             target = target * 0.97 + 0.01                      # light label smoothing
         loss = (lossf(net(x), target) * weight).sum() / weight.sum()
         opt.zero_grad(set_to_none=True)
@@ -230,8 +237,8 @@ def train(root: Path, steps: int, batch: int, device: str, seed: int = 0) -> dic
             other = torch.tensor(sample(256), device=dev)
             x, audible, _unsure = aug(idx, other, gen)
             probs.append(torch.sigmoid(net(x)).cpu())
-            mains.append(yt[idx].cpu())
-            seconds.append(yt[other].cpu())
+            mains.append(pt[idx].cpu())
+            seconds.append(pt[other].cpu())
             auds.append(audible.cpu())
     P, M, S, A = torch.cat(probs), torch.cat(mains), torch.cat(seconds), torch.cat(auds)
     rows = torch.arange(len(M))

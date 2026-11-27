@@ -146,7 +146,7 @@ def main():
                 pred = label.split(" + ")[0].split(":")[0]  # the top-ranked sound
                 if cat == "gunshot":
                     weapon_n += 1
-                    weapon_ok += label == f"gunshot: {det}"
+                    weapon_ok += f"gunshot: {det}" in label.split(" + ")
             else:
                 pred = GENERIC.get(label, label)
             ok = pred == cat

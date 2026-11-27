@@ -390,6 +390,28 @@ class SoundLibraryTest(unittest.TestCase):
         self.assertEqual(lib.classify(beep * 0.05)[0][0], "C4 beeping")
 
 
+class SoundModelLabelsTest(unittest.TestCase):
+    def test_general_and_specific_gunshot_merge(self):
+        from gmod_agent.soundmodel import SoundModel
+        m = SoundModel.__new__(SoundModel)
+        m.labels = ["footsteps", "gunshot", "gunshot: Deagle", "gunshot: M16", "scream"]
+        m.meta = {"multilabel": True, "threshold": 0.35}
+
+        class S:
+            def __init__(self, logits):
+                self.logits = np.array([logits], np.float32)
+
+            def run(self, *_):
+                return [self.logits]
+
+        def logit(p):
+            return float(np.log(p / (1 - p)))
+        m.session = S([logit(0.1), logit(0.9), logit(0.6), logit(0.2), logit(0.5)])
+        self.assertEqual([n for n, _ in m.classify(np.zeros(16000, np.float32))], ["gunshot: Deagle", "scream"])
+        m.session = S([logit(0.1), logit(0.9), logit(0.3), logit(0.2), logit(0.1)])  # weapon unsure
+        self.assertEqual([n for n, _ in m.classify(np.zeros(16000, np.float32))], ["gunshot"])
+
+
 class KnowledgeTest(unittest.TestCase):
     def test_topics(self):
         from gmod_agent.server import knowledge

@@ -98,5 +98,18 @@ class SoundModel:
             p = np.exp(logits - logits.max())
             p /= p.sum()
             threshold = 0.35
-        idx = [i for i in np.argsort(-p)[:top] if p[i] >= threshold]
-        return [(self.labels[i], round(float(p[i]), 3)) for i in idx]
+        found = [(self.labels[i], float(p[i])) for i in np.argsort(-p) if p[i] >= threshold]
+        # "gunshot" plus "gunshot: Deagle" is one sound: keep the specific label, with the
+        # general one's confidence (it is the more reliable of the two)
+        out: list[tuple[str, float]] = []
+        for name, prob in found:
+            if ":" in name:
+                general = name.split(":")[0]
+                prob = max(prob, next((q for n, q in found if n == general), 0.0))
+                out = [(n, q) for n, q in out if n != general]
+            elif any(n.startswith(name + ":") for n, _ in out + found):
+                continue
+            if not any(n == name for n, _ in out):
+                out.append((name, prob))
+        out.sort(key=lambda kv: -kv[1])
+        return [(n, round(q, 3)) for n, q in out[:top]]
