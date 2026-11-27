@@ -199,3 +199,31 @@ dd.role-detective { color: var(--accent); font-weight: 700; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; padding: 10px 14px; font-size: 13px; }
 .kv dt { color: var(--text2); } .kv dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 12.5px; }
 .empty { padding: 14px; color: var(--text3); font-size: 13px; }
+
+/* Overlay: a narrow, translucent window kept above the game. Always dark: it sits on the game. */
+body.mode-overlay {
+  --canvas: oklch(0.16 var(--nc) var(--hue)); --surface: oklch(0.22 var(--nc) var(--hue));
+  --surface-alt: oklch(1 0 0 / .08); --headerbar: oklch(0.16 var(--nc) var(--hue));
+  --text: oklch(0.96 var(--nc) var(--hue)); --text2: oklch(0.76 var(--nc) var(--hue)); --text3: oklch(0.6 var(--nc) var(--hue));
+  --stroke: oklch(1 0 0 / .1); --stroke-strong: oklch(1 0 0 / .2);
+  --accent: oklch(0.74 var(--chroma) var(--hue)); --on-accent: oklch(0.2 0.02 var(--hue));
+  --accent-container: oklch(0.36 calc(var(--chroma) * .55) var(--hue)); --on-container: oklch(0.9 calc(var(--chroma) * .5) var(--hue));
+  --success: oklch(0.74 0.15 150); --warning: oklch(0.8 0.16 75); --danger: oklch(0.7 0.2 25);
+  font-size: 13px;
+}
+body.mode-overlay header { height: 40px; grid-template-columns: 1fr auto; padding: 0 8px; }
+body.mode-overlay header .title, body.mode-overlay header .switcher { display: none; }
+body.mode-overlay header .left { gap: 4px; }
+body.mode-overlay .chip { height: 22px; padding: 0 8px; font-size: 11px; }
+body.mode-overlay #pause { height: 28px; padding: 0 10px; font-size: 12px; }
+body.mode-overlay #app { height: calc(100% - 40px); }
+.layout-overlay { display: flex; flex-direction: column; height: 100%; }
+.layout-overlay .kv { grid-template-columns: auto 1fr auto 1fr; gap: 0 10px; padding: 6px 10px; font-size: 12px; border-bottom: 1px solid var(--stroke); }
+.layout-overlay .ov-row { display: grid; grid-template-columns: 120px 1fr; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--stroke); align-items: start; }
+.layout-overlay .ov-thumb .caption { padding-bottom: 4px; }
+.layout-overlay .ov-thumb img { border-radius: var(--r-small); }
+.layout-overlay .ov-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--stroke); }
+.layout-overlay .filters button { height: 22px; padding: 0 7px; font-size: 11px; }
+.layout-overlay .timeline { flex: 1; min-height: 0; }
+.layout-overlay .row { grid-template-columns: 44px 1fr; padding: 5px 10px; font-size: 12.5px; line-height: 17px; }
+.layout-overlay .row .t { font-size: 11px; line-height: 17px; }

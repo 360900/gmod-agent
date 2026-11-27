@@ -18,6 +18,7 @@
     <div class="switcher" role="group" aria-label="Layout">
       <button data-layout="console" aria-pressed="true">Console</button>
       <button data-layout="theater" aria-pressed="false">Theater</button>
+      <button data-layout="overlay" aria-pressed="false" title="Small window that floats over the game without taking focus">Overlay</button>
     </div>
     <button class="danger" id="pause" title="Release all keys and block input (Space)">Pause input</button>
   </div>
@@ -38,6 +39,18 @@
       <div class="card"><div class="card-head"><span class="heading">Activity</span><div class="filters" data-slot="filters"></div></div><div class="timeline" data-slot="timeline"></div></div>
       <div class="card"><div class="card-head"><span class="heading">Body</span><span class="caption">from the HUD</span></div><div data-slot="body"></div></div>
     </div>
+  </div>
+</template>
+
+<template id="tpl-overlay">
+  <div class="layout-overlay">
+    <div data-slot="body"></div>
+    <div class="ov-row">
+      <div data-slot="radar"></div>
+      <div class="ov-thumb"><div class="caption">Model saw <span data-slot="seen-age"></span></div><div data-slot="thumb"></div></div>
+    </div>
+    <div class="ov-head"><span class="heading">Activity</span><div class="filters" data-slot="filters"></div></div>
+    <div class="timeline" data-slot="timeline"></div>
   </div>
 </template>
 

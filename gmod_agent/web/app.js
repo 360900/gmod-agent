@@ -3,7 +3,10 @@ const $ = (s, r = document) => r.querySelector(s);
 const SVG = "http://www.w3.org/2000/svg";
 const KINDS = ["note", "action", "sound", "heard", "said", "instinct", "hit", "status", "system"];
 const LABEL = { note: "intent", action: "input", sound: "sound", heard: "heard", said: "said", instinct: "instinct", hit: "hit", status: "status", system: "system" };
-const state = { events: [], filters: new Set(KINDS), s: null, layout: new URLSearchParams(location.search).get("layout") || localStorage.layout || "console", modelId: -1, modelAt: 0 };
+const qsLayout = location.pathname.endsWith("/gmod-agent-overlay") ? "overlay"
+  : new URLSearchParams(location.search).get("layout");
+const state = { events: [], filters: new Set(KINDS), s: null, layout: qsLayout || localStorage.layout || "console", modelId: -1, modelAt: 0 };
+if (state.layout === "overlay" && !qsLayout) state.layout = "console";
 const els = {};
 
 function el(tag, attrs = {}, ...kids) {
@@ -18,14 +21,19 @@ function mount() {
   const app = $("#app");
   app.replaceChildren($(`#tpl-${state.layout}`).content.cloneNode(true));
   for (const b of document.querySelectorAll("[data-layout]")) b.setAttribute("aria-pressed", b.dataset.layout === state.layout);
+  document.body.classList.toggle("mode-overlay", state.layout === "overlay");
+  document.title = state.layout === "overlay" ? "gmod-agent overlay" : "gmod-agent";
+  for (const k of Object.keys(els)) delete els[k];
   for (const slot of app.querySelectorAll("[data-slot]")) els[slot.dataset.slot] = slot;
 
   const view = els.view;
-  els.live = el("img", { class: "live", alt: "Live game view" });
-  els.live.src = "/stream.mjpg?fps=20&w=1280";
-  els.overlay = el("svg:svg", { class: "overlay", viewBox: "0 0 1000 562.5", preserveAspectRatio: "xMidYMid meet" });
-  const veil = el("div", { class: "paused-veil" }, "Input paused");
-  view.append(els.live, els.overlay, veil);
+  if (view) {  // the overlay floats over the game itself, so it has no video
+    els.live = el("img", { class: "live", alt: "Live game view" });
+    els.live.src = "/stream.mjpg?fps=20&w=1280";
+    els.overlay = el("svg:svg", { class: "overlay", viewBox: "0 0 1000 562.5", preserveAspectRatio: "xMidYMid meet" });
+    const veil = el("div", { class: "paused-veil" }, "Input paused");
+    view.append(els.live, els.overlay, veil);
+  }
 
   els.thumbImg = el("img", { alt: "Last frame sent to the model" });
   els.thumbSvg = el("svg:svg", { viewBox: "0 0 1024 576", preserveAspectRatio: "none" });
@@ -46,7 +54,13 @@ function mount() {
   renderTimeline();
 }
 
-document.querySelectorAll("[data-layout]").forEach(b => b.onclick = () => {
+document.querySelectorAll("[data-layout]").forEach(b => b.onclick = async () => {
+  if (b.dataset.layout === "overlay") {
+    // a separate always-on-top window; the game gets focus back
+    const r = await fetch("/api/overlay", { method: "POST" });
+    if (!r.ok) alert((await r.json()).error || "Could not open the overlay");
+    return;
+  }
   state.layout = localStorage.layout = b.dataset.layout;
   mount();
 });
@@ -133,13 +147,12 @@ function renderThumb(s) {
 }
 
 function renderState(s) {
-  if (!els.state) return;
   const rows = [
     ["Window", (s.active_window || "?").replace(/ \(64-bit\)$/, "")], ["Pitch", `${s.pitch}°`], ["Held", s.held],
     ["Acting", s.acting ? "yes" : "no"], ["Speaking", s.speaking ? "yes" : "no"],
     ["Last model call", `${s.last_call_ago}s ago`], ["Audio links", Object.values(s.links || {}).join(" / ") || "none"],
   ];
-  els.state.replaceChildren(el("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, String(v))])));
+  if (els.state) els.state.replaceChildren(el("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, String(v))])));
   if (els.body) {
     const h = s.hud || {};
     const role = h.role && h.role !== "none" ? h.role : (h.role === "none" ? "between rounds" : "unknown");
