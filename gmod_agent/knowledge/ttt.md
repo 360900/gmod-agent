@@ -46,7 +46,8 @@ Traitors. Detectives gain credits whenever a Traitor dies.
 | Key | Function |
 |---|---|
 | W A S D | move. There is no sprint: walk and run speed are the same. |
-| Space / Ctrl | jump / crouch |
+| Space / Ctrl | jump / crouch (hold ctrl to fit through vents and low gaps) |
+| Ladders | look at the ladder and walk into it; look up and hold W to climb, look down to descend; jump to get off |
 | Mouse1 / Mouse2 | fire / secondary fire (ironsights on most guns: better accuracy; crouching doesn't help) |
 | R | reload |
 | E | use: open doors, press map buttons (traitor traps), search bodies, pick up some items |

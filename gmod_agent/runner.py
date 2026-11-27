@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -92,8 +93,10 @@ def _show_claude(line: str, prefix: str = "") -> None:
 
 
 class Runner:
-    def __init__(self, client: str, port: int, model: str | None, role: str = "solo", effort: str | None = None):
+    def __init__(self, client: str, port: int, model: str | None, role: str = "solo", effort: str | None = None,
+                 think: bool = True):
         self.client, self.port, self.model, self.role, self.effort = client, port, model, role, effort
+        self.think = think
         self.prefix = {"solo": "", "pilot": "[P]", "strategist": "[S]"}[role]
         self.proc: subprocess.Popen | None = None
         self.restart_reason = ""
@@ -161,12 +164,16 @@ class Runner:
                    if self.client == "claude"
                    else _opencode_cmd(self.model, prompt))
             print(f"[gmod-agent play]{self.prefix} starting {self.client} ({self.role}, {self.model or 'default model'}"
-                  + (f", effort {self.effort}" if self.effort else "") + ")"
+                  + (f", effort {self.effort}" if self.effort else "") + ("" if self.think else ", no thinking")
+                  + ")"
                   + (f" ({self.restart_reason})" if self.restart_reason else ""), flush=True)
             self.restart_reason = ""
             started = time.monotonic()
+            env = dict(os.environ)
+            if not self.think:
+                env["MAX_THINKING_TOKENS"] = "0"  # answer straight away, no extended thinking
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                         cwd=Path(__file__).resolve().parent.parent)
+                                         cwd=Path(__file__).resolve().parent.parent, env=env)
             for line in self.proc.stdout:
                 if self.client == "claude":
                     _show_claude(line, self.prefix)
@@ -191,7 +198,8 @@ def main(argv: list[str]) -> None:
     p.add_argument("--effort", choices=EFFORTS, help="Claude Code effort level (solo)")
     p.add_argument("--strategist-model", default="opus")
     p.add_argument("--strategist-effort", choices=EFFORTS, default="high")
-    p.add_argument("--pilot-model", default="opus")
+    p.add_argument("--pilot-model", default="sonnet")
+    p.add_argument("--pilot-thinking", action="store_true", help="let the pilot think before acting (slower)")
     p.add_argument("--pilot-effort", choices=EFFORTS, default="low", help="low keeps the pilot quick")
     p.add_argument("--port", type=int, default=8765)
     args = p.parse_args(argv)
@@ -205,7 +213,8 @@ def main(argv: list[str]) -> None:
     except (urllib.error.URLError, OSError) as exc:
         raise SystemExit(f"The daemon isn't running on port {args.port} ({exc}). Start `gmod-agent` first.")
     runners = ([Runner("claude", args.port, args.strategist_model, "strategist", args.strategist_effort),
-                Runner("claude", args.port, args.pilot_model, "pilot", args.pilot_effort)] if args.duo
+                Runner("claude", args.port, args.pilot_model, "pilot", args.pilot_effort,
+                       think=args.pilot_thinking)] if args.duo
                else [Runner(args.client, args.port, args.model, effort=args.effort)])
     threads = [threading.Thread(target=r.run, daemon=True, name=f"runner-{r.role}") for r in runners]
     for t in threads:
