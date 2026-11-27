@@ -3,7 +3,6 @@ and text-to-speech. Models download once into ~/.local/share/gmod-agent/models."
 
 from __future__ import annotations
 
-import csv
 import logging
 import os
 import queue
@@ -307,10 +306,8 @@ class SpeechSystem:
         self._q.put(text)
 
     def _speak_loop(self) -> None:
-        from .inputdev import key_code
-
         g = self.game
-        ptt = key_code(g.cfg.ptt_key)
+        ptt = g.input.code(g.cfg.ptt_key)
         while True:
             text = self._q.get()
             try:

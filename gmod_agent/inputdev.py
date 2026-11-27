@@ -107,8 +107,7 @@ class VirtualInput:
             for code in list(self.held):
                 self.release(code)
 
-    def type_text(self, text: str, delay: float = 0.008) -> None:
-        """Type text using the user's keyboard layout (characters it lacks raise ValueError)."""
+    def _ensure_keymap(self) -> dict:
         if self.keymap is None:
             from . import keymap
 
@@ -116,6 +115,24 @@ class VirtualInput:
                 self.keymap = keymap.build(self.layout)
             except (OSError, ValueError) as exc:
                 raise ValueError(f"keyboard layout unavailable: {exc}") from exc
+        return self.keymap
+
+    def code(self, name: str) -> int:
+        """Like key_code, but letters and digits follow the keyboard layout: the game binds
+        "w" to whatever key types w (on AZERTY that is the key labelled Z)."""
+        n = name.strip().lower()
+        if len(n) == 1 and n.isalnum():
+            try:
+                hit = self._ensure_keymap().get(n)
+            except ValueError:
+                hit = None
+            if hit and not hit[1]:
+                return hit[0]
+        return key_code(n)
+
+    def type_text(self, text: str, delay: float = 0.008) -> None:
+        """Type text using the user's keyboard layout (characters it lacks raise ValueError)."""
+        self._ensure_keymap()
         missing = sorted({ch for ch in text if ch not in self.keymap and ch != " "})
         if missing:
             raise ValueError(f"cannot type {''.join(missing)!r} with this keyboard layout")

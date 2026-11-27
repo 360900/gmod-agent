@@ -167,11 +167,11 @@ def build(game: Game) -> MCPServer:
             game.check_input()
             with game.act_lock:
                 game.input.release_all()
-                game.input.tap(game_key("u" if team else "y"), 0.04)
+                game.input.tap(game.input.code("u" if team else "y"), 0.04)
                 time.sleep(0.15)
                 game.input.type_text(text)
                 time.sleep(0.05)
-                game.input.tap(game_key("enter"), 0.04)
+                game.input.tap(game.input.code("enter"), 0.04)
 
         try:
             await anyio.to_thread.run_sync(run)
@@ -226,8 +226,6 @@ def build(game: Game) -> MCPServer:
             image, _ = await anyio.to_thread.run_sync(game.snapshot)
             return result(["Game focused, you can continue."], image)
         return [f"Still not available ({game.status_line()}). Wait again or stop."]
-
-    from .inputdev import key_code as game_key
 
     # web UI ----------------------------------------------------------------------------
     @mcp.custom_route("/", methods=["GET"])

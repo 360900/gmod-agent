@@ -16,7 +16,7 @@ from gi.repository import GLib
 from . import audio, view
 from .capture import WindowCapture
 from .focus import FocusGuard
-from .inputdev import VirtualInput, key_code
+from .inputdev import VirtualInput
 
 log = logging.getLogger(__name__)
 
@@ -371,7 +371,7 @@ class Game:
             n, gap = int(f(0, 1)), f(1, 120.0)
             for i in range(max(1, min(n, 30))):
                 self.check_input()
-                self.input.tap(key_code("mouse1"), 0.03)
+                self.input.tap(self.input.code("mouse1"), 0.03)
                 if i < n - 1:
                     time.sleep(max(0.0, gap / 1000 - 0.03))
             return f"fire {n}"
@@ -391,20 +391,20 @@ class Game:
                 if op == "move":
                     self.input.point(nx, ny)
                 else:
-                    button = key_code(a[2] if len(a) > 2 else ("mouse2" if op == "rclick" else "mouse1"))
+                    button = self.input.code(a[2] if len(a) > 2 else ("mouse2" if op == "rclick" else "mouse1"))
                     self.input.click_at(nx, ny, button)
                 return f"{op} {x:g},{y:g}"
-            self.input.tap(key_code(a[0] if a else ("mouse2" if op == "rclick" else "mouse1")), 0.04)
+            self.input.tap(self.input.code(a[0] if a else ("mouse2" if op == "rclick" else "mouse1")), 0.04)
             return f"{op} {a[0] if a else ''}".strip()
         if op in ("down", "up"):
             if op == "up" and a and a[0] == "all":
                 self.input.release_all()
                 return "up all"
             for k in a[0].split("+"):
-                (self.input.press if op == "down" else self.input.release)(key_code(k))
+                (self.input.press if op == "down" else self.input.release)(self.input.code(k))
             return f"{op} {a[0]}"
         if op == "hold":
-            codes = [key_code(k) for k in a[0].split("+")]
+            codes = [self.input.code(k) for k in a[0].split("+")]
             ms = min(f(1, 200.0), 5000)
             for c in codes:
                 self.input.press(c)
@@ -415,7 +415,7 @@ class Game:
                     self.input.release(c)
             return f"hold {a[0]} {ms:g}"
         if op == "tap":
-            self.input.tap(key_code(a[0]), 0.04)
+            self.input.tap(self.input.code(a[0]), 0.04)
             return f"tap {a[0]}"
         if op == "scroll":
             self.input.scroll(int(f(0, 1)))
@@ -482,14 +482,14 @@ class Game:
                 self.turn(ev.bearing, 0.0, 60)
                 what = f"turned {ev.bearing:+.0f}°"
             elif r.action == "crouch":
-                self.input.tap(key_code("ctrl"), 0.6)
+                self.input.tap(self.input.code("ctrl"), 0.6)
                 what = "crouched"
             elif r.action == "jump":
-                self.input.tap(key_code("space"), 0.05)
+                self.input.tap(self.input.code("space"), 0.05)
                 what = "jumped"
             elif r.action == "stop":
                 for k in ("w", "a", "s", "d", "shift"):
-                    self.input.release(key_code(k))
+                    self.input.release(self.input.code(k))
                 what = "stopped moving"
             else:
                 what = "noted"

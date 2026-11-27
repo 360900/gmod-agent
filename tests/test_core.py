@@ -119,6 +119,10 @@ class FakeInput:
     def scroll(self, n):
         pass
 
+    def code(self, name):
+        from gmod_agent.inputdev import key_code
+        return key_code(name)
+
     def point(self, nx, ny):
         self.pointed = (nx, ny)
 
@@ -222,6 +226,19 @@ class CommandTest(unittest.TestCase):
         hits = g.wait_for_event({"heard"}, None, 2.0)
         self.assertEqual(hits[0].text, "traitor in the vents")
         self.assertLess(time.monotonic() - t, 1.0)
+
+
+class KeymapTest(unittest.TestCase):
+    def test_layouts(self):
+        from evdev import ecodes as e
+
+        from gmod_agent import keymap
+        de = keymap.build("de")
+        self.assertEqual(de["z"], (e.KEY_Y, ()))
+        self.assertEqual(de["@"], (e.KEY_Q, ("altgr",)))
+        fr = keymap.build("fr")
+        self.assertEqual(fr["a"], (e.KEY_Q, ()))
+        self.assertEqual(keymap.build("us")["?"], (e.KEY_SLASH, ("shift",)))
 
 
 class SpeechTextTest(unittest.TestCase):
