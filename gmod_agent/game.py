@@ -1,4 +1,4 @@
-"""The running game session: capture, input, focus, audio, events, reflexes."""
+"""The running game session: capture, input, focus, audio and events."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class Config:
     m_pitch: float | None = None
     image_width: int = 1024
     look_delay_ms: int = 40
-    hold_timeout: float = 8.0
+    hold_timeout: float = 15.0
     digest_min_db: float = -38.0     # quieter sounds are not reported to the model
     ptt_key: str = "x"
     keyboard_layout: str | None = None  # e.g. "de" or "fr(azerty)"; detected when None
@@ -40,13 +40,15 @@ class Config:
     listen: bool = True
     speak: bool = True
     speech_model_dir: Path | None = None
+    instincts: bool = True
+    compact: str = "auto"      # what to do at each round boundary: auto | opencode | none | a shell command
 
 
 @dataclass
 class Event:
     id: int
     t: float
-    kind: str      # action | sound | heard | said | reflex | system | note
+    kind: str      # action | sound | heard | said | instinct | hit | status | system | note
     text: str
     data: dict = field(default_factory=dict)
 
@@ -79,38 +81,26 @@ class InputBlocked(RuntimeError):
     pass
 
 
-@dataclass
-class Reflex:
-    label: str = ""             # regex on the sound label; empty = any sound
-    action: str = "face"        # face | crouch | jump | stop | none
-    min_db: float = -35.0       # only sounds at least this loud
-    impulsive_only: bool = False
-    on_onset: bool = False      # fire at onset (~20 ms, no label yet) instead of after labeling
-    cooldown: float = 1.5
-    max_bearing: float = 90.0   # ignore sounds further off-centre than this
-    last_fired: float = 0.0
-
-    def as_dict(self) -> dict:
-        return {k: v for k, v in self.__dict__.items() if k != "last_fired"}
-
-
 ACTIONS_HELP = """\
-Commands, separated by ';' or newlines, run in order at full speed:
+Commands, separated by ';' or newlines, run in order. Movement and shooting keep going in the
+background after the call returns, until you change them, so you never stand still while thinking.
+  walk <keys> [ms]          hold keys (w, a, s, d, ctrl, space; join with +, e.g. w+a), optionally for ms
+  stopmove                  release all movement keys
+  shoot [ms] [every_ms]     fire for ms (default 1500, max 4000): hold the trigger, or tap every every_ms
+                            for semi-automatic guns (pistol ~380, deagle ~600, rifle ~1500)
+  stopshoot / stop          stop firing / stop firing and moving
   aim <yaw> [pitch] [ms]    turn by degrees (+yaw right, +pitch up); ms>0 = smooth turn
   aimat <x> <y> [ms]        put pixel (x,y) of the LAST image under the crosshair
-  fire [n] [gap_ms]         click attack n times (default 1, gap 120 ms)
-  click [x y]               left-click at pixel (x,y) of the last image (menus, votes, popups);
-                            without x y: click where the crosshair/cursor is
-  rclick [x y] / move x y   right-click / just hover at a pixel
-  down <keys> / up <keys>   press / release and keep (keys joined with +, e.g. w+shift); 'up all'
-  hold <keys> <ms>          hold keys for ms, then release
-  tap <key>                 press and release (e, r, q, f, 1..9, space, ctrl, tab, ...)
-  scroll <n>                mouse wheel, +up / -down (weapon switch)
-  wait <ms>                 pause
+  fire [n] [gap_ms]         click attack n times now (default 1, gap 120 ms)
+  click [x y] / rclick [x y] / move x y   click/hover at a pixel of the last image (menus, popups);
+                            without x y: click where the cursor is
+  tap <key> / hold <keys> <ms>   press a key (e, r, q, c, b, f1, esc, 1-9, ...) / hold for ms (blocks)
+  down <keys> / up <keys|all>    press and keep / release
+  scroll <n>                mouse wheel
+  wait <ms>                 pause (blocks; max 5000)
   level                     reset pitch to the horizon
   snap                      also return a frame from this moment (max 3)
-Keys held with 'down' stay held between calls (keep walking while you think) and are
-released automatically after a few seconds without a new call."""
+Held keys are released if you make no call for 15 s."""
 
 
 class Game:
@@ -121,7 +111,6 @@ class Game:
         self.paused = False
         self.model_cursor = 0
         self.last_call = time.monotonic()
-        self.reflexes: list[Reflex] = []
         self.speech = None   # set by speech.attach()
         self.listener = None
         self.speaker = None
@@ -136,6 +125,12 @@ class Game:
         self.turned_since = [0.0, 0.0]
         self.model_markers: list[dict] = []
         self._cvars: dict[str, str] = {}
+        self.notes: list[str] = []          # survive context compaction; see remember()
+        self.client_name = ""               # MCP client of the last call (claude-code, opencode, ...)
+        self.round_no = 0
+        self.calls = 0                      # model tool calls so far
+        self.notes_pending = False          # repeat notes in the next digest (after compaction)
+        self.runner_seen = 0.0              # last heartbeat from a `gmod-agent play` runner
 
     # setup --------------------------------------------------------------------------
     def start(self) -> None:
@@ -162,6 +157,10 @@ class Game:
             self.links.sync()
             self.links.start()
         from . import speech
+        from .body import Body
+
+        self.body = Body(self, instincts=self.cfg.instincts)
+        self.body.start()
         speech.attach(self)
         threading.Thread(target=self._watchdog, daemon=True, name="watchdog").start()
         self.events.add("system", f"Started: {self.capture.width}x{self.capture.height}, "
@@ -216,6 +215,7 @@ class Game:
     # guards -------------------------------------------------------------------------
     def _on_focus(self, focused: bool) -> None:
         if not focused:
+            self.body.stop_all()
             self.input.release_all()
             self.events.add("system", "Game lost focus: input paused, keys released")
         else:
@@ -229,9 +229,39 @@ class Game:
                 f"The game window is not focused (active: {self.focus.active_class or 'unknown'}). The user "
                 "switched away, which pauses you. Call wait_for_focus, or focus_game only if the user asked.")
 
+    # rounds and memory -----------------------------------------------------------------
+    def remember(self, note: str) -> None:
+        note = " ".join(note.split())[:300]
+        if note:
+            self.notes.append(note)
+            del self.notes[:-40]
+            self.events.add("note", f"remembered: {note}")
+
+    def notes_text(self) -> str:
+        if not self.notes:
+            return ""
+        return "Your notes from earlier rounds:\n" + "\n".join(f"- {n}" for n in self.notes)
+
+    def runner_attached(self) -> bool:
+        return time.monotonic() - self.runner_seen < 10
+
+    def on_round_boundary(self) -> None:
+        """Called by the HUD loop when a round ends: compact the model's context so every round
+        starts lean; notes carry over."""
+        self.round_no += 1
+        self.events.add("status", "Round over: next round starts soon. Context will be compacted; "
+                                  "anything worth keeping should be saved with remember().")
+        from . import compact
+
+        threading.Thread(target=compact.run, args=(self,), daemon=True, name="compact").start()
+
+    def input_allowed(self) -> bool:
+        return not self.paused and self.focus.focused
+
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
         if paused:
+            self.body.stop_all()
             self.input.release_all()
         self.events.add("system", "Paused from the web UI" if paused else "Resumed from the web UI")
 
@@ -284,11 +314,17 @@ class Game:
         foc = "focused" if self.focus.focused else "NOT FOCUSED"
         if self.paused:
             foc = "PAUSED"
-        parts = [foc, f"pitch {self.input.pitch:+.0f}°", f"held {self.held_names()}"]
+        parts = [foc]
+        hud = self.body.hud.text() if hasattr(self, "body") else ""
+        if hud:
+            parts.append(hud)
+        walking = self.body.walking() if hasattr(self, "body") else []
+        parts.append(f"walking {'+'.join(walking)}" if walking else "standing")
+        if hasattr(self, "body") and self.body.shooting:
+            parts.append("SHOOTING")
+        parts.append(f"pitch {self.input.pitch:+.0f}°")
         if self.speech and self.speech.speaking:
             parts.append("speaking")
-        if self.reflexes:
-            parts.append(f"{len(self.reflexes)} reflex rule(s)")
         return " | ".join(parts)
 
     def digest(self, mark: bool = True) -> str:
@@ -296,8 +332,12 @@ class Game:
         evs = [e for e in self.events.since(self.model_cursor) if e.kind != "action"]
         if mark:
             self.model_cursor = self.events.next_id - 1
+        header = ""
+        if mark and self.notes_pending:
+            self.notes_pending = False
+            header = self.notes_text()
         if not evs:
-            return ""
+            return header
         now = time.monotonic()
         lines = []
         groups: dict[tuple, list[Event]] = {}
@@ -322,7 +362,8 @@ class Game:
         out = [text for _, text in lines[-14:]]
         if len(lines) > 14:
             out.insert(0, f"- ({len(lines) - 14} older events omitted)")
-        return "Since your last call:\n" + "\n".join(out)
+        text = "Since your last call:\n" + "\n".join(out)
+        return f"{header}\n{text}" if header else text
 
     # actions ------------------------------------------------------------------------
     def run_commands(self, script: str) -> tuple[list[str], list[bytes]]:
@@ -352,7 +393,25 @@ class Game:
 
     def _exec(self, op: str, a: list[str], snaps: list[bytes]) -> str:
         f = lambda i, d=None: float(a[i]) if len(a) > i else d  # noqa: E731
+        if op == "walk":
+            ms = f(1)
+            self.body.walk(a[0].split("+"), ms)
+            return f"walking {a[0]}" + (f" for {ms:g} ms" if ms else "")
+        if op == "stopmove":
+            self.body.stop_move()
+            return "stopped moving"
+        if op == "shoot":
+            ms, every = f(0, 1500.0), f(1, 0.0)
+            self.body.shoot(ms, every)
+            return f"shooting for {min(ms, 4000):g} ms" + (f", every {every:g} ms" if every else "")
+        if op == "stopshoot":
+            self.body.stop_shoot()
+            return "stopped shooting"
+        if op == "stop":
+            self.body.stop_all()
+            return "stopped"
         if op == "aim":
+            self.body.last_model_aim = time.monotonic()
             y, p = self.turn(f(0), f(1, 0.0), f(2, 0.0))
             return f"aim {y:+.1f} {p:+.1f}" + (" (pitch clamped)" if abs(p - f(1, 0.0)) > 0.05 else "")
         if op == "aimat":
@@ -365,7 +424,9 @@ class Game:
             ty -= self.turned_since[0]
             tp -= self.turned_since[1]
             self.model_markers.append({"x": x, "y": y})
+            self.body.last_model_aim = time.monotonic()
             yy, pp = self.turn(ty, tp, f(2, 0.0))
+            self.body.last_model_aim = time.monotonic()
             return f"aimat {x:g},{y:g} -> turned {yy:+.1f} {pp:+.1f}"
         if op == "fire":
             n, gap = int(f(0, 1)), f(1, 120.0)
@@ -441,62 +502,21 @@ class Game:
             self.check_input()
             time.sleep(min(left, 0.02))
 
-    # sounds and reflexes ------------------------------------------------------------
+    # sounds ------------------------------------------------------------------------
     def _on_sound(self, ev: audio.SoundEvent, kind: str) -> None:
         classified = self.analyzer.classify is not None
-        if kind == "onset":
-            self._maybe_reflex(ev, onset=True)
-            return
         if (kind == "classified") or (kind == "end" and not classified):
             if self._ignorable(ev):
                 return
             self.events.add("sound", ev.describe(), **ev.as_dict())
-            self._maybe_reflex(ev, onset=False)
+            if hasattr(self, "body"):
+                self.body.on_sound(ev)
 
     def _ignorable(self, ev: audio.SoundEvent) -> bool:
         """Sounds not worth logging: very quiet, or speech (voice arrives as transcripts)."""
         if ev.level_db < -45 or ev.label in ("silence", "noise"):
             return True
         return ev.label in ("speech", "speech synthesizer") and self.speech is not None and self.speech.can_listen
-
-    def _maybe_reflex(self, ev: audio.SoundEvent, onset: bool) -> None:
-        now = time.monotonic()
-        for r in self.reflexes:
-            if r.on_onset != onset or ev.level_db < r.min_db or abs(ev.bearing) > r.max_bearing:
-                continue
-            if r.impulsive_only and not ev.impulsive:
-                continue
-            if not onset and r.label and not re.search(r.label, ev.label, re.I):
-                continue
-            if now - r.last_fired < r.cooldown:
-                continue
-            if self.paused or not self.focus.focused or not self.act_lock.acquire(blocking=False):
-                continue
-            r.last_fired = now
-            threading.Thread(target=self._do_reflex, args=(r, ev), daemon=True).start()
-            break
-
-    def _do_reflex(self, r: Reflex, ev: audio.SoundEvent) -> None:
-        try:
-            if r.action == "face":
-                self.turn(ev.bearing, 0.0, 60)
-                what = f"turned {ev.bearing:+.0f}°"
-            elif r.action == "crouch":
-                self.input.tap(self.input.code("ctrl"), 0.6)
-                what = "crouched"
-            elif r.action == "jump":
-                self.input.tap(self.input.code("space"), 0.05)
-                what = "jumped"
-            elif r.action == "stop":
-                for k in ("w", "a", "s", "d", "shift"):
-                    self.input.release(self.input.code(k))
-                what = "stopped moving"
-            else:
-                what = "noted"
-            self.events.add("reflex", f"{what} on {ev.label} at {audio.bearing_text(ev.bearing)}",
-                            action=r.action, bearing=ev.bearing, label=ev.label)
-        finally:
-            self.act_lock.release()
 
     def wait_for_event(self, kinds: set[str], label_re: str | None, timeout: float) -> list[Event]:
         start_id = self.events.next_id - 1

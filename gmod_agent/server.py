@@ -6,57 +6,58 @@ import argparse
 import asyncio
 import json
 import logging
+import re
 import signal
 import threading
 import time
 from pathlib import Path
 
 import anyio
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.utilities.types import Image
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from . import audio, view
-from .game import ACTIONS_HELP, Config, Game, InputBlocked, Reflex
+from .game import ACTIONS_HELP, Config, Game, InputBlocked
 
 log = logging.getLogger("gmod_agent")
 WEB_DIR = Path(__file__).parent / "web"
 SHUTDOWN = threading.Event()  # ends the never-ending web streams so shutdown is quick
 
 INSTRUCTIONS = f"""\
-You are playing Garry's Mod (Trouble in Terrorist Town) on a live multiplayer server with real
-people, through these tools. Speed matters: every call returns a fresh frame, so plan a short
-burst of actions, call act once, look at the result, repeat. Keep your thinking short.
+You are playing Garry's Mod, Trouble in Terrorist Town, on a live server with real people.
+Call `guide` once at the start (and again after your context is compacted): it has everything
+about TTT, the keys, menus and this server's rules. Follow the server rules strictly.
 
-Seeing: images are {{width}}px wide; the crosshair is the centre. Yellow rulers on the edges
-are view angles in degrees (top/bottom = yaw, left/right = pitch). To aim, use
-`aimat x y` with pixel coordinates of the last image (exact, accounts for any turning since),
-or `aim yaw pitch` in degrees. Use zoom to inspect distant things.
+How control works: you set intent, the game keeps running. `walk`, `shoot` and turns continue
+in the background after a call returns, so keep moving while you think. A local fast loop
+reacts within ~100 ms on its own (instincts): it faces gunshots, screams and close footsteps
+from the side or behind (and turns around if the sound was behind), faces the shooter when
+you're hit, reloads when the clip runs dry, and stops walking when you're blocked. Your view
+may therefore have turned since your last frame: trust the newest frame. Instincts never
+pick targets or shoot; that's always your decision.
 
-Hearing: game sounds arrive as events with a bearing relative to the crosshair (+right,
--left). Stereo cannot tell front from back: '40° right' may be 140° right behind you; if
-you can't see the source after facing it, turn the rest of the way. Several sounds at once
-are reported separately. Voice chat from other players arrives as 'heard' events with text.
-Reflexes (set_reflexes) react locally within ~50-500 ms without waiting for you; use them
-for sounds you always want the same reaction to, and leave the rest to your judgement.
+Speed: every call returns a fresh frame and everything that happened since your last call.
+Keep thinking to one or two sentences, batch commands, and call again right away. When
+nothing is happening, call `wait_for` so you're woken the moment something does.
 
-Talking: say() speaks in voice chat (push-to-talk is handled), chat() types in text chat.
+Seeing: images are {{width}}px wide with the crosshair at the centre. Yellow edge rulers show
+view angles (top/bottom = yaw, sides = pitch). Aim with `aimat x y` (pixels of the last image,
+corrected for turns since) or `aim yaw pitch` in degrees. The status line reads the HUD for you
+(role, HP, clip). Use zoom for small text and distant players.
+
+Hearing: sounds come with a bearing relative to the crosshair (+right, -left). Stereo can't tell
+front from back, so both readings are given. Other players' voice chat arrives as 'heard' text.
+
+Talking: say() speaks in voice chat (team=true as Traitor: Traitors only). chat() types.
 Keep it short and natural.
 
-Rules of TTT and of this server: don't kill people without a reason (RDM gets you banned).
-As innocent/detective only shoot someone you saw kill an innocent, who shot you, or who is
-proven traitor. As traitor, kill innocents without being seen and don't shoot fellow
-traitors (red T icon over their heads). Identify bodies with E. Check your role on the HUD.
+Menus: when a cursor or a menu is on screen, mouse look does nothing. Read it, then `click x y`
+or close it (its X button, Esc, or the key that opened it). See guide('menus').
 
-Menus: when a cursor or a menu is on screen (round summary, map vote, rules or idle popups,
-shop, scoreboard with mouse), mouse look does nothing. Read it (zoom for small text), then
-`click x y` on buttons/entries in the last image, or `tap esc` to close it. Close popups that
-block your view quickly; vote in map votes if you have a preference. Don't use click x y during
-normal play: it moves the cursor, not the view.
-
-If a tool says the game is not focused or paused, the user is taking a break: stop acting
-and call wait_for_focus.
+If a tool says the game is not focused or paused, the user is taking a break: stop acting and
+call wait_for_focus.
 
 {ACTIONS_HELP}
 """
@@ -68,6 +69,7 @@ def build(game: Game) -> MCPServer:
 
     def result(lines: list[str], image: bytes | None, snaps: list[bytes] | None = None):
         game.last_call = time.monotonic()
+        game.calls += 1
         parts: list = []
         text = "\n".join(lines)
         digest = game.digest()
@@ -86,21 +88,39 @@ def build(game: Game) -> MCPServer:
     def note_event(kind: str, text: str, **data):
         game.events.add(kind, text, **data)
 
+    def identify(ctx: Context | None) -> None:
+        """Remember which client plays, to pick how its context gets compacted."""
+        if ctx is None:
+            return
+        name = ""
+        try:
+            params = ctx.session.client_params
+            if params is not None:
+                name = params.client_info.name
+        except AttributeError:
+            pass
+        if not name:
+            name = ((ctx.headers or {}).get("user-agent") or "").split("/")[0]
+        if name:
+            game.client_name = name
+
     @mcp.tool(structured_output=False)
-    async def look(note: str = "") -> list:
+    async def look(note: str = "", ctx: Context = None) -> list:
         """Get the current frame and everything that happened since your last call.
         `note`: optional one-line intent, shown to the human watching."""
+        identify(ctx)
         if note:
             note_event("note", note)
         data, _ = await anyio.to_thread.run_sync(game.snapshot)
         return result([], data)
 
     @mcp.tool(structured_output=False)
-    async def act(commands: str, note: str = "", look: bool = True) -> list:
+    async def act(commands: str, note: str = "", look: bool = True, ctx: Context = None) -> list:
         """Run a batch of input commands in order at full speed, then return a fresh frame.
         Example: "aimat 512 300; fire 3 90; down w; aim -30". See the server instructions for
         all commands. `note`: one-line intent shown to the human watching. `look`: set false
         to skip the frame (faster) when you don't need to see the result."""
+        identify(ctx)
         if note:
             note_event("note", note)
         note_event("action", commands)
@@ -128,12 +148,13 @@ def build(game: Game) -> MCPServer:
 
     @mcp.tool(structured_output=False)
     async def wait_for(what: str = "any", timeout: float = 5.0, look: bool = True) -> list:
-        """Wait until something happens instead of polling: `what` is 'any', 'sound',
-        'voice' (someone talks), or a regex matched against sound labels (e.g. 'gun|explosion').
+        """Wait until something happens instead of polling: `what` is 'any' (sounds, voice,
+        getting hit, instincts, role changes), 'sound', 'voice' (someone talks), or a regex
+        matched against sound labels (e.g. 'gun|explosion').
         Returns early on the first match, else after `timeout` seconds (max 15)."""
         timeout = max(0.1, min(15.0, timeout))
         if what in ("any", ""):
-            kinds, label = {"sound", "heard", "reflex", "system"}, None
+            kinds, label = {"sound", "heard", "instinct", "hit", "status", "system"}, None
         elif what == "sound":
             kinds, label = {"sound"}, None
         elif what == "voice":
@@ -147,17 +168,19 @@ def build(game: Game) -> MCPServer:
         return result([] if hits else [f"Nothing matching '{what}' within {timeout:g}s."], image)
 
     @mcp.tool(structured_output=False)
-    async def say(text: str) -> list:
-        """Speak in voice chat (text-to-speech, push-to-talk handled). Returns immediately;
-        you can keep acting while it talks."""
+    async def say(text: str, team: bool = False) -> list:
+        """Speak in voice chat (text-to-speech, push-to-talk handled). team=true as Traitor
+        talks to Traitors only. Returns immediately; you can keep acting while it talks."""
         if game.speech is None or not game.speech.can_speak:
             return ["Voice is unavailable: " + (game.speech.why_not if game.speech else "not started")]
         try:
             game.check_input()
         except InputBlocked as exc:
             return blocked(exc)
-        game.speech.say(text)
-        return result([f"speaking: {text}"], None)
+        if team and game.body.hud.role != "traitor":
+            return [f"Team voice is only for Traitors (HUD shows: {game.body.hud.role or 'unknown'})."]
+        game.speech.say(text, team)
+        return result([f"speaking{' to Traitors' if team else ''}: {text}"], None)
 
     @mcp.tool(structured_output=False)
     async def chat(text: str, team: bool = False) -> list:
@@ -184,33 +207,20 @@ def build(game: Game) -> MCPServer:
         return result([f"chat sent: {text}"], None)
 
     @mcp.tool(structured_output=False)
-    async def set_reflexes(rules: str) -> list:
-        """Replace the local reflex rules (JSON list; [] clears). Each rule:
-        {"label": "gunshot|explosion" (regex on the sound label, "" = any),
-         "action": "face" | "crouch" | "jump" | "stop" | "none",
-         "min_db": -35 (only louder sounds), "impulsive_only": false,
-         "on_onset": false (true = fire at onset in ~20 ms, before a label exists; label is ignored),
-         "cooldown": 1.5, "max_bearing": 90}
-        Only matching sounds trigger; everything else just reaches you as events."""
-        try:
-            items = json.loads(rules)
-            if not isinstance(items, list):
-                raise ValueError("expected a JSON list")
-            allowed = set(Reflex().as_dict())
-            new = []
-            for item in items:
-                bad = set(item) - allowed
-                if bad:
-                    raise ValueError(f"unknown fields {sorted(bad)}")
-                r = Reflex(**item)
-                if r.action not in ("face", "crouch", "jump", "stop", "none"):
-                    raise ValueError(f"unknown action {r.action!r}")
-                new.append(r)
-        except (ValueError, TypeError) as exc:
-            return [f"Invalid rules: {exc}"]
-        game.reflexes = new
-        note_event("system", f"Reflexes set: {json.dumps([r.as_dict() for r in new])}")
-        return [f"{len(new)} reflex rule(s) active."]
+    async def remember(note: str) -> str:
+        """Save a short note that survives context compaction at the end of each round: things
+        worth knowing in later rounds (who plays fair, who RDMs, map knowledge, lessons). Keep
+        each note to one line."""
+        game.remember(note)
+        return f"Saved ({len(game.notes)} notes)."
+
+    @mcp.tool(structured_output=False)
+    async def guide(topic: str = "") -> str:
+        """TTT knowledge: roles, keys, HUD, weapons, shop items, bodies and DNA, karma, talking,
+        what to do when, menus, and this server's rules. Empty topic = everything (read it once
+        at the start); otherwise a word to match against section titles, e.g. 'shop', 'traitor',
+        'menus', 'rules'."""
+        return knowledge(topic)
 
     @mcp.tool(structured_output=False)
     async def focus_game() -> list:
@@ -285,7 +295,9 @@ def build(game: Game) -> MCPServer:
             "level_db": round(an.level_db, 1) if an else None,
             "directions": [round(float(v), 1) for v in an.histogram_db] if an else [],
             "direction_centers": [float(c) for c in audio.DIR_CENTERS],
-            "live_sounds": live, "reflexes": [r.as_dict() for r in game.reflexes],
+            "live_sounds": live,
+            "hud": {"role": game.body.hud.role, "hp": game.body.hud.hp, "ammo": game.body.hud.ammo},
+            "walking": game.body.walking(), "shooting": game.body.shooting, "instincts": game.body.instincts,
             "last_call_ago": round(now - game.last_call, 1),
             "links": game.links.status if game.links else {},
             "capture_fps_age": round(game.capture.frame_age, 3),
@@ -325,6 +337,12 @@ def build(game: Game) -> MCPServer:
         game.events.add("system", "Calibration: " + "; ".join(lines))
         return JSONResponse({"result": res, "log": lines})
 
+    @mcp.custom_route("/api/briefing", methods=["GET"])
+    async def briefing(_: Request) -> Response:
+        """For the runner: notes for a fresh session; also its heartbeat."""
+        game.runner_seen = time.monotonic()
+        return JSONResponse({"notes": game.notes, "round": game.round_no, "client": game.client_name})
+
     @mcp.custom_route("/api/pause", methods=["POST"])
     async def pause(request: Request) -> Response:
         body = await request.json() if await request.body() else {}
@@ -332,6 +350,28 @@ def build(game: Game) -> MCPServer:
         return JSONResponse({"paused": game.paused})
 
     return mcp
+
+
+KNOWLEDGE_DIR = Path(__file__).parent / "knowledge"
+
+
+def knowledge(topic: str = "") -> str:
+    """The TTT guide plus server rules, whole or the sections whose title matches `topic`."""
+    texts = [(KNOWLEDGE_DIR / n).read_text() for n in ("ttt.md", "server_rules.md")]
+    if not topic.strip():
+        return "\n\n".join(texts)
+    sections: list[str] = []
+    for text in texts:
+        doc_title = text.splitlines()[0]
+        parts = re.split(r"(?m)^(?=## )", text)
+        for part in parts[1:]:
+            title = part.splitlines()[0]
+            if topic.lower() in title.lower() or topic.lower() in doc_title.lower():
+                sections.append(part.strip())
+    if not sections:
+        titles = [p.splitlines()[0][3:] for t in texts for p in re.split(r"(?m)^(?=## )", t)[1:]]
+        return f"No section matches '{topic}'. Sections: " + ", ".join(titles)
+    return "\n\n".join(sections)
 
 
 def _jpeg(game: Game, width: int, after: float) -> bytes:
@@ -387,6 +427,10 @@ def main() -> None:
 
     if sys.argv[1:2] == ["calibrate"]:
         return calibrate_cli(sys.argv[2:])
+    if sys.argv[1:2] == ["play"]:
+        from .runner import main as play
+
+        return play(sys.argv[2:])
     p = argparse.ArgumentParser(prog="gmod-agent", description="Let an LLM play Garry's Mod through MCP.",
                                 epilog="Run 'gmod-agent calibrate' while the daemon runs to measure aim accuracy.")
     p.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1; the web UI can pause input)")
@@ -399,6 +443,10 @@ def main() -> None:
     p.add_argument("--ptt-key", default=Config.ptt_key, help="push-to-talk key bound to +voicerecord")
     p.add_argument("--keyboard-layout", help="XKB layout for typing chat, e.g. de or fr(azerty) (default: detected)")
     p.add_argument("--no-focus-guard", action="store_true", help="send input even if the game is not focused")
+    p.add_argument("--no-instincts", action="store_true", help="disable the fast local reactions")
+    p.add_argument("--compact", default="auto",
+                   help="at every round end: auto (opencode: compact the session; Claude Code: fresh "
+                        "session via `gmod-agent play`), opencode, none, or a shell command")
     p.add_argument("--no-listen", action="store_true")
     p.add_argument("--no-speak", action="store_true")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -407,7 +455,8 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = Config(game_dir=args.game_dir, window_class=args.window_class, fov=args.fov,
                  sensitivity=args.sensitivity, image_width=args.image_width, ptt_key=args.ptt_key,
-                 keyboard_layout=args.keyboard_layout,
+                 keyboard_layout=args.keyboard_layout, instincts=not args.no_instincts,
+                 compact=args.compact,
                  focus_guard=not args.no_focus_guard, listen=not args.no_listen, speak=not args.no_speak)
     game = Game(cfg)
     game.start()

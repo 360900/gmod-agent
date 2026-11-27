@@ -302,14 +302,15 @@ class SpeechSystem:
     def _heard(self, text: str, seconds: float) -> None:
         self.game.events.add("heard", text, seconds=round(seconds, 1))
 
-    def say(self, text: str) -> None:
-        self._q.put(text)
+    def say(self, text: str, team: bool = False) -> None:
+        self._q.put((text, team))
 
     def _speak_loop(self) -> None:
         g = self.game
-        ptt = g.input.code(g.cfg.ptt_key)
         while True:
-            text = self._q.get()
+            text, team = self._q.get()
+            # Traitor voice: holding Shift (+speed) as a Traitor talks to Traitors only.
+            ptt = g.input.code("shift" if team else g.cfg.ptt_key)
             try:
                 samples, rate = self.voice.synth(text)
             except Exception:
@@ -327,7 +328,7 @@ class SpeechSystem:
             self.speaking = True
             try:
                 g.speaker.play(samples, rate, before, after)
-                g.events.add("said", text)
+                g.events.add("said", ("(to Traitors) " if team else "") + text)
             except Exception as exc:
                 g.input.release(ptt)
                 g.events.add("system", f"Could not speak: {exc}")

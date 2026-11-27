@@ -7,12 +7,20 @@ Claude Code, opencode, or any MCP client that accepts images in tool results.
   degree rulers after every action.
 - **Aims in degrees** (`aim 12 -3`) or at pixels (`aimat 530 290`), exact to the game's
   sensitivity and FOV, and corrected for turns made since the frame. Clicks menus at pixels.
-- **Acts fast**: one call runs a batch (`down w; aimat 530 290; fire 3 90`) at native speed.
+- **Keeps going between turns**: walking and shooting are continuous states (`walk w`,
+  `aimat 530 290; shoot 800`) that run until the model changes them, so the player never
+  freezes while the model thinks.
+- **Reacts fast on its own**: a local loop faces gunshots, screams and footsteps from behind (and
+  resolves front/back with a second turn), faces the shooter when hit, reloads an empty clip,
+  and stops when walking into a wall. It reads role, HP and clip from the HUD. It never picks
+  targets or shoots; that stays with the model.
+- **Knows TTT**: a guide built from the gamemode source (roles, keys, shop, bodies, karma, menus,
+  what to do when) plus the server's rules, in `gmod_agent/knowledge/` (edit `server_rules.md`
+  for another server).
 - **Hears** with direction: every sound gets a label (gunshot, footsteps, explosion, ...) and a
   bearing; simultaneous sounds from different directions are reported separately.
 - **Listens and talks** in voice chat: other players are transcribed, `say` speaks with
   push-to-talk.
-- **Reflexes** the model can set (for example: face gunshots) run locally in under 0.5 s.
 - **Web UI** with the live view, the model's intents and inputs, what it saw and where it aimed,
   a sound radar, and a pause button.
 
@@ -48,13 +56,20 @@ The first start downloads about 650 MB of speech and sound models to
 2. Optional: while alive in game and standing still, run `.venv/bin/gmod-agent calibrate` and
    switch to the game. It spins the view and measures from the image whether aiming is exact.
 3. Open the web UI at http://127.0.0.1:8765/.
-4. Start a model from this folder:
-   - Claude Code: `claude`, then `/play`. The MCP server comes from `.mcp.json`.
-   - opencode: `opencode --agent gmod` (DeepSeek V4.1 Flash; edit `opencode.json` to change it).
+4. Start a model:
+   - `.venv/bin/gmod-agent play` runs Claude Code headless with only the game tools
+     (`--model haiku` is fastest). `--client opencode` runs opencode with DeepSeek V4.1 Flash.
+   - Or interactively from this folder: `claude` then `/play`, or `opencode --agent gmod`.
+
+Every round end, the model's context is compacted so each round starts lean: opencode sessions
+are compacted in place, and `gmod-agent play` gives Claude Code a fresh session (Claude Code
+can't be compacted from outside, so interactive Claude Code sessions just keep growing). Notes
+the model saves with `remember` carry over either way. `--compact` changes this.
 
 The game window must stay focused while the model plays. Switching to another window pauses
 all input and releases held keys, and so does the pause button in the web UI (or Space).
-Held keys are also released if the model goes quiet for 8 seconds.
+Held keys are also released if the model goes quiet for 15 seconds, and `--no-instincts`
+turns the local reactions off.
 
 Options: `gmod-agent --help` (FOV, sensitivity and push-to-talk key are read from the game
 config; `--keyboard-layout` overrides the detected layout used to type chat).
@@ -64,18 +79,20 @@ config; `--keyboard-layout` overrides the detected layout used to type chat).
 | Tool | What it does |
 |---|---|
 | `look` | Current frame and everything since the last call |
-| `act` | Run commands (`aim`, `aimat`, `fire`, `down`/`up`, `hold`, `tap`, `click x y`, `scroll`, `wait`, `level`, `snap`), then return a fresh frame |
+| `guide` | TTT knowledge and server rules, whole or by topic |
+| `remember` | Notes that survive the per-round context compaction |
+| `act` | Run commands (`walk`, `shoot`, `stop`, `aim`, `aimat`, `fire`, `tap`, `click x y`, `scroll`, `wait`, ...), then return a fresh frame |
 | `zoom` | Full-resolution crop for reading small text or spotting distant players |
 | `wait_for` | Block until a sound, a voice line, or a matching event |
-| `say` / `chat` | Voice chat (TTS with push-to-talk) / text chat |
-| `set_reflexes` | Local reactions to labeled sounds |
+| `say` / `chat` | Voice chat (TTS with push-to-talk; Traitor-only voice with `team`) / text chat |
 | `focus_game` / `wait_for_focus` | Start a session / resume after the user paused it |
 
 ## Limits
 
 - Stereo can't tell front from back. Bearings are reported with both readings.
-- A model turn takes seconds, so reflexes handle what must be instant. Everything else runs at
-  the model's pace.
+- A model turn takes seconds. Instincts and continuous states cover the gap, but decisions
+  (who to shoot, where to go) happen at the model's pace.
+- HUD reading expects the vanilla TTT HUD; with a custom HUD the status line omits role/HP/clip.
 - Pixel aiming assumes the normal FOV; while zoomed through a scope, use small `aim` steps.
 - Many servers don't allow bots. Check the rules of the server you play on.
 

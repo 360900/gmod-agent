@@ -151,11 +151,14 @@ class FakeCapture:
 
 
 def make_game():
+    from gmod_agent.body import Body
+
     g = Game(Config())
     g.fov = 100
     g.input = FakeInput()
     g.focus = FakeFocus()
     g.capture = FakeCapture()
+    g.body = Body(g)
     return g
 
 
@@ -226,6 +229,138 @@ class CommandTest(unittest.TestCase):
         hits = g.wait_for_event({"heard"}, None, 2.0)
         self.assertEqual(hits[0].text, "traitor in the vents")
         self.assertLess(time.monotonic() - t, 1.0)
+
+
+def vanilla_hud(role_rgb, hp, clip):
+    """Draw the parts of the vanilla TTT HUD that body.read_hud samples (cl_hud.lua layout)."""
+    from PIL import ImageDraw
+    img = Image.new("RGB", (2560, 1440), (70, 80, 90))
+    d = ImageDraw.Draw(img)
+    H = 1440
+    d.rectangle((10, H - 133, 180, H - 101), fill=role_rgb)
+    d.rectangle((20, H - 90, 250, H - 65), fill=(100, 25, 25))
+    d.rectangle((20, H - 90, 20 + round(230 * hp / 100) - 1, H - 65), fill=(200, 50, 50))
+    if clip is not None:
+        d.rectangle((20, H - 55, 250, H - 30), fill=(20, 20, 5))
+        if clip > 0:
+            d.rectangle((20, H - 55, 20 + round(230 * clip) - 1, H - 30), fill=(205, 155, 0))
+    return img
+
+
+class BodyTest(unittest.TestCase):
+    def test_read_hud(self):
+        from gmod_agent.body import read_hud
+        h = read_hud(vanilla_hud((200, 25, 25), 43, 0.5))
+        self.assertEqual((h.role, h.hp), ("traitor", 43))
+        self.assertAlmostEqual(h.ammo, 0.5, delta=0.01)
+        h = read_hud(vanilla_hud((25, 200, 25), 100, 0))
+        self.assertEqual((h.role, h.hp, h.ammo), ("innocent", 100, 0.0))
+        h = read_hud(vanilla_hud((25, 25, 200), 7, None))
+        self.assertEqual((h.role, h.hp, h.ammo), ("detective", 7, None))
+        grey = vanilla_hud((25, 200, 25), 100, 0.4)
+        grey.paste(Image.new("RGB", (1800, 1000), (90, 90, 90)), (380, 100))
+        g2 = grey.copy()
+        g2.paste(Image.new("RGB", (2560, 1200), (120, 120, 120)), (0, 0))
+        self.assertEqual(read_hud(g2).role, "ghost")  # grey world + green box: ghost deathmatch
+        h = read_hud(Image.new("RGB", (2560, 1440), (70, 80, 90)))  # no HUD: spectating, custom HUD
+        self.assertEqual((h.role, h.hp, h.ammo), (None, None, None))
+
+    def test_walk_and_shoot_continue_in_background(self):
+        g = make_game()
+        g.run_commands("walk w+a 50; shoot 200 30")  # taps are spaced at least 50 ms
+        self.assertEqual(len(g.input.held), 2)
+        self.assertTrue(g.body.shooting)
+        t = time.monotonic()
+        while time.monotonic() - t < 0.3:
+            g.body._motor_tick()
+            time.sleep(0.005)
+        self.assertFalse(g.input.held)          # the walk timed out
+        self.assertFalse(g.body.shooting)       # the burst ended
+        self.assertGreaterEqual(len(g.input.taps), 3)
+        g.run_commands("walk w; shoot 3000; stop")
+        self.assertFalse(g.input.held)
+        self.assertFalse(g.body.shooting)
+
+    def test_turns_around_when_the_sound_was_behind(self):
+        g = make_game()
+        ev = lambda b: audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-20, onset_db=20, impulsive=True,
+                                        label="gunshot")
+        g.body.on_sound(ev(40))           # first guess: in front, 40 right
+        self.assertAlmostEqual(g.input.turns[-1][0], 40)
+        g.body.last_instinct_turn -= 1    # pretend time passed
+        g.body.on_sound(ev(80))           # still way off to the right: it was behind (at 140)
+        self.assertAlmostEqual(g.input.turns[-1][0], 100)  # 140 - 40 already turned
+
+    def test_front_sound_needs_no_second_turn(self):
+        g = make_game()
+        ev = lambda b: audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-20, onset_db=20, impulsive=True,
+                                        label="gunshot")
+        g.body.on_sound(ev(-60))
+        g.body.last_instinct_turn -= 1
+        g.body.on_sound(ev(-3))
+        self.assertEqual(len(g.input.turns), 1)
+
+    def test_instincts_stay_out_of_the_models_way(self):
+        g = make_game()
+        loud = audio.SoundEvent(id=1, t_start=0, bearing=60, level_db=-15, onset_db=20, impulsive=True, label="gunshot")
+        g.run_commands("aim 5")
+        g.body.on_sound(loud)                  # the model just aimed: don't yank the view
+        self.assertEqual(len(g.input.turns), 1)
+        g.body.last_model_aim -= 2
+        g.body.shoot(1000, 0)
+        g.body.on_sound(loud)                  # shooting at something: don't turn
+        self.assertEqual(len(g.input.turns), 1)
+        g.body.stop_shoot()
+        quiet = audio.SoundEvent(id=2, t_start=0, bearing=60, level_db=-44, onset_db=9, impulsive=False, label="gunshot")
+        g.body.on_sound(quiet)                 # far away: not worth turning for
+        self.assertEqual(len(g.input.turns), 1)
+        g.body.on_sound(loud)
+        self.assertEqual(len(g.input.turns), 2)
+
+
+class RoundTest(unittest.TestCase):
+    def test_boundary_once_per_round(self):
+        g = make_game()
+        hits = []
+        g.on_round_boundary = lambda: hits.append(1)
+        b = g.body
+        for role, t in [("none", 0), ("innocent", 10), (None, 20), ("none", 100), ("none", 101),
+                        ("traitor", 130), ("none", 140), ("none", 200), ("ghost", 300), ("none", 400)]:
+            b._round_tick(role, t)
+        # boundaries at 100 and 200 (140 is within 60 s of 100) and 400; never before playing
+        self.assertEqual(len(hits), 3)
+
+    def test_notes_come_back_after_compaction(self):
+        g = make_game()
+        g.remember("  Bob   RDMs a lot ")
+        g.digest()
+        g.notes_pending = True
+        g.events.add("heard", "hello")
+        text = g.digest()
+        self.assertIn("- Bob RDMs a lot", text)
+        self.assertIn("hello", text)
+        self.assertNotIn("Bob", g.digest())
+
+    def test_claude_command(self):
+        from gmod_agent.runner import _claude_cmd
+        cmd = _claude_cmd(8765, "haiku", "play")
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertIn("mcp__gmod__*", cmd)
+        self.assertEqual(cmd[cmd.index("--model") + 1], "haiku")
+        self.assertIn("127.0.0.1:8765/mcp", cmd[cmd.index("--mcp-config") + 1])
+
+
+class KnowledgeTest(unittest.TestCase):
+    def test_topics(self):
+        from gmod_agent.server import knowledge
+        everything = knowledge()
+        self.assertIn("## Shop", everything)
+        self.assertIn("Basically Vanilla", everything)
+        shop = knowledge("shop")
+        self.assertIn("Knife", shop)
+        self.assertNotIn("## Karma", shop)
+        self.assertIn("RDM", knowledge("rules"))
+        self.assertIn("Sections:", knowledge("nonexistent"))
 
 
 class KeymapTest(unittest.TestCase):

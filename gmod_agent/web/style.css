@@ -135,7 +135,13 @@ body.paused .view .paused-veil { display: grid; }
 .k-sound .tag { color: var(--warning); background: color-mix(in oklch, var(--warning) 16%, transparent); }
 .k-heard .tag { color: var(--success); background: color-mix(in oklch, var(--success) 16%, transparent); }
 .k-said .tag { color: var(--accent); background: color-mix(in oklch, var(--accent) 16%, transparent); }
-.k-reflex .tag { color: var(--danger); background: color-mix(in oklch, var(--danger) 16%, transparent); }
+.k-instinct .tag { color: var(--danger); background: color-mix(in oklch, var(--danger) 16%, transparent); }
+.k-hit .tag { color: white; background: var(--danger); }
+.k-hit .body, .k-status .body { font-weight: 600; }
+.k-status .tag { background: var(--accent-container); color: var(--on-container); }
+dd.role-traitor { color: var(--danger); font-weight: 700; }
+dd.role-innocent { color: var(--success); font-weight: 700; }
+dd.role-detective { color: var(--accent); font-weight: 700; }
 .k-system .body { color: var(--text3); }
 .filters { display: flex; gap: 4px; }
 .filters button { height: 24px; padding: 0 9px; font-size: 12px; font-weight: 600; background: transparent; color: var(--text3); }

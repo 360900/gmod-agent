@@ -1,8 +1,8 @@
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const SVG = "http://www.w3.org/2000/svg";
-const KINDS = ["note", "action", "sound", "heard", "said", "reflex", "system"];
-const LABEL = { note: "intent", action: "input", sound: "sound", heard: "heard", said: "said", reflex: "reflex", system: "system" };
+const KINDS = ["note", "action", "sound", "heard", "said", "instinct", "hit", "status", "system"];
+const LABEL = { note: "intent", action: "input", sound: "sound", heard: "heard", said: "said", instinct: "instinct", hit: "hit", status: "status", system: "system" };
 const state = { events: [], filters: new Set(KINDS), s: null, layout: new URLSearchParams(location.search).get("layout") || localStorage.layout || "console", modelId: -1, modelAt: 0 };
 const els = {};
 
@@ -33,7 +33,7 @@ function mount() {
   els.thumbImg.hidden = true;
   state.modelId = -1;
 
-  els.filters.replaceChildren(...["note", "action", "sound", "heard", "reflex"].map(k => {
+  els.filters.replaceChildren(...["note", "action", "sound", "heard", "instinct"].map(k => {
     const b = el("button", { "aria-pressed": state.filters.has(k), title: `Show ${LABEL[k]} events` }, LABEL[k]);
     b.onclick = () => {
       state.filters.has(k) ? state.filters.delete(k) : state.filters.add(k);
@@ -140,10 +140,15 @@ function renderState(s) {
     ["Last model call", `${s.last_call_ago}s ago`], ["Audio links", Object.values(s.links || {}).join(" / ") || "none"],
   ];
   els.state.replaceChildren(el("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, String(v))])));
-  if (els.reflexes) {
-    els.reflexes.replaceChildren(...(s.reflexes.length ? s.reflexes.map(r => el("div", { class: "row k-reflex" },
-      el("span", { class: "t" }, r.action), el("span", { class: "body" }, `${r.on_onset ? "onset" : (r.label || "any sound")} · ≥${r.min_db} dB · ±${r.max_bearing}°`)))
-      : [el("div", { class: "empty" }, "None. The model decides how to react to every sound.")]));
+  if (els.body) {
+    const h = s.hud || {};
+    const role = h.role && h.role !== "none" ? h.role : (h.role === "none" ? "between rounds" : "unknown");
+    const rows = [
+      ["Role", role], ["Health", h.hp ?? "?"], ["Clip", h.ammo == null ? "none" : `${Math.round(h.ammo * 100)}%`],
+      ["Moving", s.walking.length ? s.walking.join("+") : "no"], ["Shooting", s.shooting ? "yes" : "no"],
+      ["Instincts", s.instincts ? "on" : "off"],
+    ];
+    els.body.replaceChildren(el("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", { class: k === "Role" ? `role-${h.role}` : "" }, String(v))])));
   }
 }
 
@@ -166,7 +171,8 @@ function row(e) {
 }
 function renderTimeline() {
   if (!els.timeline) return;
-  const shown = state.events.filter(e => state.filters.has(e.kind) || e.kind === "said" || e.kind === "system").slice(-300).reverse();
+  const always = new Set(["said", "system", "hit", "status"]);
+  const shown = state.events.filter(e => state.filters.has(e.kind) || always.has(e.kind)).slice(-300).reverse();
   els.timeline.replaceChildren(...shown.map(row));
 }
 

@@ -25,4 +25,4 @@ gmod-agent = "gmod_agent.server:main"
 packages = ["gmod_agent"]
 
 [tool.setuptools.package-data]
-gmod_agent = ["web/*"]
+gmod_agent = ["web/*", "knowledge/*"]
