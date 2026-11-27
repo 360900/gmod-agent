@@ -55,7 +55,7 @@ Traitors. Detectives gain credits whenever a Traitor dies.
 | Q | drop the current weapon (to swap for another one on the floor) |
 | Z | drop ammo for the current weapon |
 | V | switch between equipment items |
-| C | Traitor/Detective shop during the round. In the preparing and round-over phases, vanilla TTT uses C to toggle the round report (this server may differ). |
+| C | Traitor/Detective shop during the round; between rounds it opens and closes the round report |
 | B | radio/quickchat menu, then a number picks the message ("Yes", "I'm with X", "X is a Traitor!", ...). The message refers to whoever you look at. |
 | Tab (hold) | scoreboard; while it is open the mouse cursor is free: click a living player's name to tag them FRIEND/SUSPECT/AVOID/KILL/MISSING, or a dead one to read search results |
 | Y / U | public chat / team chat (Traitors: traitor-only chat) |
@@ -168,16 +168,23 @@ you kicked. Never shoot without a reason.
 - **Round start**: check the role box. As Traitor, read the teammate list in the popup and plan.
   As Detective, buy items (C).
 - **Innocent**: stay near other people but don't turn your back on lone players. Investigate
-  gunshots, screams and bodies carefully. Search every body you find. Listen for KOS calls and
-  watch the top-right messages for "They were a Traitor!". Shoot back if attacked.
+  gunshots, screams and bodies carefully. Search (ID) every body you find, and don't walk over
+  un-IDed bodies. Listen for KOS calls and watch the top-right messages for "They were a Traitor!".
+  Shoot back if attacked. Before killing someone over a body, ask them to ID it, unless they're
+  hiding it or running from it. To deal with someone blocking or following you, warn them 3 times,
+  3 seconds apart, before you may kill them.
 - **Detective**: buy a Health Station or Radar, search bodies, scan DNA, call out proven
   Traitors, and stay with innocents for protection.
-- **Traitor**: blend in, buy a Knife, Silenced Pistol or C4, and kill when nobody is watching. Hide
-  bodies, don't leave your DNA close by, and coordinate with teammates. If you're exposed, fight
-  or flee.
+- **Traitor**: blend in, buy a Knife, Silenced Pistol or C4, and kill when nobody is watching.
+  Never hold a Traitor weapon where others can see it: switch to a normal gun first. Hide bodies,
+  don't leave your DNA close by, and coordinate with teammates. Warn fellow Traitors 5 seconds
+  before using anything that could kill them. You may false-KOS innocents to sow confusion. If
+  you're exposed, fight or flee.
 - **Hearing**: a gunshot or scream means someone is probably dying there. Footsteps behind you
   deserve a look. An accelerating beep means C4: leave.
 - **Low health**: back off, find a Health Station, and don't push alone.
+- **Fighting**: strafe and use ironsights. Never jump while crouched in a fight; this server counts
+  it as an exploit. Don't shoot at or near people without a reason: that alone makes you KOSable.
 - **Dead**: you can't affect the round. Don't relay information. Spectate with Mouse1/2 to cycle
   players, or E to possess props.
 - **Round over**: read the report if it shows, then close it and any other popup.
@@ -185,7 +192,7 @@ you kicked. Never shoot without a reason.
 ## Menus and popups
 
 - **Role popup** at round start: closes by itself.
-- **Round report** after the round: vanilla toggles it with C; otherwise use its close button.
+- **Round report** after the round: C opens and closes it.
 - **Map vote** near a map change: click a map name if you have a preference.
 - **Idle popup** ("moved into Spectator-only mode"): click the button that disables it, or
   open F1 > Settings and untick spectator-only.
