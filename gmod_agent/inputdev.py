@@ -30,14 +30,6 @@ KEY_ALIASES = {
     "/": "KEY_SLASH", "\\": "KEY_BACKSLASH",
 }
 
-# US layout: character -> (key name, needs shift). Used for typing console commands.
-_US_SHIFTED = {
-    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
-    "_": "-", "+": "=", "{": "[", "}": "]", ":": ";", '"': "'", "<": ",", ">": ".", "?": "/",
-    "|": "\\", "~": "`",
-}
-
-
 def key_code(name: str) -> int:
     """Map a friendly key name (w, space, ctrl, f5, mouse1, ...) to an evdev code."""
     n = name.strip().lower()
@@ -53,24 +45,13 @@ def key_code(name: str) -> int:
     raise ValueError(f"unknown key {name!r}")
 
 
-def char_to_key(ch: str) -> tuple[int, bool]:
-    if ch == " ":
-        return e.KEY_SPACE, False
-    if ch.isalpha() and ch.isascii():
-        return getattr(e, "KEY_" + ch.upper()), ch.isupper()
-    if ch.isdigit():
-        return getattr(e, "KEY_" + ch), False
-    if ch in _US_SHIFTED:
-        return key_code(_US_SHIFTED[ch]), True
-    if ch in KEY_ALIASES:
-        return key_code(ch), False
-    raise ValueError(f"cannot type {ch!r}")
-
-
 class VirtualInput:
     """Owns one uinput mouse and one uinput keyboard and tracks which inputs are held."""
 
-    def __init__(self, yaw_per_count: float, pitch_per_count: float, name: str = "gmod-agent"):
+    ABS_MAX = 65535
+
+    def __init__(self, yaw_per_count: float, pitch_per_count: float, name: str = "gmod-agent",
+                 layout: str | None = None):
         self.yaw_per_count = yaw_per_count
         self.pitch_per_count = pitch_per_count
         self.mouse = evdev.UInput(
@@ -82,6 +63,15 @@ class VirtualInput:
         )
         keys = [c for c in range(e.KEY_ESC, e.KEY_MICMUTE + 1)]
         self.keyboard = evdev.UInput({e.EV_KEY: keys}, name=f"{name} keyboard")
+        # Absolute pointer (like a VM tablet) for clicking menus at exact positions.
+        absinfo = evdev.AbsInfo(value=0, min=0, max=self.ABS_MAX, fuzz=0, flat=0, resolution=0)
+        self.pointer = evdev.UInput(
+            {e.EV_ABS: [(e.ABS_X, absinfo), (e.ABS_Y, absinfo)],
+             e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE]},
+            name=f"{name} pointer",
+        )
+        self.layout = layout
+        self.keymap: dict | None = None
         self.held: set[int] = set()
         self.pitch = 0.0  # estimated view pitch, degrees, positive = up
         self._lock = threading.RLock()
@@ -118,14 +108,45 @@ class VirtualInput:
                 self.release(code)
 
     def type_text(self, text: str, delay: float = 0.008) -> None:
+        """Type text using the user's keyboard layout (characters it lacks raise ValueError)."""
+        if self.keymap is None:
+            from . import keymap
+
+            try:
+                self.keymap = keymap.build(self.layout)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"keyboard layout unavailable: {exc}") from exc
+        missing = sorted({ch for ch in text if ch not in self.keymap and ch != " "})
+        if missing:
+            raise ValueError(f"cannot type {''.join(missing)!r} with this keyboard layout")
+        mod_keys = {"shift": e.KEY_LEFTSHIFT, "altgr": e.KEY_RIGHTALT}
         for ch in text:
-            code, shift = char_to_key(ch)
-            if shift:
-                self.press(e.KEY_LEFTSHIFT)
+            code, mods = (e.KEY_SPACE, ()) if ch == " " else self.keymap[ch]
+            for m in mods:
+                self.press(mod_keys[m])
             self.tap(code, delay)
-            if shift:
-                self.release(e.KEY_LEFTSHIFT)
+            for m in mods:
+                self.release(mod_keys[m])
             time.sleep(delay)
+
+    def point(self, nx: float, ny: float) -> None:
+        """Move the cursor to a position given as 0..1 of the area the compositor maps the
+        absolute pointer to (the whole desktop)."""
+        with self._lock:
+            self.pointer.write(e.EV_ABS, e.ABS_X, round(min(1, max(0, nx)) * self.ABS_MAX))
+            self.pointer.write(e.EV_ABS, e.ABS_Y, round(min(1, max(0, ny)) * self.ABS_MAX))
+            self.pointer.syn()
+
+    def click_at(self, nx: float, ny: float, button: int = e.BTN_LEFT, hold: float = 0.05) -> None:
+        self.point(nx, ny)
+        time.sleep(0.04)  # let the game see the hover before the press
+        with self._lock:
+            self.pointer.write(e.EV_KEY, button, 1)
+            self.pointer.syn()
+        time.sleep(hold)
+        with self._lock:
+            self.pointer.write(e.EV_KEY, button, 0)
+            self.pointer.syn()
 
     def scroll(self, clicks: int) -> None:
         with self._lock:
@@ -185,3 +206,4 @@ class VirtualInput:
         finally:
             self.mouse.close()
             self.keyboard.close()
+            self.pointer.close()
