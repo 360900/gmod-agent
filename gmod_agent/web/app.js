@@ -3,7 +3,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const SVG = "http://www.w3.org/2000/svg";
 const KINDS = ["note", "action", "sound", "heard", "said", "reflex", "system"];
 const LABEL = { note: "intent", action: "input", sound: "sound", heard: "heard", said: "said", reflex: "reflex", system: "system" };
-const state = { events: [], filters: new Set(KINDS), s: null, layout: localStorage.layout || "console", modelId: -1, modelAt: 0 };
+const state = { events: [], filters: new Set(KINDS), s: null, layout: new URLSearchParams(location.search).get("layout") || localStorage.layout || "console", modelId: -1, modelAt: 0 };
 const els = {};
 
 function el(tag, attrs = {}, ...kids) {
@@ -34,10 +34,13 @@ function mount() {
   state.modelId = -1;
 
   els.filters.replaceChildren(...["note", "action", "sound", "heard", "reflex"].map(k => {
-    const cb = el("input", { type: "checkbox" });
-    cb.checked = state.filters.has(k);
-    cb.onchange = () => { cb.checked ? state.filters.add(k) : state.filters.delete(k); renderTimeline(); };
-    return el("label", {}, cb, LABEL[k]);
+    const b = el("button", { "aria-pressed": state.filters.has(k), title: `Show ${LABEL[k]} events` }, LABEL[k]);
+    b.onclick = () => {
+      state.filters.has(k) ? state.filters.delete(k) : state.filters.add(k);
+      b.setAttribute("aria-pressed", state.filters.has(k));
+      renderTimeline();
+    };
+    return b;
   }));
   buildRadar();
   renderTimeline();
@@ -59,7 +62,7 @@ addEventListener("keydown", e => { if (e.code === "Space" && e.target === docume
 // radar: front hemisphere is where the bearing points; the mirrored ghost behind shows
 // the other position the same stereo pan could mean.
 function buildRadar() {
-  const s = el("svg:svg", { class: "radar", viewBox: "-110 -110 220 220", width: "100%", role: "img", "aria-label": "Sound directions" });
+  const s = el("svg:svg", { class: "radar", viewBox: "-114 -118 228 236", width: "100%", role: "img", "aria-label": "Sound directions" });
   const fov = state.s?.hfov || 115;
   const a = (fov / 2) * Math.PI / 180;
   s.append(el("svg:path", { class: "fov", d: `M0 0 L${-100 * Math.sin(a)} ${-100 * Math.cos(a)} A100 100 0 0 1 ${100 * Math.sin(a)} ${-100 * Math.cos(a)} Z` }));
@@ -129,7 +132,7 @@ function renderThumb(s) {
 function renderState(s) {
   if (!els.state) return;
   const rows = [
-    ["Window", s.active_window || "?"], ["Pitch", `${s.pitch}°`], ["Held", s.held],
+    ["Window", (s.active_window || "?").replace(/ \(64-bit\)$/, "")], ["Pitch", `${s.pitch}°`], ["Held", s.held],
     ["Acting", s.acting ? "yes" : "no"], ["Speaking", s.speaking ? "yes" : "no"],
     ["Last model call", `${s.last_call_ago}s ago`], ["Audio links", Object.values(s.links || {}).join(" / ") || "none"],
   ];

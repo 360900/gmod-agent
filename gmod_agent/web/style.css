@@ -137,8 +137,9 @@ body.paused .view .paused-veil { display: grid; }
 .k-said .tag { color: var(--accent); background: color-mix(in oklch, var(--accent) 16%, transparent); }
 .k-reflex .tag { color: var(--danger); background: color-mix(in oklch, var(--danger) 16%, transparent); }
 .k-system .body { color: var(--text3); }
-.filters { display: flex; gap: 4px; flex-wrap: wrap; }
-.filters label { font-size: 12px; color: var(--text2); display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.filters { display: flex; gap: 4px; }
+.filters button { height: 24px; padding: 0 9px; font-size: 12px; font-weight: 600; background: transparent; color: var(--text3); }
+.filters button[aria-pressed="true"] { background: var(--accent-container); color: var(--on-container); }
 
 /* radar */
 .radar text { font: 11px var(--font); fill: var(--text3); }
@@ -150,14 +151,33 @@ body.paused .view .paused-veil { display: grid; }
 .layout-console {
   display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; padding: 12px; height: 100%;
 }
-.layout-console .main { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; min-height: 0; }
-.layout-console .lower { display: grid; grid-template-columns: 260px 1fr 1fr; gap: 12px; min-height: 0; }
+.layout-console .main { display: grid; grid-template-rows: minmax(0, 1fr) 236px; gap: 12px; min-height: 0; }
+.layout-console .lower { display: grid; grid-template-columns: 236px minmax(0, 1fr) 280px; gap: 12px; min-height: 0; }
+.layout-console .lower .card { display: flex; flex-direction: column; min-height: 0; }
+.layout-console .lower .card > :last-child { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.layout-console .lower [data-slot="radar"] svg { height: 100%; max-height: 190px; width: auto; }
+.layout-console .lower [data-slot="thumb"] .model-thumb { height: 100%; aspect-ratio: 16 / 9; max-width: 100%; }
+.layout-console .lower [data-slot="thumb"] .model-thumb img { height: 100%; object-fit: contain; }
+.layout-console .lower [data-slot="state"] { align-items: stretch; }
+.layout-console .lower .kv { width: 100%; align-content: center; }
 .layout-console .side { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 12px; min-height: 0; }
 .layout-console .side .card:first-child { display: flex; flex-direction: column; min-height: 0; }
 .layout-console .timeline { flex: 1; }
-.layout-console .view { border-radius: var(--r-container); overflow: hidden; max-height: calc(100vh - 50px - 24px - 200px); margin-inline: auto; width: 100%; }
+.layout-console .view { aspect-ratio: auto; min-height: 0; }
 
 .layout-theater { position: relative; height: 100%; background: #000; }
+/* Theater floats over the game, which is usually dark: use dark glass regardless of mode. */
+.layout-theater .glass {
+  --glass-lum: rgb(0 0 0 / .34); --glass-tint: oklch(0.28 var(--nc) var(--hue) / .52);
+  --glass-filter: blur(12px) saturate(1.35) brightness(.75);
+  --glass-highlight: rgb(255 255 255 / .16); --glass-edge: rgb(0 0 0 / .6);
+  --text: oklch(0.96 var(--nc) var(--hue)); --text2: oklch(0.76 var(--nc) var(--hue)); --text3: oklch(0.6 var(--nc) var(--hue));
+  --stroke: oklch(1 0 0 / .1); --stroke-strong: oklch(1 0 0 / .2); --surface-alt: oklch(1 0 0 / .08);
+  --accent: oklch(0.74 var(--chroma) var(--hue)); --accent-container: oklch(0.36 calc(var(--chroma) * .55) var(--hue));
+  --on-container: oklch(0.9 calc(var(--chroma) * .5) var(--hue));
+  --success: oklch(0.74 0.15 150); --warning: oklch(0.8 0.16 75); --danger: oklch(0.7 0.2 25);
+  color: var(--text);
+}
 .layout-theater .view { position: absolute; inset: 0; aspect-ratio: auto; }
 .layout-theater .float-right { position: absolute; top: 12px; right: 12px; bottom: 12px; width: 360px; display: flex; flex-direction: column; overflow: hidden; }
 .layout-theater .float-right .timeline { flex: 1; }
