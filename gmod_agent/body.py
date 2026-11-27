@@ -115,6 +115,8 @@ class Body:
         self._still_since: float | None = None
         self._prev_small: np.ndarray | None = None
         self.walking_blocked = False
+        self._assist_turned = 0.0      # how far walk assist turned during the current walk
+        self._assist_logged = 0.0
         self.in_round = False          # a role was shown since the last round boundary
         self.last_round_boundary = 0.0
 
@@ -229,6 +231,45 @@ class Body:
                 g.input.tap(g.input.code("r"), 0.04)
                 g.events.add("instinct", "clip empty: stopped shooting and reloaded")
         self._check_blocked(frame, now)
+        self._walk_assist(now)
+
+    def _walk_assist(self, now: float) -> None:
+        """Walking forward into a wall: steer toward the more open side in small steps, or stop
+        at a dead end. Never right after the model aimed, never while shooting."""
+        g = self.game
+        depth = getattr(g, "depth", None)
+        space = depth.fresh() if depth else None
+        if (not space or not self.instincts or not g.model_playing() or self.shooting
+                or g.input.code("w") not in g.input.held or now - self.last_model_aim < 0.8
+                or now - self.last_instinct_turn < 0.25):
+            if g.input.code("w") not in g.input.held:
+                self._assist_turned = 0.0
+            return
+        from .depth import NEAR, WALL
+
+        far_left, left, ahead, right, far_right = space
+        if ahead < WALL:
+            return
+        left_open, right_open = min(left, far_left), min(right, far_right)
+        if min(left_open, right_open) >= WALL or abs(self._assist_turned) >= 90:
+            self.stop_move()
+            self._assist_turned = 0.0
+            g.events.add("instinct", "wall ahead and no open side: stopped walking")
+            return
+        step = -15.0 if left_open < right_open else 15.0
+        if not g.act_lock.acquire(blocking=False):
+            return
+        try:
+            g.turn(step, 0.0, 80)
+        finally:
+            g.act_lock.release()
+        self.last_instinct_turn = time.monotonic()
+        self._assist_turned += step
+        if now - self._assist_logged > 2:
+            self._assist_logged = now
+            side = "left" if step < 0 else "right"
+            g.events.add("instinct", f"wall ahead: steering {side} toward open space"
+                         + ("" if min(left_open, right_open) < NEAR else " (tight)"))
 
     def _round_tick(self, role: str | None, now: float) -> None:
         """Round boundary: the grey "no active round" box (round over, then preparing) after a

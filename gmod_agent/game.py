@@ -170,6 +170,10 @@ class Game:
 
         self.body = Body(self, instincts=self.cfg.instincts)
         self.body.start()
+        from .depth import DepthSense
+
+        self.depth = DepthSense(self)
+        self.depth.start()
         speech.attach(self)
         threading.Thread(target=self._watchdog, daemon=True, name="watchdog").start()
         self.events.add("system", f"Started: {self.capture.width}x{self.capture.height}, "
@@ -214,6 +218,8 @@ class Game:
         self.overlay_proc = overlay.launch(url, self.focus)
 
     def stop(self) -> None:
+        if getattr(self, "depth", None):
+            self.depth.stop()
         if getattr(self, "overlay_proc", None):
             from . import overlay
 
@@ -325,7 +331,8 @@ class Game:
     # observation --------------------------------------------------------------------
     def snapshot(self, after: float | None = None, record: bool = True) -> tuple[bytes, view.Projection]:
         frame = self.capture.frame(after=after, timeout=0.25)
-        data, proj = view.render_for_model(frame, self.cfg.image_width, self.fov)
+        space = self.depth.fresh() if getattr(self, "depth", None) else None
+        data, proj = view.render_for_model(frame, self.cfg.image_width, self.fov, space=space)
         if record:
             self.model_image = data
             self.model_image_id += 1
@@ -349,6 +356,8 @@ class Game:
         if hasattr(self, "body") and self.body.shooting:
             parts.append("SHOOTING")
         parts.append(f"pitch {self.input.pitch:+.0f}°")
+        if getattr(self, "depth", None) and (space := self.depth.text()):
+            parts.append(space)
         if self.speech and self.speech.speaking:
             parts.append("speaking")
         return " | ".join(parts)

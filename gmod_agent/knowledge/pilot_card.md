@@ -18,6 +18,9 @@ time unless you're reacting to something, and look at the result before the next
   hold w to climb (look down to go down); jump (space) to get off at the top.
 - Stairs and ramps: just walk; small ledges: `walk w 400` while you `tap space`; vents and low
   gaps: hold ctrl while walking.
+- The status line's "space" and the strip at the bottom of each frame show free space in five
+  directions (green open, yellow near, red wall): walk toward green. While you walk forward,
+  walls ahead are avoided automatically in small turns.
 - Blocked or the view barely changes: stop, turn, and try another way.
 When something doesn't work, assume YOU did it wrong (aim, angle, timing, wrong key), not that the
 game is broken. Try a different approach; don't give up on it or blame the game.

@@ -92,7 +92,7 @@ def _font(size: int):
 
 
 def render_for_model(frame: Image.Image, width: int, fov_43: float, rulers: bool = True,
-                     quality: int = 72) -> tuple[bytes, Projection]:
+                     quality: int = 72, space: list[float] | None = None) -> tuple[bytes, Projection]:
     """Downscale, draw degree rulers along the edges, and JPEG-encode a frame."""
     height = round(frame.height * width / frame.width)
     img = frame.resize((width, height), Image.BILINEAR, reducing_gap=2.0)
@@ -125,6 +125,16 @@ def render_for_model(frame: Image.Image, width: int, fov_43: float, rulers: bool
         draw.line([(cx + 2, cy), (cx + 6, cy)], fill=(0, 255, 255, 200))
         draw.line([(cx, cy - 6), (cx, cy - 2)], fill=(0, 255, 255, 200))
         draw.line([(cx, cy + 2), (cx, cy + 6)], fill=(0, 255, 255, 200))
+    if space:
+        # free space strip along the bottom: green open, yellow near, red wall
+        from .depth import NEAR, WALL
+
+        draw = ImageDraw.Draw(img, "RGBA")
+        n = len(space)
+        for i, c in enumerate(space):
+            color = (230, 40, 40, 230) if c >= WALL else (240, 200, 0, 230) if c >= NEAR else (40, 200, 70, 230)
+            x0, x1 = round(i * width / n) + 2, round((i + 1) * width / n) - 2
+            draw.rectangle((x0, height - 7, x1, height - 2), fill=color)
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=quality)
     return buf.getvalue(), proj

@@ -486,6 +486,36 @@ class DuoTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--effort") + 1], "low")
 
 
+class DepthTest(unittest.TestCase):
+    def test_sectors_and_labels(self):
+        from gmod_agent.depth import WALL, label, sectors
+        d = np.full((98, 175), 0.5, np.float32)
+        d[:, 70:105] = 3.2   # a wall straight ahead
+        s = sectors(d)
+        self.assertEqual([label(c) for c in s], ["open", "open", "WALL", "open", "open"])
+        self.assertGreaterEqual(s[2], WALL)
+
+    def test_band_follows_the_horizon(self):
+        from gmod_agent.depth import horizon, label, sectors
+        self.assertAlmostEqual(horizon(0, 100), 0.5)
+        self.assertGreater(horizon(30, 100), 0.7)               # looking up: horizon low in the image
+        d = np.full((98, 175), 0.0, np.float32)                # sky up top ...
+        d[70:, 70:105] = 3.2                                   # ... wall ahead in the lower part
+        self.assertEqual(label(sectors(d)[2]), "open")          # level band misses it
+        self.assertEqual(label(sectors(d, horizon_at=horizon(30, 100))[2]), "WALL")
+
+    def test_walk_assist_steers_toward_open_side(self):
+        g = make_game()
+        g.depth = type("D", (), {"fresh": lambda self: [3.0, 3.0, 3.0, 0.4, 0.5]})()
+        g.body.walk(["w"], None)
+        g.body._walk_assist(time.monotonic() + 5)
+        self.assertEqual(g.input.turns[-1][0], 15.0)          # right is open
+        g.depth = type("D", (), {"fresh": lambda self: [3.0, 3.0, 3.0, 3.0, 3.0]})()
+        g.body.last_instinct_turn = 0
+        g.body._walk_assist(time.monotonic() + 10)
+        self.assertNotIn(g.input.code("w"), g.input.held)     # dead end: stopped
+
+
 class KnowledgeTest(unittest.TestCase):
     def test_topics(self):
         from gmod_agent.server import knowledge
