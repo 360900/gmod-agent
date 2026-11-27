@@ -514,6 +514,9 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="gmod-agent", description="Let an LLM play Garry's Mod through MCP.",
                                 epilog="Run 'gmod-agent calibrate' while the daemon runs to measure aim accuracy.")
     p.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1; the web UI can pause input)")
+    p.add_argument("--auth", action=argparse.BooleanOptionalAction, default=None,
+                   help="require the access token from other devices (default on; --no-auth for a trusted "
+                        "network; remembered)")
     p.add_argument("--lan", action=argparse.BooleanOptionalAction, default=None,
                    help="serve on all interfaces (0.0.0.0) so phones and tablets can open the web UI, "
                         "behind an access token; remembered (--no-lan to stop)")
@@ -551,6 +554,9 @@ def main() -> None:
         settings = json.loads(settings_file.read_text())
     except (OSError, ValueError):
         settings = {}
+    if args.auth is not None:
+        settings["auth"] = args.auth
+        settings_file.write_text(json.dumps(settings, indent=2))
     if args.lan is not None:
         settings["lan"] = args.lan
         settings_file.write_text(json.dumps(settings, indent=2))
@@ -578,9 +584,13 @@ def main() -> None:
     app = mcp.streamable_http_app(host="127.0.0.1")  # MCP clients connect locally
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         token = settings.get("token") or secrets.token_urlsafe(12)
-        app = TokenGate(app, token)
+        if settings.get("auth", True):
+            app = TokenGate(app, token)
+        else:
+            token = ""
+            log.warning("No access token: anyone who can reach port %d can watch and control the bot", args.port)
         for iface, ip in lan_addresses():
-            url = f"http://{ip}:{args.port}/?token={token}"
+            url = f"http://{ip}:{args.port}/" + (f"?token={token}" if token else "")
             log.info("Web UI on %s: %s", iface, url)
         lan = next((ip for iface, ip in lan_addresses() if not iface.startswith("tailscale")), None)
         if lan:
@@ -588,7 +598,8 @@ def main() -> None:
             import subprocess
 
             if shutil.which("qrencode"):
-                qr = subprocess.run(["qrencode", "-t", "UTF8", f"http://{lan}:{args.port}/?token={token}"],
+                qr = subprocess.run(["qrencode", "-t", "UTF8",
+                                     f"http://{lan}:{args.port}/" + (f"?token={token}" if token else "")],
                                     capture_output=True, text=True).stdout
                 print("Scan with your phone:\n" + qr, flush=True)
     # Short graceful shutdown: the video and event streams never finish on their own.

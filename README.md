@@ -68,7 +68,8 @@ The first start downloads about 650 MB of speech and sound models to
    switch to the game. It spins the view and measures from the image whether aiming is exact.
 3. Open the web UI at http://127.0.0.1:8765/. With one monitor, watch it on a phone or tablet
    instead: start the daemon with `--lan`, scan the printed QR code, or open the printed link
-   (it carries an access token; without it other devices get nothing). If a firewall is
+   (it carries an access token; without it other devices get nothing; `--no-auth` drops the
+   token on a network you trust). If a firewall is
    active, allow the port on your local network, for example with ufw:
    `sudo ufw allow in on <interface> to any port 8765 proto tcp`.
 4. Start a model:
