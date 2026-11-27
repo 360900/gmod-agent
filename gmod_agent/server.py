@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import signal
 import threading
 import time
 from pathlib import Path
@@ -423,8 +424,16 @@ def main() -> None:
 
     server = Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="warning",
                                    timeout_graceful_shutdown=2))
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    # uvicorn re-raises the signal it caught after shutting down; make that reach the cleanup
+    # below instead of killing the process (SIGTERM's default) with keys possibly held.
+    signal.signal(signal.SIGTERM, interrupt)
     try:
         server.run()
+    except KeyboardInterrupt:
+        pass
     finally:
         game.stop()
         log.info("Stopped; all keys released.")
