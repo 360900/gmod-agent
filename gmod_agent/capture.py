@@ -30,6 +30,7 @@ REQUEST_IFACE = "org.freedesktop.portal.Request"
 SOURCE_MONITOR = 1
 SOURCE_WINDOW = 2
 CURSOR_HIDDEN = 1
+CURSOR_EMBEDDED = 2
 PERSIST_UNTIL_REVOKED = 2
 
 
@@ -132,7 +133,9 @@ class WindowCapture:
         options = {
             "types": GLib.Variant("u", self.source_types),
             "multiple": GLib.Variant("b", False),
-            "cursor_mode": GLib.Variant("u", CURSOR_HIDDEN),
+            # Draw the cursor into frames so the model sees where it points in menus; in
+            # mouse-look the game hides it anyway.
+            "cursor_mode": GLib.Variant("u", self._cursor_mode()),
             "persist_mode": GLib.Variant("u", PERSIST_UNTIL_REVOKED),
         }
         if self._token_file.exists():
@@ -165,6 +168,16 @@ class WindowCapture:
         )
         fd = fds.get(reply.unpack()[0])
         return fd, node
+
+    def _cursor_mode(self) -> int:
+        try:
+            res = self._bus.call_sync(PORTAL_BUS, PORTAL_PATH, "org.freedesktop.DBus.Properties", "Get",
+                                      GLib.Variant("(ss)", (SCREENCAST_IFACE, "AvailableCursorModes")),
+                                      None, Gio.DBusCallFlags.NONE, 2000, None)
+            modes = res.unpack()[0]
+        except GLib.Error:
+            modes = CURSOR_HIDDEN
+        return CURSOR_EMBEDDED if modes & CURSOR_EMBEDDED else CURSOR_HIDDEN
 
     def _start_pipeline(self, fd: int, node: int) -> None:
         desc = (

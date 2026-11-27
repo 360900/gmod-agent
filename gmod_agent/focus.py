@@ -26,7 +26,8 @@ OBJ_PATH = "/io/github/gmodagent"
 IFACE = "io.github.gmodagent.Focus"
 XML = f"""
 <node><interface name="{IFACE}">
-  <method name="Active"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="i" direction="in"/></method>
+  <method name="Active"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="i" direction="in"/>
+    <arg type="ad" direction="in"/><arg type="ad" direction="in"/></method>
 </interface></node>
 """
 SCRIPT_NAME = "gmod-agent-focus"
@@ -40,6 +41,9 @@ class FocusGuard:
         self.changed_at = time.monotonic()
         self.listeners: list = []
         self.backend = "none"
+        # geometry of the game window and of the whole desktop, in compositor pixels
+        self.window_rect: tuple[float, float, float, float] | None = None
+        self.desktop_rect: tuple[float, float, float, float] | None = None
         self._event = threading.Condition()
 
     # state --------------------------------------------------------------------------
@@ -127,19 +131,34 @@ class FocusGuard:
 
         def on_call(_conn, _sender, _path, _iface, method, params, invocation):
             if method == "Active":
-                cls, caption, _pid = params.unpack()
+                cls, caption, _pid, win, desk = params.unpack()
+                if len(desk) == 4:
+                    self.desktop_rect = tuple(desk)
+                if len(win) == 4 and self.pattern.search(cls):
+                    self.window_rect = tuple(win)
                 self._set(cls, caption)
             invocation.return_value(None)
 
         self._bus.register_object(OBJ_PATH, node.interfaces[0], on_call, None, None)
         me = self._bus.get_unique_name()
         script = f"""
+function rect(g) {{ return [g.x, g.y, g.width, g.height]; }}
 function report(w) {{
     callDBus("{me}", "{OBJ_PATH}", "{IFACE}", "Active",
-             w ? String(w.resourceClass) : "", w ? String(w.caption) : "", w ? w.pid : 0);
+             w ? String(w.resourceClass) : "", w ? String(w.caption) : "", w ? w.pid : 0,
+             w ? rect(w.clientGeometry) : [], rect(workspace.virtualScreenGeometry));
 }}
-workspace.windowActivated.connect(report);
-report(workspace.activeWindow);
+let tracked = null;
+function onActivated(w) {{
+    if (tracked) tracked.frameGeometryChanged.disconnect(onMoved);
+    tracked = w;
+    if (w) w.frameGeometryChanged.connect(onMoved);
+    report(w);
+}}
+function onMoved() {{ report(tracked); }}
+workspace.windowActivated.connect(onActivated);
+workspace.virtualScreenGeometryChanged.connect(function () {{ report(workspace.activeWindow); }});
+onActivated(workspace.activeWindow);
 """
         self._run_kwin_script(SCRIPT_NAME, script)
         self.backend = "kwin"
@@ -156,13 +175,30 @@ report(workspace.activeWindow);
                 try:
                     out = subprocess.run(["xdotool", "getactivewindow", "getwindowclassname"],
                                          capture_output=True, text=True, timeout=1).stdout.strip()
-                except (subprocess.SubprocessError, OSError):
+                    if self.pattern.search(out):
+                        geo = subprocess.run(["xdotool", "getactivewindow", "getwindowgeometry", "--shell"],
+                                             capture_output=True, text=True, timeout=1).stdout
+                        g = dict(line.split("=", 1) for line in geo.split() if "=" in line)
+                        self.window_rect = (float(g["X"]), float(g["Y"]), float(g["WIDTH"]), float(g["HEIGHT"]))
+                        disp = subprocess.run(["xdotool", "getdisplaygeometry"], capture_output=True,
+                                              text=True, timeout=1).stdout.split()
+                        self.desktop_rect = (0.0, 0.0, float(disp[0]), float(disp[1]))
+                except (subprocess.SubprocessError, OSError, KeyError, ValueError, IndexError):
                     out = ""
                 if out != self.active_class:
                     self._set(out, "")
                 time.sleep(0.1)
 
         threading.Thread(target=poll, daemon=True, name="focus-x11").start()
+
+    def to_desktop(self, fx: float, fy: float) -> tuple[float, float]:
+        """Fraction (0..1) of the game window -> fraction of the desktop, for the absolute pointer."""
+        if not self.window_rect or not self.desktop_rect:
+            raise RuntimeError("the game window position is unknown on this desktop, so clicking at "
+                               "positions is unavailable (keys still work, e.g. tap esc)")
+        wx, wy, ww, wh = self.window_rect
+        dx, dy, dw, dh = self.desktop_rect
+        return (wx + fx * ww - dx) / dw, (wy + fy * wh - dy) / dh
 
     # actions ------------------------------------------------------------------------
     def activate(self, timeout: float = 2.0) -> bool:

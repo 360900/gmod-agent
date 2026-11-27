@@ -123,9 +123,12 @@ function renderThumb(s) {
     els.thumbImg.hidden = false;
   }
   if (s.model_size) els.thumbSvg.setAttribute("viewBox", `0 0 ${s.model_size[0]} ${s.model_size[1]}`);
-  els.thumbSvg.replaceChildren(...(s.markers || []).map(m => el("svg:g", {},
-    el("svg:circle", { cx: m.x, cy: m.y, r: 14, fill: "none", stroke: "var(--danger)", "stroke-width": 3 }),
-    el("svg:circle", { cx: m.x, cy: m.y, r: 2.5, fill: "var(--danger)" }))));
+  els.thumbSvg.replaceChildren(...(s.markers || []).map(m => {
+    const c = m.click ? "var(--accent)" : "var(--danger)";  // blue = menu click, red = aim
+    return el("svg:g", {},
+      el("svg:circle", { cx: m.x, cy: m.y, r: 14, fill: "none", stroke: c, "stroke-width": 3 }),
+      el("svg:circle", { cx: m.x, cy: m.y, r: 2.5, fill: c }));
+  }));
   if (els["seen-age"]) els["seen-age"].textContent = state.modelAt ? `${((Date.now() - state.modelAt) / 1000).toFixed(0)}s ago` : "nothing yet";
 }
 

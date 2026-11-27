@@ -35,6 +35,7 @@ class Config:
     hold_timeout: float = 8.0
     digest_min_db: float = -38.0     # quieter sounds are not reported to the model
     ptt_key: str = "x"
+    keyboard_layout: str | None = None  # e.g. "de" or "fr(azerty)"; detected when None
     focus_guard: bool = True
     listen: bool = True
     speak: bool = True
@@ -98,7 +99,9 @@ Commands, separated by ';' or newlines, run in order at full speed:
   aim <yaw> [pitch] [ms]    turn by degrees (+yaw right, +pitch up); ms>0 = smooth turn
   aimat <x> <y> [ms]        put pixel (x,y) of the LAST image under the crosshair
   fire [n] [gap_ms]         click attack n times (default 1, gap 120 ms)
-  click <button>            mouse1 | mouse2 | mouse3
+  click [x y]               left-click at pixel (x,y) of the last image (menus, votes, popups);
+                            without x y: click where the crosshair/cursor is
+  rclick [x y] / move x y   right-click / just hover at a pixel
   down <keys> / up <keys>   press / release and keep (keys joined with +, e.g. w+shift); 'up all'
   hold <keys> <ms>          hold keys for ms, then release
   tap <key>                 press and release (e, r, q, f, 1..9, space, ctrl, tab, ...)
@@ -145,7 +148,7 @@ class Game:
         self.focus.listeners.append(self._on_focus)
         self.capture = WindowCapture()
         self.capture.start()
-        self.input = VirtualInput(self.yaw_per_count, self.pitch_per_count)
+        self.input = VirtualInput(self.yaw_per_count, self.pitch_per_count, layout=self.cfg.keyboard_layout)
         if self.cfg.listen or self.cfg.speak:
             self.links = audio.LinkKeeper(self.cfg.audio_app)
             if self.cfg.listen:
@@ -372,9 +375,27 @@ class Game:
                 if i < n - 1:
                     time.sleep(max(0.0, gap / 1000 - 0.03))
             return f"fire {n}"
-        if op == "click":
-            self.input.tap(key_code(a[0] if a else "mouse1"), 0.04)
-            return f"click {a[0] if a else 'mouse1'}"
+        if op in ("click", "rclick", "move"):
+            if len(a) >= 2:  # a position on the last image: menus, votes, popups
+                if self.model_proj is None:
+                    raise ValueError("no image yet; call look first")
+                x, y = f(0), f(1)
+                fx, fy = x / self.model_proj.width, y / self.model_proj.height
+                if not (0 <= fx <= 1 and 0 <= fy <= 1):
+                    raise ValueError(f"({x:g},{y:g}) is outside the image")
+                try:
+                    nx, ny = self.focus.to_desktop(fx, fy)
+                except RuntimeError as exc:
+                    raise ValueError(str(exc)) from None
+                self.model_markers.append({"x": x, "y": y, "click": op != "move"})
+                if op == "move":
+                    self.input.point(nx, ny)
+                else:
+                    button = key_code(a[2] if len(a) > 2 else ("mouse2" if op == "rclick" else "mouse1"))
+                    self.input.click_at(nx, ny, button)
+                return f"{op} {x:g},{y:g}"
+            self.input.tap(key_code(a[0] if a else ("mouse2" if op == "rclick" else "mouse1")), 0.04)
+            return f"{op} {a[0] if a else ''}".strip()
         if op in ("down", "up"):
             if op == "up" and a and a[0] == "all":
                 self.input.release_all()

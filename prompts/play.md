@@ -13,4 +13,6 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
    `say`; sounds come with a bearing (left/right, front/back ambiguous).
 8. During preparation and after you die, look around, talk, and set useful reflexes, for example
    `set_reflexes '[{"label":"gunshot|explosion","action":"face","min_db":-30}]'`.
-9. If a tool says BLOCKED, call `wait_for_focus` and continue when it returns.
+9. Menus and popups (round summary, map vote, rules, idle warnings) show a cursor and block
+   mouse look: read them, then `click x y` on the button you want, or `tap esc` to close.
+10. If a tool says BLOCKED, call `wait_for_focus` and continue when it returns.

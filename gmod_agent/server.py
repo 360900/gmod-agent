@@ -48,6 +48,12 @@ As innocent/detective only shoot someone you saw kill an innocent, who shot you,
 proven traitor. As traitor, kill innocents without being seen and don't shoot fellow
 traitors (red T icon over their heads). Identify bodies with E. Check your role on the HUD.
 
+Menus: when a cursor or a menu is on screen (round summary, map vote, rules or idle popups,
+shop, scoreboard with mouse), mouse look does nothing. Read it (zoom for small text), then
+`click x y` on buttons/entries in the last image, or `tap esc` to close it. Close popups that
+block your view quickly; vote in map votes if you have a preference. Don't use click x y during
+normal play: it moves the cursor, not the view.
+
 If a tool says the game is not focused or paused, the user is taking a break: stop acting
 and call wait_for_focus.
 
@@ -392,6 +398,7 @@ def main() -> None:
     p.add_argument("--sensitivity", type=float, help="mouse sensitivity (default: from the game config)")
     p.add_argument("--image-width", type=int, default=Config.image_width)
     p.add_argument("--ptt-key", default=Config.ptt_key, help="push-to-talk key bound to +voicerecord")
+    p.add_argument("--keyboard-layout", help="XKB layout for typing chat, e.g. de or fr(azerty) (default: detected)")
     p.add_argument("--no-focus-guard", action="store_true", help="send input even if the game is not focused")
     p.add_argument("--no-listen", action="store_true")
     p.add_argument("--no-speak", action="store_true")
@@ -401,6 +408,7 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = Config(game_dir=args.game_dir, window_class=args.window_class, fov=args.fov,
                  sensitivity=args.sensitivity, image_width=args.image_width, ptt_key=args.ptt_key,
+                 keyboard_layout=args.keyboard_layout,
                  focus_guard=not args.no_focus_guard, listen=not args.no_listen, speak=not args.no_speak)
     game = Game(cfg)
     game.start()

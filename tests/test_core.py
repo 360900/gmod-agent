@@ -119,6 +119,12 @@ class FakeInput:
     def scroll(self, n):
         pass
 
+    def point(self, nx, ny):
+        self.pointed = (nx, ny)
+
+    def click_at(self, nx, ny, button=None, hold=0.05):
+        self.clicked = (nx, ny, button)
+
     def level(self):
         self.pitch = 0.0
 
@@ -127,6 +133,10 @@ class FakeFocus:
     focused = True
     active_class = "steam_app_4000"
     backend = "fake"
+    window_rect = (68.0, 0.0, 2560.0, 1440.0)   # like the real setup: shifted right by a panel
+    desktop_rect = (0.0, 0.0, 2560.0, 1440.0)
+    from gmod_agent.focus import FocusGuard
+    to_desktop = FocusGuard.to_desktop
 
 
 class FakeCapture:
@@ -164,6 +174,18 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(len(g.input.taps), 3)
         g.run_commands("up all")
         self.assertFalse(g.input.held)
+
+    def test_click_maps_image_to_desktop(self):
+        g = make_game()
+        g.snapshot()
+        g.run_commands("click 512 288")
+        nx, ny, _ = g.input.clicked
+        self.assertAlmostEqual(nx * 2560, 68 + 1280, places=6)
+        self.assertAlmostEqual(ny * 1440, 720, places=6)
+        g.run_commands("move 0 0")
+        self.assertAlmostEqual(g.input.pointed[0] * 2560, 68, places=6)
+        lines, _ = g.run_commands("click 5000 10")
+        self.assertIn("outside", lines[0])
 
     def test_errors_stop_the_batch(self):
         g = make_game()
