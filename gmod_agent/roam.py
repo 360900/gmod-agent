@@ -118,9 +118,10 @@ class Roamer:
         g = self.game
         body = getattr(g, "body", None)
         tracker = getattr(g, "tracker", None)
+        nav = getattr(g, "navigator", None)
         return bool(self.enabled and body and g.model_playing()
                     and now - g.last_call < g.cfg.hold_timeout and g.input_allowed()
-                    and not body.dead and not body.shooting and body._goto is None
+                    and not body.dead and not body.shooting and not (nav and nav.active)
                     and not (tracker and tracker.active) and now >= self.paused_until)
 
     def tick(self, now: float) -> None:
