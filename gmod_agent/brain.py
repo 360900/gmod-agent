@@ -82,6 +82,7 @@ class Out:
     hold_jump: bool = False                      # swimming up, climbing out of water
     fire: float | None = None                    # None: no; 0: hold; >0: tap every ms
     taps: tuple[str, ...] = ()
+    avoid: tuple[float, ...] = ()                # key directions (+ right of the view) not to walk
 
 
 @dataclass(eq=False)
@@ -142,6 +143,7 @@ class Brain:
         self.winners: dict[T, Intent] = {}
         self.history: list[str] = []          # ended intents, for the models
         self.manual_until = 0.0               # raw view commands (sweep, level) own the view meanwhile
+        self._dither_acc = 0.0
 
     # adding and ending ----------------------------------------------------------------------
     def add(self, kind: str, tracks: int, prio: P, owner: str, target: dict | None = None,
@@ -301,6 +303,7 @@ class Brain:
         turn_ms = 0.0
         travel = keys = None
         crouch = hold_jump = False
+        avoid: set[float] = set()
         fire = None
         jump = ""
         taps: list[str] = []
@@ -312,6 +315,7 @@ class Brain:
                     travel = o.travel
                 if o.keys is not None:
                     keys = o.keys
+                avoid |= set(o.avoid)
                 hold_jump |= o.hold_jump
             jump = jump or o.jump
             crouch |= o.crouch
@@ -327,7 +331,7 @@ class Brain:
         elif travel is not None:
             view = g.pose.world_yaw() if ctx.pose is not None else None
             if view is not None:
-                moves = keys_for(-wrap(travel - view))
+                moves = self._dither(-wrap(travel - view), avoid)
         now = ctx.now
         if jump:
             g.input.tap(g.input.code("space"), 0.03)
@@ -352,6 +356,24 @@ class Brain:
             if k == "mouse1" and g.may_shoot() is not None:
                 continue
             g.input.tap(g.input.code(k), 0.03)
+
+    def _dither(self, rel_right: float, avoid: set[float]) -> tuple[str, ...]:
+        """Keys give only 8 directions; alternating between the two nearest ones in the right
+        proportion walks any direction on average (a straight line, not a 22° drift), except
+        a direction the legs' controller found unsafe (`avoid`: key angles, + right)."""
+        lo = math.floor(rel_right / 45.0) * 45.0
+        hi = lo + 45.0
+        frac = (rel_right - lo) / 45.0
+        lo_w, hi_w = wrap(lo), wrap(hi)
+        if lo_w in avoid and hi_w not in avoid:
+            return keys_for(hi_w)
+        if hi_w in avoid and lo_w not in avoid:
+            return keys_for(lo_w)
+        self._dither_acc += frac
+        if self._dither_acc >= 1.0:
+            self._dither_acc -= 1.0
+            return keys_for(hi_w)
+        return keys_for(lo_w)
 
     MANAGED = ("w", "a", "s", "d", "ctrl", "space", "mouse1")
 

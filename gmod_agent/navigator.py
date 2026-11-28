@@ -257,15 +257,21 @@ class RouteDriver:
         self._look(brain, (feet[0] + math.cos(math.radians(look_yaw)) * far,
                            feet[1] + math.sin(math.radians(look_yaw)) * far, feet[2] - 6))
 
-        # the legs: the actual direction of travel the keys will give (the brain picks the keys)
+        # the legs: the keys only walk 8 directions relative to the view; the brain alternates
+        # the two nearest to move_yaw. Both must be safe, else only the safe one is used.
         if not self._safe(brain, it, ctx, nav, move_yaw, act):
             return Out()
+        avoid = []
+        rel = -wrap(move_yaw - ctx.view_yaw)
+        for k in (math.floor(rel / 45.0) * 45.0, math.floor(rel / 45.0) * 45.0 + 45.0):
+            if abs(wrap(k - rel)) > 1.0 and not self._safe(brain, it, ctx, nav, wrap(ctx.view_yaw - k), act, quiet=True):
+                avoid.append(wrap(k))
         unstick = self._stuck(brain, it, ctx, nav, move_yaw, act)
         if unstick is not None:
             return unstick
-        return Out(travel=move_yaw, crouch=act == "crouch", hold_jump=act == "swim")
+        return Out(travel=move_yaw, crouch=act == "crouch", hold_jump=act == "swim", avoid=tuple(avoid))
 
-    def _safe(self, brain, it, ctx, nav, travel, act) -> bool:
+    def _safe(self, brain, it, ctx, nav, travel, act, quiet: bool = False) -> bool:
         pose = ctx.pose
         reach = max(28.0, min(96.0, pose.hspeed() * 0.3 + 24.0))
         pr = nav.probe(pose.feet, travel, reach)
@@ -276,6 +282,8 @@ class RouteDriver:
             return True   # walking out of the lava we stand in: through hurt ground is the way out
         if reason == "drop" and not pr.get("lethal") and (act == "drop" or (pr.get("drop") or 0) < 64):
             return True
+        if quiet:
+            return False
         ahead = (pose.feet[0] + math.cos(math.radians(travel)) * (pr["safe_dist"] + 16),
                  pose.feet[1] + math.sin(math.radians(travel)) * (pr["safe_dist"] + 16), pose.feet[2])
         what = {"hazard": "a hurt zone (lava, fire, a trap)", "void": "open air", "drop": "a deadly drop"}.get(
