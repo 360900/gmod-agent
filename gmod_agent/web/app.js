@@ -201,7 +201,8 @@ function chips(s) {
 function fmtTime(wall) { return new Date(wall * 1000).toLocaleTimeString([], { hour12: false, minute: "2-digit", second: "2-digit" }); }
 function row(e) {
   return el("div", { class: `row k-${e.kind}` }, el("span", { class: "t" }, fmtTime(e.wall)),
-    el("span", { class: "body" }, el("span", { class: "tag" }, LABEL[e.kind] || e.kind), e.text));
+    el("span", { class: "body" }, el("span", { class: "tag" }, LABEL[e.kind] || e.kind),
+      e.kind === "heard" && e.data?.speakers?.length ? `${e.data.speakers.join(" or ")}: ${e.text}` : e.text));
 }
 function renderTimeline() {
   if (!els.timeline) return;
