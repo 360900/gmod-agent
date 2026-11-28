@@ -67,18 +67,26 @@ class VisGrid:
         return self
 
     def _fill(self, col, lo, hi, c0, c1) -> None:
-        """Set the voxel runs [lo, hi] of columns c0 <= col < c1 (a difference array per slab)."""
+        """Set the voxel runs [lo, hi] of columns c0 <= col < c1, with a difference array over
+        chunks of columns small enough to keep the temporaries near 16 MB."""
+        ok = (hi >= self.z0) & (lo <= self.z0 + self.nz * VS)
+        col, lo, hi = col[ok], lo[ok], hi[ok]
         k0 = np.clip(np.floor((lo - self.z0) / VS), 0, self.nz - 1).astype(np.int64)
         k1 = np.clip(np.floor((hi - self.z0) / VS), 0, self.nz - 1).astype(np.int64)
-        ok = (hi >= self.z0) & (lo <= self.z0 + self.nz * VS)
-        nc = c1 - c0
-        diff = np.zeros((nc, self.nz + 1), np.int16)
-        cc = col[ok] - c0
-        np.add.at(diff, (cc, k0[ok]), 1)
-        np.add.at(diff, (cc, k1[ok] + 1), -1)
-        pad = np.zeros((nc, self.nzb * 8), bool)
-        pad[:, :self.nz] = np.cumsum(diff[:, :self.nz], axis=1, dtype=np.int32) > 0
-        self.bits[c0 * self.nzb:c1 * self.nzb] = np.packbits(pad, axis=1, bitorder="little").ravel()
+        order = np.argsort(col, kind="stable")
+        col, k0, k1 = col[order], k0[order], k1[order]
+        step = max(1, (4 << 20) // (self.nz + 1))
+        for a in range(c0, c1, step):
+            b = min(a + step, c1)
+            s, e = np.searchsorted(col, [a, b])
+            if s == e:
+                continue
+            diff = np.zeros((b - a, self.nz + 1), np.int32)
+            np.add.at(diff, (col[s:e] - a, k0[s:e]), 1)
+            np.add.at(diff, (col[s:e] - a, k1[s:e] + 1), -1)
+            pad = np.zeros((b - a, self.nzb * 8), bool)
+            pad[:, :self.nz] = np.cumsum(diff[:, :self.nz], axis=1) > 0
+            self.bits[a * self.nzb:b * self.nzb] = np.packbits(pad, axis=1, bitorder="little").ravel()
 
     @property
     def nbytes(self) -> int:

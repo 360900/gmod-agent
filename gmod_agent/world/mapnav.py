@@ -61,7 +61,7 @@ log = logging.getLogger(__name__)
 
 FORMAT_VERSION = 3
 REGION_EXTENT = 768.0          # big open spaces are cut into regions of about this size
-LABEL_CELLS = 8                # the label grid has at most this many columns/rows
+LABEL_CELLS = 12               # the label grid has at most this many columns/rows
 
 Progress = Callable[[str], None]
 
