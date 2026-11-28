@@ -30,7 +30,7 @@ CABLE_PATTERN = r"CABLE Input|^Line \d+ \(Virtual Audio Cable\)|VoiceMeeter Inpu
 def _com_init() -> None:
     try:
         ctypes.windll.ole32.CoInitializeEx(None, 0)
-    except OSError:
+    except (AttributeError, OSError):  # AttributeError: not on Windows (tests)
         pass
 
 
@@ -71,12 +71,21 @@ class Listener:
 
     def _read(self) -> None:
         _com_init()
+        import warnings
+
         import soundcard as sc
+
+        try:  # a loopback stream warns about a "data discontinuity" on every lost block
+            from soundcard.mediafoundation import SoundcardRuntimeWarning
+
+            warnings.filterwarnings("ignore", category=SoundcardRuntimeWarning)
+        except ImportError:
+            pass
 
         while not self._stop.is_set():
             try:
                 spk = sc.get_speaker(self.device) if self.device else sc.default_speaker()
-                mic = sc.get_microphone(spk.name, include_loopback=True)
+                mic = sc.get_microphone(spk.id, include_loopback=True)  # its loopback shares the id
                 log.info("Listening to %s (loopback)", spk.name)
                 if self.links is not None:
                     self.links.status["listen"] = 1
@@ -106,6 +115,17 @@ def find_cable(pattern: str = CABLE_PATTERN):
 
     rx = re.compile(pattern, re.I)
     return next((s for s in sc.all_speakers() if rx.search(s.name)), None)
+
+
+def _play_out(device, data: np.ndarray, rate: int) -> None:
+    """Play and block until the device has played it all. soundcard's own play() returns once
+    the last block is queued and then stops the stream, which cuts off the end of a sentence."""
+    _com_init()
+    with device.player(samplerate=rate) as player:
+        player.play(data)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and getattr(player, "currentpadding", 0) > 0:
+            time.sleep(0.01)
 
 
 class Speaker:
@@ -154,16 +174,17 @@ class Speaker:
             threads = []
             if self.monitor:
                 spk = sc.default_speaker()
-                threads.append(threading.Thread(target=lambda: (_com_init(), spk.play(data, samplerate=self.rate)),
-                                                daemon=True))
+                threads.append(threading.Thread(target=_play_out, args=(spk, data, self.rate), daemon=True))
             for t in threads:
                 t.start()
-            self.cable.play(data, samplerate=self.rate)  # blocks until played
-            for t in threads:
-                t.join(timeout=dur + 1)
-            time.sleep(0.15)
-            if after:
-                after()
+            try:
+                _play_out(self.cable, data, self.rate)
+            finally:
+                for t in threads:
+                    t.join(timeout=dur + 1)
+                time.sleep(0.15)
+                if after:
+                    after()
         return dur
 
     def stop(self) -> None:

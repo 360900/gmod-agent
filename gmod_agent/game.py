@@ -144,6 +144,7 @@ class Game:
         self.speech = None   # set by speech.attach()
         self.listener = None
         self.speaker = None
+        self.speaker_error = ""   # why there is no speaker although speaking is on
         self.analyzer = None
         self.links = None
         # what the model saw last
@@ -192,7 +193,7 @@ class Game:
                     self.speaker.start()
                 except RuntimeError as exc:
                     log.warning("Voice output unavailable: %s", exc)
-                    self.speaker = None
+                    self.speaker, self.speaker_error = None, str(exc)
             time.sleep(0.3)
             self.links.sync()
             self.links.start()

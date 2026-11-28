@@ -189,6 +189,7 @@ class WindowCapture:
             with self._cond:
                 if self._raw is not None:
                     self._sample_t = time.monotonic()
+                    self._cond.notify_all()
             return
         with self._cond:
             self._raw = got

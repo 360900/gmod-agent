@@ -15,7 +15,7 @@ dependencies = [
     "pillow",
     "evdev; sys_platform == 'linux'",
     "PyGObject; sys_platform == 'linux'",
-    "dxcam; sys_platform == 'win32'",
+    "dxcam>=0.3; sys_platform == 'win32'",
     "mss; sys_platform == 'win32'",
     "soundcard; sys_platform == 'win32'",
     "imageio-ffmpeg; sys_platform == 'win32'",

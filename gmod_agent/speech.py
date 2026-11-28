@@ -315,11 +315,13 @@ def _provider() -> str:
     try:
         import sherpa_onnx
 
+        libs = Path(sherpa_onnx.__file__).parent
         cuda_build = "cuda" in getattr(sherpa_onnx, "__version__", "") or any(
-            "cuda" in p.name for p in Path(sherpa_onnx.__file__).parent.rglob("*.so*"))
+            "cuda" in p.name.lower() for pat in ("*.so*", "*.dll") for p in libs.rglob(pat))
     except Exception:
         cuda_build = False
-    return "cuda" if cuda_build and ctypes.util.find_library("cuda") else "cpu"
+    driver = ctypes.util.find_library("nvcuda" if sys.platform == "win32" else "cuda")
+    return "cuda" if cuda_build and driver else "cpu"
 
 
 # glue ----------------------------------------------------------------------------------
@@ -371,7 +373,7 @@ class SpeechSystem:
                 self.why_not = str(exc)
                 log.exception("TTS unavailable")
         else:
-            self.why_not = "speaking is disabled (--no-speak)"
+            self.why_not = g.speaker_error or "speaking is disabled (--no-speak)"
         g.events.add("system", "Speech ready: " + ", ".join(
             n for n, ok in (("sound labels", self.tagger), ("listening", self.transcriber), ("voice", self.voice)) if ok))
 

@@ -549,6 +549,102 @@ class DuoTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--effort") + 1], "low")
 
 
+class WindowsAudioTest(unittest.TestCase):
+    """The WASAPI backend against a fake soundcard module."""
+
+    def setUp(self):
+        import sys
+        import types
+
+        played, self.played = [], None
+        test = self
+
+        class Player:
+            def __init__(self):
+                self.left = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                test.assertEqual(self.left, 0, "stream stopped before the buffer drained")
+
+            def play(self, data):
+                played.append(np.asarray(data))
+                self.left = 3
+
+            @property
+            def currentpadding(self):
+                self.left = max(0, self.left - 1)
+                return self.left
+
+        class Device:
+            def __init__(self, name):
+                self.name = self.id = name
+
+            def player(self, samplerate, channels=None, blocksize=None):
+                return Player()
+
+        class Recorder:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def record(self, numframes):
+                return np.full((numframes, 2), 0.1, np.float32)
+
+        class Mic(Device):
+            def recorder(self, samplerate, channels=None, blocksize=None):
+                return Recorder()
+
+        fake = types.ModuleType("soundcard")
+        fake.all_speakers = lambda: [Device("Speakers"), Device("CABLE Input (VB-Audio Virtual Cable)")]
+        fake.default_speaker = lambda: Device("Speakers")
+        fake.default_microphone = lambda: Device("CABLE Output")
+        fake.get_speaker = lambda name: Device(name)
+        fake.get_microphone = lambda id, include_loopback=False: Mic(id)
+        self._old = sys.modules.get("soundcard")
+        sys.modules["soundcard"] = fake
+        self.played = played
+
+    def tearDown(self):
+        import sys
+
+        if self._old is None:
+            sys.modules.pop("soundcard", None)
+        else:
+            sys.modules["soundcard"] = self._old
+
+    def test_voice_goes_to_the_cable_and_plays_out(self):
+        from gmod_agent import audio_win
+
+        sp = audio_win.Speaker(audio_win.LinkKeeper(), monitor=False)
+        sp.start()
+        self.assertIn("CABLE", sp.cable.name)
+        order = []
+        dur = sp.play(np.zeros(4800, np.float32), 48000, lambda: order.append("ptt down"),
+                      lambda: order.append("ptt up"))
+        self.assertEqual(order, ["ptt down", "ptt up"])
+        self.assertAlmostEqual(dur, 0.2, delta=0.01)
+        self.assertEqual(len(self.played), 1)
+
+    def test_listener_feeds_the_analyzer(self):
+        from gmod_agent import audio_win
+
+        got = []
+        an = type("A", (), {"feed": lambda self, block: got.append(block.shape)})()
+        ls = audio_win.Listener(an, audio_win.LinkKeeper())
+        ls.start()
+        deadline = time.monotonic() + 2
+        while len(got) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        ls.stop()
+        self.assertGreaterEqual(len(got), 3)
+        self.assertEqual(got[0], (audio_win.HOP, 2))
+
+
 class DepthTest(unittest.TestCase):
     def test_sectors_and_labels(self):
         from gmod_agent.depth import WALL, label, sectors

@@ -34,11 +34,7 @@ CURSOR_EMBEDDED = 2
 PERSIST_UNTIL_REVOKED = 2
 
 
-def state_dir() -> Path:
-    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    path = Path(base) / "gmod-agent"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+from .winutil import state_dir  # noqa: E402,F401  (one place for the state folder)
 
 
 # PIL raw decoder mode for every pixel format we accept.
