@@ -121,7 +121,10 @@ class Body:
         self.last_round_boundary = 0.0
 
     # background actions -------------------------------------------------------------
+    MAX_WALK = 2.0   # seconds: every walk ends on its own; the next frame decides whether to go on
+
     def walk(self, keys: list[str], ms: float | None) -> None:
+        ms = min(ms or self.MAX_WALK * 1000, self.MAX_WALK * 1000) if any(k in "wasd" for k in keys) else ms
         with self._lock:
             for k in keys:
                 code = self.game.input.code(k)
@@ -348,7 +351,7 @@ class Body:
             return
         if np.abs(small - prev).mean() < 0.6:
             self._still_since = self._still_since or now
-            if now - self._still_since > 1.2:
+            if now - self._still_since > 0.6:
                 self.stop_move()
                 self._still_since = None
                 self.game.events.add("instinct", "walking but not moving (blocked): stopped walking")
@@ -386,7 +389,12 @@ class Body:
                     self._turn(rest, f"{ev.label} was behind: turned {rest:+.0f}° more")
 
     def _on_hit(self) -> None:
-        if not self.instincts or not self._last_gunshot:
+        if not self.instincts or not self.game.model_playing():
+            return
+        if self.walking():   # walking on while being shot is how you die
+            self.stop_move()
+            self.game.events.add("instinct", "hit: stopped walking")
+        if not self._last_gunshot:
             return
         t, bearing = self._last_gunshot
         if time.monotonic() - t < 0.6 and abs(bearing) > 10:

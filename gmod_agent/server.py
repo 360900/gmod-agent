@@ -34,9 +34,10 @@ Call `guide` once at the start (and again after your context is compacted): it h
 about TTT, the keys, menus and this server's rules. Follow the server rules strictly.
 
 How control works: you set intent, the game keeps running. `walk`, `shoot` and turns continue
-in the background after a call returns, so keep moving while you think. A local fast loop
-reacts within ~100 ms on its own (instincts): it faces the shooter when you're hit, reloads
-when the clip runs dry, steers around walls and stops walking when you're blocked. It never
+in the background after a call returns, but walking comes in short legs (a goto lasts up to
+1.5 s, any walk stops after 2 s): look at each new frame before the next leg. A local fast loop
+reacts within ~100 ms on its own (instincts): when you're hit it stops walking and faces the
+shooter; it reloads when the clip runs dry, steers around walls and stops when you're blocked. It never
 turns toward sounds: you hear them in the digest and decide. Your view may have turned since
 your last frame: trust the newest frame. Instincts never
 pick targets or shoot; that's always your decision.

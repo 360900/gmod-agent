@@ -417,7 +417,7 @@ class BodyTest(unittest.TestCase):
         g.depth = FakeDepth()
         g.snapshot()
         out, _ = g.run_commands("goto 600 216")    # right of the centre of a 768x432 frame
-        self.assertIn("walking up to 3000 ms", out[0])
+        self.assertIn("walking up to 1500 ms", out[0])
         self.assertGreater(g.input.turns[-1][0], 0)
         self.assertEqual(g.input.turns[-1][1], 0)  # heading only, the view stays level
         w = g.input.code("w")
@@ -908,6 +908,17 @@ class VoiceChatDigestTest(unittest.TestCase):
         self.assertNotIn("YOU: chat: gg", d)
         g.events.add("heard", "where is everyone")
         self.assertNotIn("VOICE CHAT", g.digest(who="pilot"))
+
+
+class WalkingTest(unittest.TestCase):
+    def test_walks_are_short_and_stop_when_hit(self):
+        g = make_game()
+        w = g.input.code("w")
+        g.run_commands("walk w")
+        self.assertLessEqual(g.body._releases[w] - time.monotonic(), 2.0)   # never an endless walk
+        g.body._on_hit()
+        self.assertNotIn(w, g.input.held)
+        self.assertTrue(any("stopped walking" in e.text for e in g.events.since(0)))
 
 
 class DeadTest(unittest.TestCase):

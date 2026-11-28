@@ -111,7 +111,8 @@ WEAPON_SLOTS = tuple("123456789")
 ACTIONS_HELP = """\
 Commands, separated by ';' or newlines, run in order. Movement and shooting keep going in the
 background after the call returns, until you change them, so you never stand still while thinking.
-  walk <keys> [ms]          hold keys (w, a, s, d, ctrl, space; join with +, e.g. w+a), optionally for ms
+  walk <keys> [ms]          hold keys (w, a, s, d, ctrl, space; join with +, e.g. w+a) for ms
+                            (moving keys stop by themselves after 2000 ms at most)
   stopmove                  release all movement keys
   cjump                     crouch jump: jump, then hold crouch 1 s (reaches higher ledges; walk
                             toward the ledge while doing it). Never in a fight: the server bans it
@@ -126,8 +127,9 @@ background after the call returns, until you change them, so you never stand sti
   stopshoot / stop          stop firing / stop firing and moving
   aim <yaw> [pitch] [ms]    turn by degrees (+yaw right, +pitch up); ms>0 = smooth turn
   aimat <x> <y> [ms]        put pixel (x,y) of the LAST image under the crosshair
-  goto <x> <y> [ms]         turn toward pixel (x,y) of the LAST image and walk there (default 3000,
-                            max 6000 ms); stops on its own when something is close ahead or you're blocked
+  goto <x> <y> [ms]         turn toward pixel (x,y) of the LAST image and walk there (default 1500,
+                            max 3000 ms); stops on its own when something is close ahead, you're
+                            blocked or you get hit. Walk in short legs and look at each new frame
   fire [n] [gap_ms]         click attack n times now (default 1, gap 120 ms)
   click [x y] / rclick [x y] / move x y   click/hover at a pixel of the last image (menus, popups);
                             without x y: click where the cursor is
@@ -580,7 +582,7 @@ class Game:
             return f"aimat {x:g},{y:g} -> turned {yy:+.1f} {pp:+.1f}"
         if op == "goto":
             x, y = f(0), f(1)
-            ms = max(300.0, min(f(2, 3000.0), 6000.0))
+            ms = max(300.0, min(f(2, 1500.0), 3000.0))
             ty, _ = self._pixel_turn(x, y)  # heading only: keep looking where you were looking
             self.body.last_model_aim = time.monotonic()
             yy, _ = self.turn(ty, 0.0, natural_turn_ms(ty))

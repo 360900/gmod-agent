@@ -24,7 +24,8 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
    or below you. `aim 0 25` looks up, `aim 0 -25` down; `aimat` handles both directions.
 7. Weapons: `tap 3` (or 2) holds that slot and returns your weapon list. Check it before going
    for a weapon on the floor: a taken slot means you already have one and can't pick up another.
-8. Set continuous intent: `walk w` keeps you moving and `shoot 1500` keeps firing while you think.
+8. Movement comes in short legs: `goto` walks up to 1.5 s and any `walk` stops by itself
+   after 2 s, so look at the new frame before the next leg. `shoot 1500` keeps firing while you think.
    `stopmove`, `stopshoot` and `stop` end them. To shoot a player, `attack x y` (a pixel on them):
    a fast local loop aims at them and fires while their name shows; move in the same call:
    `attack 530 290 4000; walk d 600; tap space`.
