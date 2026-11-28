@@ -16,6 +16,9 @@ stops by itself near walls and people; aim the next goto from the new frame. No 
 Don't walk: glance (`aim -70 0`, `aim 80 0`), at most twice, then goto one. Never swing back
 and forth or spin around, and use `sweep`
 only for a Traitor's witness check.
+- Hazards: cacti, fire, spikes and deep drops hurt; keep away. Losing HP without gunshots is
+  one of those, never a reason to shoot anyone. Water: aim at the shore a little up and
+  `walk w+space 1500` until you're out.
 - Doors: aim at the door and `tap e`; doors can swing toward you, so step back if it's stuck.
 - Ladders: `aimat` the middle of the ladder, walk into it with w, then look up (`aim 0 40`) and
   hold w to climb (look down to go down); jump (space) to get off at the top.

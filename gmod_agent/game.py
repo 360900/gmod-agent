@@ -148,9 +148,10 @@ background after the call returns, until you change them, so you never stand sti
   sweep [n]                 look all around in n steps (default 4) and back; returns a frame per
                             heading. Only for a Traitor's witness check: others see you spin
 Keys and actions combine; one call can do several things at once, like a player's hands:
-  walk w+a 800 (diagonal), walk w+ctrl 1500 (crouch-walk), walk w+space 1200 (run and jump onto a
-  ledge), attack x y; walk d 700; tap space (strafe and jump while fighting). Every jump is a
-  crouch jump (legs pulled up, reaches higher), except during a fight, where it's a plain jump.
+  walk w+a 800 (diagonal), walk w+ctrl 1500 (crouch-walk), walk w+space 1200 (hold jump while
+  walking: onto ledges, and in water it swims up and climbs out onto the shore), attack x y; walk d
+  700; tap space (strafe and jump while fighting). A single jump (tap space) is a crouch jump
+  (legs pulled up), except during a fight, where it's a plain jump.
 Held keys are released if you make no call for 15 s."""
 
 
@@ -413,8 +414,19 @@ class Game:
         """Every jump is a crouch jump (jump, then crouch at once: the legs come up and you clear
         more), except in a fight, where this server counts crouch-jumping as an exploit."""
         others = [k for k in keys if k != "space"]
-        if others:   # e.g. walk w+space 1200: keep walking while jumping
-            self.body.walk(others, ms if op != "tap" else None)
+        if op in ("walk", "hold") and (ms or 0) >= 500:
+            # Held jump: swims up and climbs out of water, hops up ledges. Only a short crouch at
+            # the start (legs up for a ledge): crouching longer sinks you in water.
+            self.body.walk(others + ["space"], ms)
+            if not self.fighting():
+                time.sleep(0.05)
+                ctrl = self.input.code("ctrl")
+                with self.body._lock:
+                    self.input.press(ctrl)
+                    self.body._releases[ctrl] = time.monotonic() + 0.3
+            return f"{op} {'+'.join(keys)} {ms:g}: holding jump (swims up, climbs out of water, hops onto ledges)"
+        if others:   # e.g. tap w+space: keep walking while jumping
+            self.body.walk(others, None)
         if self.fighting():
             self.input.tap(self.input.code("space"), 0.04)
             return f"{op} {'+'.join(keys)}: jumped (no crouch in a fight)"
@@ -477,11 +489,11 @@ class Game:
             parts.append("speaking")
         return " | ".join(parts)
 
-    def set_orders(self, text: str, situation: str = "", goal: str = "") -> None:
+    def set_orders(self, text: str, situation: str = "", goal: str = "", shoot: str = "") -> None:
         situation = " ".join(situation.split())[:500] or self.orders.get("situation", "")
         goal = " ".join(goal.split())[:300] or self.orders.get("goal", "")
         self.orders = {"text": " ".join(text.split())[:800], "situation": situation, "goal": goal,
-                       "t": time.monotonic()}
+                       "shoot": " ".join(shoot.split())[:200], "t": time.monotonic()}
         self.events.add("note", f"orders: {self.orders['text']}", orders=True)
 
     def orders_text(self) -> str:
@@ -495,7 +507,23 @@ class Game:
             out += f"\nGOAL: {o['goal']}"
         if o.get("situation"):
             out += f"\nSITUATION: {o['situation']}"
+        out += (f"\nYOU MAY SHOOT: {o['shoot']}" if o.get("shoot") else
+                "\nYOU MAY SHOOT: nobody (only someone you hear AND see shooting at you)")
         return out
+
+    def may_shoot(self) -> str | None:
+        """None when shooting is allowed, else why not. With a strategist (duo), the pilot shoots
+        only whom the orders name, or in self-defense: a gunshot heard right before a hit. Damage
+        from cacti, fire, falls or water is no reason to shoot anybody."""
+        if not self.orders.get("t"):
+            return None   # solo play: the model decides by the rules itself
+        if self.orders.get("shoot"):
+            return None
+        if self.body.under_fire():
+            return None
+        return ("refused: the orders allow shooting nobody, and nobody is shooting at you (no gunshot "
+                "right before your last hit: damage without gunshots is the environment, like a cactus, "
+                "fire or a fall). Step away from the danger instead")
 
     def addressed(self, text: str) -> bool:
         """Whether a voice line uses our in-game name (or a part of it, like "Sonnet")."""
@@ -599,6 +627,8 @@ class Game:
                 roam.follow_view(0.3)
             elif op == "sweep":
                 roam.follow_view(1.5)
+        if op in ("attack", "shoot", "fire") and (why := self.may_shoot()):
+            return f"{op}: {why}"
         if op in ("walk", "tap", "hold", "down") and a and "space" in a[0].lower().split("+"):
             return self._jump(op, a[0].lower().split("+"), f(1))
         if op == "walk":

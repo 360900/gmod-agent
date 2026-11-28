@@ -122,6 +122,8 @@ class Body:
         self.dead = False              # died this round: out until the next one
         self._no_hp_since: float | None = None
         self._ghost_since: float | None = None   # a grey world must last before it means dead
+        self.last_hit = 0.0
+        self.last_shot_hit = 0.0       # a hit right after a gunshot: someone shooting at us
         self.last_round_boundary = 0.0
 
     # background actions -------------------------------------------------------------
@@ -419,17 +421,32 @@ class Body:
                 if abs(rest) > 5:
                     self._turn(rest, f"{ev.label} was behind: turned {rest:+.0f}° more")
 
+    def under_fire(self, within: float = 4.0) -> bool:
+        return time.monotonic() - self.last_shot_hit < within
+
     def _on_hit(self) -> None:
+        now = time.monotonic()
+        self.last_hit = now
+        shot = self._last_gunshot is not None and now - self._last_gunshot[0] < 1.0
+        if shot:
+            self.last_shot_hit = now
         if not self.instincts or not self.game.model_playing():
             return
         roam = getattr(self.game, "roam", None)
         if roam is not None and roam.enabled:
             roam.hold(1.5)
+        if not shot:
+            # Damage with no gunshot: a cactus, fire, a fall, drowning. Back off what we walked into.
+            was_walking = bool(self.walking())
+            self.stop_move()
+            if was_walking:
+                self.walk(["s"], 500)
+            self.game.events.add("instinct", "hurt without any gunshot: the environment (cactus, fire, a "
+                                 "fall, water), not a player" + ("; stepped back" if was_walking else ""))
+            return
         if self.walking():   # walking on while being shot is how you die
             self.stop_move()
             self.game.events.add("instinct", "hit: stopped walking")
-        if not self._last_gunshot:
-            return
         t, bearing = self._last_gunshot
         if time.monotonic() - t < 0.6 and abs(bearing) > 10:
             self._turn(bearing, f"hit: faced the shots {audio.bearing_text(bearing)}", verify="gunshot")

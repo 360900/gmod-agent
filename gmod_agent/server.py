@@ -120,6 +120,11 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
 
 - You have a player's hands: combine keys and actions in one call (`walk w+ctrl 1500`,
   `walk w+space 900` to get over something, `attack x y; walk a 600; tap space`); see below.
+- You may only shoot whom YOU MAY SHOOT names, or someone you hear and see shooting at you
+  (gunshots and hits). attack/shoot/fire are refused otherwise. Losing HP without gunshots is
+  the environment (cactus, fire, a fall, water): step away from it, never shoot anyone over it.
+- Stay away from hazards: cacti, fire, spikes, lasers, deep drops. In water, aim at the shore
+  a little up and `walk w+space 1500` until you're out; don't swim out to open water.
 - Speed is everything: write no text, answer with the tool call alone, and keep `note` to at
   most 6 words ("going to the lab", "attacking red shirt").
 - Move with `goto x y` toward something you can see and want (a person, a doorway, a body, a
@@ -177,6 +182,10 @@ for shooting. Examples: "Go to the group in the lab, stay with them. Do not shoo
 "KOS Tim (green jacket, killed Sarah): shoot him on sight." / As Traitor: "Follow the player in
 the red shirt; kill him only when sweep shows nobody else around."
 
+The pilot can only shoot whom the `shoot` field of set_orders names (or someone shooting at it
+right now, gunshots and hits). Fill it in, by name and look with the reason, only for a proven
+Traitor or a target you are ABSOLUTELY SURE about, and clear it when that's over. Losing HP
+without gunshots is the environment (cactus, fire, fall), never a reason to shoot.
 Allow a kill only when you are ABSOLUTELY SURE it is permitted: as Innocent/Detective only for
 someone seen killing an innocent, shooting at you or an innocent, or proven Traitor; as Traitor
 only with no witnesses, never fellow Traitors. Order weapon pickups only for slots the pilot hasn't
@@ -423,12 +432,14 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         return knowledge(topic)
 
     @tool
-    async def set_orders(orders: str, goal: str = "", situation: str = "") -> str:
+    async def set_orders(orders: str, goal: str = "", situation: str = "", shoot: str = "") -> str:
         """Replace the pilot's orders. `orders`: short, concrete and visual: what to do now, where
-        to go, whom to follow, and exactly when shooting is allowed (and at whom). `goal`: what
-        you are trying to achieve and why. `situation`: one line on the round so far (role, KOS
-        list with reasons, suspects, bodies)."""
-        game.set_orders(orders, situation, goal)
+        to go, whom to follow. `goal`: what you are trying to achieve and why. `situation`: one
+        line on the round so far (role, KOS list with reasons, suspects, bodies). `shoot`: who the
+        pilot may shoot right now, by name and look, with the reason ("Bob, red shirt: KOS, killed
+        Alice"); empty = nobody. The pilot's attack, shoot and fire commands are refused unless
+        this names someone, or it hears gunshots and gets hit (self-defense)."""
+        game.set_orders(orders, situation, goal, shoot)
         return "Orders published."
 
     @tool

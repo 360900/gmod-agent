@@ -1073,21 +1073,51 @@ class WalkingTest(unittest.TestCase):
         w = g.input.code("w")
         g.run_commands("walk w")
         self.assertLessEqual(g.body._releases[w] - time.monotonic(), 2.0)   # never an endless walk
-        g.body._on_hit()
+        g.body._on_hit()                         # no gunshot: a cactus or the like
         self.assertNotIn(w, g.input.held)
-        self.assertTrue(any("stopped walking" in e.text for e in g.events.since(0)))
+        self.assertIn(g.input.code("s"), g.input.held)   # backs off what it walked into
+        self.assertTrue(any("environment" in e.text for e in g.events.since(0)))
+        self.assertFalse(g.body.under_fire())
+        g.run_commands("walk w")
+        g.body._last_gunshot = (time.monotonic(), 40.0)
+        g.body._on_hit()                         # right after a gunshot: someone shooting at us
+        self.assertNotIn(w, g.input.held)
+        self.assertTrue(any("hit: stopped walking" in e.text for e in g.events.since(0)))
+        self.assertTrue(g.body.under_fire())
+
+    def test_pilot_shoots_only_with_permission_or_in_self_defense(self):
+        g = make_game()
+        g.snapshot()
+        g.set_orders("Stay with the group.")            # a strategist is in charge
+        self.assertIn("YOU MAY SHOOT: nobody", g.orders_text())
+        lines, _ = g.run_commands("attack 300 200; shoot 500; fire 2")
+        self.assertTrue(all("refused" in l for l in lines), lines)
+        self.assertFalse(g.body.shooting)
+        g.body.last_hit = g.body.last_shot_hit = time.monotonic()   # gunshots + hits: self-defense
+        lines, _ = g.run_commands("shoot 300")
+        self.assertNotIn("refused", lines[0])
+        g.body.stop_shoot()
+        g.body.last_shot_hit = 0
+        g.set_orders("KOS Bob.", shoot="Bob, red shirt: killed Alice")
+        self.assertIn("YOU MAY SHOOT: Bob", g.orders_text())
+        lines, _ = g.run_commands("shoot 300")
+        self.assertNotIn("refused", lines[0])
 
 
 class JumpTest(unittest.TestCase):
     def test_every_jump_crouches_except_in_a_fight(self):
         g = make_game()
         space, ctrl, w = (g.input.code(k) for k in ("space", "ctrl", "w"))
-        lines, _ = g.run_commands("walk w+space 900")
+        lines, _ = g.run_commands("tap space")
         self.assertIn("crouch jump", lines[0])
         self.assertIn(space, g.input.taps)
         self.assertIn(ctrl, g.input.held)       # crouch held right after the jump
-        self.assertIn(w, g.input.held)          # and still walking
-        self.assertNotIn(space, g.input.held)   # space is tapped, never held down
+        g.input.held.clear()
+        lines, _ = g.run_commands("walk w+space 1200")   # swimming up / out of water
+        self.assertIn("holding jump", lines[0])
+        self.assertIn(space, g.input.held)
+        self.assertIn(w, g.input.held)
+        self.assertLess(g.body._releases[ctrl] - time.monotonic(), 0.4)   # only a short crouch
         g.input.held.clear()
         g.body.shoot(1000, 0)
         lines, _ = g.run_commands("tap space")
