@@ -6,8 +6,8 @@ open space inside the world, with a floor under the feet, and a trail of them fi
 So this collects positions while playing, asks world.mapid which map they fit, and loads that
 map's navigation (world.mapnav: built in a background thread on first sight, then cached).
 
-Until a map is identified with confidence, `nav` is None and navigation falls back to the
-depth-only navigator: an uncertain match never becomes hard collision truth. After that every
+Until a map is identified with confidence, `nav` is None and `move` falls back to steering by
+the depth reading: an uncertain match never becomes hard collision truth. After that every
 position is checked against the map; if positions stop fitting (map change, wrong match) it
 lets go of the map and identifies again.
 """
@@ -76,9 +76,8 @@ class MapManager:
         self.nav, self.name, self.state, self.detail = None, None, "unknown", ""
         self.samples = self.samples[-2:]
         self._misfits = 0
-        mapnav = getattr(self.game, "mapnav", None)
-        if mapnav is not None and mapnav.active:
-            mapnav.stop("map knowledge dropped")
+        # routes planned on the old map are wrong now
+        self.game.brain.cancel("move", why="map knowledge dropped")
 
     def _check_fit(self, pose) -> None:
         nav = self.nav

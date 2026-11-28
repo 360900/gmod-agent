@@ -304,8 +304,9 @@ class DepthSense:
                 self.proc = None
                 time.sleep(1)
                 continue
-            nav = getattr(self.game, "navigator", None)
-            period = 0.0 if nav is not None and nav.active else self.period   # as fast as it goes while navigating
+            brain = getattr(self.game, "brain", None)
+            moving = brain is not None and any(i.live and i.kind == "move" for i in list(brain.intents.values()))
+            period = 0.0 if moving else self.period   # as fast as it goes while a route is driven
             time.sleep(max(0.0, period - (time.monotonic() - t0)))
 
     def _update(self, d: np.ndarray, pitch: float, yaw: float, t0: float) -> None:

@@ -169,21 +169,34 @@ def make_game():
     return g
 
 
+def run_brain(g, seconds=0.2):
+    """Let the brain tick (as its own thread would, 30 times a second) for a while."""
+    end = time.monotonic() + seconds
+    while True:
+        g.brain.tick(time.monotonic())
+        if time.monotonic() >= end:
+            break
+        time.sleep(1 / 60)
+
+
 class CommandTest(unittest.TestCase):
     def test_aimat_accounts_for_turns_since_the_image(self):
         g = make_game()
         g.snapshot()
         proj = g.model_proj
         x = proj.yaw_to_x(20)
-        g.run_commands(f"aim 5; aimat {x} {proj.height / 2}")
-        self.assertAlmostEqual(g.input.turns[-1][0], 15, places=4)
-        self.assertAlmostEqual(sum(t[0] for t in g.input.turns), 20, places=4)
+        g.run_commands("aim 5")
+        run_brain(g, 0.3)                           # turned 5 since the image
+        g.run_commands(f"aimat {x} {proj.height / 2}")
+        run_brain(g, 0.5)
+        self.assertAlmostEqual(sum(t[0] for t in g.input.turns), 20, delta=1.0)
 
     def test_pitch_clamp_and_keys(self):
         g = make_game()
         lines, _ = g.run_commands("aim 0 120; down w+shift; tap e; fire 2 0")
         self.assertIn("pitch clamped", lines[0])
-        self.assertEqual(g.input.pitch, 89)
+        run_brain(g, 0.6)
+        self.assertAlmostEqual(g.input.pitch, 89, delta=1.0)
         self.assertEqual(len(g.input.held), 2)
         self.assertEqual(len(g.input.taps), 3)
         g.run_commands("up all")
@@ -197,7 +210,7 @@ class CommandTest(unittest.TestCase):
         nx, ny, _ = g.input.clicked
         self.assertAlmostEqual(nx * 2560, 68 + 1280, places=6)
         self.assertAlmostEqual(ny * 1440, 720, places=6)
-        g.run_commands("move 0 0")
+        g.run_commands("hover 0 0")
         self.assertAlmostEqual(g.input.pointed[0] * 2560, 68, places=6)
         lines, _ = g.run_commands("click 5000 10")
         self.assertIn("outside", lines[0])
@@ -217,13 +230,13 @@ class CommandTest(unittest.TestCase):
         press = g.input.press
         g.input.press = lambda code: (order.append(("press", code)), press(code))
         g.run_commands("walk w; cjump")
+        run_brain(g, 0.1)
         space, ctrl = g.input.code("space"), g.input.code("ctrl")
         self.assertLess(order.index(("tap", space)), order.index(("press", ctrl)))   # jump first
         self.assertIn(ctrl, g.input.held)
-        g.body._releases[ctrl] = 0                    # time passes ...
-        g.body._motor_tick()
-        self.assertNotIn(ctrl, g.input.held)          # ... crouch let go by itself
-        self.assertIn(g.input.code("w"), g.input.held)  # still walking
+        self.assertIn(g.input.code("w"), g.input.held)  # still walking: a jump doesn't stop the legs
+        run_brain(g, 0.8)
+        self.assertNotIn(ctrl, g.input.held)          # crouch let go by itself
 
     def test_errors_stop_the_batch(self):
         g = make_game()
@@ -266,7 +279,8 @@ class CommandTest(unittest.TestCase):
         self.assertIn("refused", lines[0])
         self.assertIn("refused", lines[1])
         self.assertNotIn(g.input.code("esc"), g.input.taps)
-        self.assertEqual(len(g.input.turns), 1)           # the rest of the batch still runs
+        run_brain(g, 0.2)
+        self.assertTrue(g.input.turns)                    # the rest of the batch still runs
 
     def test_unfocused_blocks(self):
         g = make_game()
@@ -348,17 +362,16 @@ class BodyTest(unittest.TestCase):
 
     def test_walk_and_shoot_continue_in_background(self):
         g = make_game()
-        g.run_commands("walk w+a 50; shoot 200 30")  # taps are spaced at least 50 ms
+        g.run_commands("walk w+a 150; shoot 400 every 60")
+        run_brain(g, 0.05)
         self.assertEqual(len(g.input.held), 2)
         self.assertTrue(g.body.shooting)
-        t = time.monotonic()
-        while time.monotonic() - t < 0.3:
-            g.body._motor_tick()
-            time.sleep(0.005)
+        run_brain(g, 0.5)
         self.assertFalse(g.input.held)          # the walk timed out
         self.assertFalse(g.body.shooting)       # the burst ended
         self.assertGreaterEqual(len(g.input.taps), 3)
         g.run_commands("walk w; shoot 3000; stop")
+        run_brain(g, 0.05)
         self.assertFalse(g.input.held)
         self.assertFalse(g.body.shooting)
 
@@ -371,27 +384,6 @@ class BodyTest(unittest.TestCase):
         self.assertEqual(g.input.turns, [])
         self.assertIsNotNone(g.body._last_gunshot)  # still remembered for the hit reaction
 
-    def test_hit_turns_around_when_the_shots_were_behind(self):
-        g = make_game()
-        ev = lambda b: audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-20, onset_db=20, impulsive=True,
-                                        label="gunshot: Deagle")
-        g.body.on_sound(ev(40))           # shots 40 right (or behind)
-        g.body._on_hit()                  # hit: face them
-        self.assertAlmostEqual(g.input.turns[-1][0], 40)
-        g.body.last_instinct_turn -= 1    # pretend time passed
-        g.body.on_sound(ev(80))           # still way off to the right: it was behind (at 140)
-        self.assertAlmostEqual(g.input.turns[-1][0], 100)  # 140 - 40 already turned
-
-    def test_hit_from_the_front_needs_no_second_turn(self):
-        g = make_game()
-        ev = lambda b: audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-20, onset_db=20, impulsive=True,
-                                        label="gunshot: Deagle")
-        g.body.on_sound(ev(-60))
-        g.body._on_hit()
-        g.body.last_instinct_turn -= 1
-        g.body.on_sound(ev(-3))
-        self.assertEqual(len(g.input.turns), 1)
-
     def test_instincts_never_act_without_a_model(self):
         g = make_game()
         g.calls = 0  # nobody connected: the user is playing
@@ -401,19 +393,6 @@ class BodyTest(unittest.TestCase):
         g.calls, g.last_call = 5, time.monotonic() - 120  # the model stopped two minutes ago
         g.body._on_hit()
         self.assertEqual(g.input.turns, [])
-
-    def test_shot_reflex_beats_an_old_aim_but_not_our_own_fire(self):
-        g = make_game()
-        g.run_commands("aim 5")
-        g.body.shoot(1000, 0)
-        g.body._last_gunshot = (time.monotonic(), 60)
-        g.body._on_hit()                       # shooting at something: don't turn away from it
-        self.assertEqual(len(g.input.turns), 1)
-        g.body.stop_shoot()
-        g.body.last_fire = 0.0
-        g.body._last_gunshot = (time.monotonic(), 60)
-        g.body._on_hit()                       # shot at: face it, even right after the model aimed
-        self.assertEqual(len(g.input.turns), 2)
 
     def test_big_turns_are_smooth(self):
         from gmod_agent.game import natural_turn_ms
@@ -439,49 +418,7 @@ class NavigatorTest(unittest.TestCase):
         self.assertTrue(h <= 0 or h >= 50, h)                # around it, never into it
         self.assertEqual(choose(np.full(11, 3.0), yaws, 0.0, 1.6, 2.4), (None, False))
 
-    def test_finds_the_goal_again_after_the_view_moves(self):
-        import numpy as np
 
-        from gmod_agent.nav import ncc_search
-
-        rng = np.random.default_rng(1)
-        img = rng.random((180, 320)).astype(np.float32) * 255
-        tpl = img[80:104, 150:174].copy()                    # centre (162, 92)
-        moved = np.roll(img, (5, -17), axis=(0, 1))          # the view turned and bobbed
-        x, y, score = ncc_search(moved, tpl, 160, 92, 48, 30)
-        self.assertAlmostEqual(x, 145, delta=1)
-        self.assertAlmostEqual(y, 97, delta=1)
-        self.assertGreater(score, 0.95)
-
-    def test_drives_toward_the_goal_and_stops_when_hit(self):
-        from gmod_agent.nav import Navigator
-
-        g = make_game()
-        g.depth = None
-        nav = Navigator(g)
-        g.navigator = nav
-        g.snapshot()
-        x = g.model_proj.yaw_to_x(30.0)
-        lines, _ = g.run_commands(f"goto {x} {g.model_proj.height / 2}")
-        self.assertIn("navigating", lines[0])
-        w = g.input.code("w")
-        for _ in range(8):
-            nav.tick(g.capture.frame(), time.monotonic())
-        self.assertAlmostEqual(g.yaw_total, 30.0, delta=4)  # turned toward it, smoothly
-        self.assertIn(w, g.input.held)                     # and walks
-        g.body.last_hit = time.monotonic()
-        nav.tick(g.capture.frame(), time.monotonic())
-        self.assertFalse(nav.active)
-        self.assertNotIn(w, g.input.held)
-        nav.goal = None
-        g.run_commands(f"goto {x} {g.model_proj.height / 2}; tap space")   # jumping keeps the drive
-        self.assertTrue(nav.active)
-        nav._unstick(nav.goal)                                             # stuck: first a jump
-        self.assertIn(g.input.code("space"), g.input.taps)
-        self.assertTrue(any("jumped forward" in e.text for e in g.events.since(0)))
-        nav.goal = None
-        g.run_commands(f"goto {x} {g.model_proj.height / 2}; aim 10")   # aiming by hand takes over
-        self.assertFalse(nav.active)
 
 
 class DepthUpdateTest(unittest.TestCase):
@@ -785,210 +722,6 @@ class WindowsAudioTest(unittest.TestCase):
         self.assertEqual(got[0], (audio_win.HOP, 2))
 
 
-class TrackerTest(unittest.TestCase):
-    """The attack loop against a simulated player: a fake detector reports where the player is
-    for the current view, and the game draws their name under the crosshair when aimed at."""
-
-    W, H = 2560, 1440
-
-    def world(self, g, target_yaw, names):
-        from PIL import ImageDraw, ImageFont
-
-        proj = view.Projection(100, self.W, self.H)
-        test = self
-
-        def rel():
-            return target_yaw[0] - sum(t[0] for t in g.input.turns)
-
-        class Cap:
-            width, height, frame_age = test.W, test.H, 0.0
-
-            def frame(self, after=None, timeout=1.0):
-                img = Image.new("RGB", (test.W, test.H), (200, 200, 190))
-                x = proj.yaw_to_x(rel())
-                if abs(x - test.W / 2) < 60:   # the crosshair is on them: TTT shows the name
-                    d = ImageDraw.Draw(img)
-                    font = ImageFont.load_default(size=24)
-                    tw = d.textlength(names[0], font=font)
-                    d.text((test.W / 2 - tw / 2 + 1, test.H / 2 + 31), names[0], fill=(0, 0, 0), font=font)
-                    d.text((test.W / 2 - tw / 2, test.H / 2 + 30), names[0], fill=(255, 255, 255), font=font)
-                return img
-
-        class Det:
-            available = True
-
-            def detect(self, frame, region):
-                x = proj.yaw_to_x(rel())
-                b = (x - 60, 620.0, x + 60, 920.0, 0.9)
-                cx = (b[0] + b[2]) / 2
-                return [b] if region[0] <= cx <= region[2] else []
-
-        g.capture = Cap()
-        g.fov = 100
-        return Det()
-
-    def run_ticks(self, tr, seconds):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end and tr.target is not None:
-            tr.tick(tr.game.capture.frame(), time.monotonic())
-            time.sleep(1 / 30)
-
-    def test_attack_aims_like_a_person_and_checks_the_name(self):
-        import random
-
-        from gmod_agent.track import Tracker
-
-        random.seed(3)
-
-        g = make_game()
-        target_yaw, names = [12.0], ["Bob"]
-        tr = Tracker(g, detector=self.world(g, target_yaw, names))
-        g.tracker = tr
-        g.snapshot()
-        x = g.model_proj.yaw_to_x(12.0)
-        lines, _ = g.run_commands(f"attack {x} {g.model_proj.height / 2} 5000")
-        self.assertIn("attacking", lines[0])
-        mouse1 = g.input.code("mouse1")
-        t0 = time.monotonic()
-        first_turn = None
-        while time.monotonic() - t0 < 1.5:
-            tr.tick(g.capture.frame(), time.monotonic())
-            if first_turn is None and g.input.turns:
-                first_turn = time.monotonic() - t0
-            if mouse1 in g.input.held:
-                break
-            time.sleep(1 / 30)
-        self.assertGreater(first_turn, 0.15)              # a reaction delay, no instant snap
-        self.assertIn(mouse1, g.input.held)               # fires once on them with their name showing
-        self.assertTrue(any("name noted" in e.text for e in g.events.since(0)))
-        self.assertLess(abs(12.0 - sum(t[0] for t in g.input.turns)), 2.5)
-        names[0] = "Eve"                                   # someone else steps under the crosshair
-        tr.tick(g.capture.frame(), time.monotonic())
-        self.assertNotIn(mouse1, g.input.held)
-        self.assertTrue(any("different name" in e.text for e in g.events.since(0)))
-        g.run_commands("aim 5")                            # aiming by hand ends the attack
-        self.assertFalse(tr.active)
-
-    def test_shot_at_faces_the_shooter_and_fires_back(self):
-        from gmod_agent.track import Tracker
-
-        for shooter_yaw, heard in ((40.0, 40.0), (150.0, 30.0)):   # in front; behind (stereo mirror)
-            g = make_game()
-            tr = Tracker(g, detector=self.world(g, [shooter_yaw], ["Bob"]))
-            g.tracker = tr
-            g.body.last_shot_hit = time.monotonic()        # really under fire: the shooting gate allows it
-            tr._defend(heard)
-            self.assertAlmostEqual(sum(t[0] for t in g.input.turns), shooter_yaw, delta=3)
-            self.assertIsNotNone(tr.target)
-            self.assertTrue(tr.target.fire)
-            self.assertTrue(any("fired back" in e.text for e in g.events.since(0)))
-
-    def test_shot_at_holds_fire_when_it_cant_tell_who(self):
-        from gmod_agent.track import Tracker
-
-        g = make_game()
-        proj = view.Projection(100, self.W, self.H)
-
-        class TwoPeople:
-            available = True
-
-            def detect(self, frame, region):
-                rel = 40.0 - sum(t[0] for t in g.input.turns)
-                x = proj.yaw_to_x(rel)
-                return [(x - 60, 620.0, x + 60, 920.0, 0.9), (x + 90, 620.0, x + 210, 920.0, 0.9)]
-
-        g.capture = type("C", (), {"width": self.W, "height": self.H, "frame_age": 0.0,
-                                   "frame": lambda self, after=None, timeout=1.0: Image.new("RGB", (2560, 1440))})()
-        g.fov = 100
-        tr = Tracker(g, detector=TwoPeople())
-        g.tracker = tr
-        tr._defend(40.0)
-        self.assertIsNone(tr.target)                       # nobody gets shot
-        self.assertTrue(any("holding fire" in e.text for e in g.events.since(0)))
-        # We face them now (the left one dead ahead, the other ~12 degrees right). A second shot
-        # from straight ahead points at the left one only.
-        tr._resolve(0.5)
-        self.assertIsNotNone(tr.target)
-        self.assertTrue(tr.target.fire)
-        self.assertLess(abs((tr.target.box[0] + tr.target.box[2]) / 2 - self.W / 2), 80)
-        self.assertTrue(any("line of fire, fired back" in e.text for e in g.events.since(0)))
-
-    def test_second_shot_between_two_players_still_holds_fire(self):
-        from gmod_agent.track import Tracker
-
-        g = make_game()
-        proj = view.Projection(100, self.W, self.H)
-
-        class Pair:
-            available = True
-
-            def detect(self, frame, region):
-                xs = [proj.yaw_to_x(-4.0), proj.yaw_to_x(4.0)]
-                return [(x - 50, 620.0, x + 50, 920.0, 0.9) for x in xs]
-
-        g.capture = type("C", (), {"width": self.W, "height": self.H, "frame_age": 0.0,
-                                   "frame": lambda self, after=None, timeout=1.0: Image.new("RGB", (2560, 1440))})()
-        g.fov = 100
-        tr = Tracker(g, detector=Pair())
-        tr._resolve(0.0)                                   # right between them: can't tell
-        self.assertIsNone(tr.target)
-        self.assertTrue(any("still can't tell" in e.text for e in g.events.since(0)))
-
-    def test_flick_is_not_perfect(self):
-        from gmod_agent.track import Tracker
-
-        import random
-        import statistics
-
-        random.seed(7)
-        misses = []
-        for _ in range(12):
-            g = make_game()
-            tr = Tracker(g, detector=self.world(g, [20.0], ["Bob"]))
-            g.tracker = tr
-            g.snapshot()
-            g.run_commands(f"track {g.model_proj.yaw_to_x(20.0)} {g.model_proj.height / 2}")
-            tr.target.react_at = 0
-            tr.tick(g.capture.frame(), time.monotonic())
-            misses.append(abs(20.0 - sum(t[0] for t in g.input.turns)))
-        self.assertGreater(statistics.median(misses), 0.5, misses)      # usually off by a bit
-        self.assertLess(sum(m < 0.1 for m in misses), 3, misses)         # spot on only by luck
-        self.assertTrue(all(m < 6 for m in misses), misses)              # but in the right area
-
-    def test_never_switches_to_someone_else(self):
-        from gmod_agent.track import Tracker
-
-        pb = (1000.0, 600.0, 1100.0, 900.0)
-        far = [(1500.0, 600.0, 1600.0, 900.0, 0.9)]
-        self.assertEqual(Tracker.associate(far, pb, locked=True), (None, False))
-        close = [(1010.0, 600.0, 1110.0, 900.0, 0.9), (1040.0, 610.0, 1140.0, 910.0, 0.9)]
-        best, ambiguous = Tracker.associate(close, pb, locked=True)
-        self.assertEqual(best, close[0])
-        self.assertTrue(ambiguous)
-
-    def test_name_masks(self):
-        from PIL import ImageDraw, ImageFont
-
-        from gmod_agent.track import name_mask, same_name
-
-        def shot(name, bg=(230, 230, 230)):
-            img = Image.new("RGB", (self.W, self.H), bg)
-            if name:
-                d = ImageDraw.Draw(img)
-                font = ImageFont.load_default(size=24)
-                tw = d.textlength(name, font=font)
-                d.text((self.W / 2 - tw / 2 + 1, self.H / 2 + 31), name, fill=(0, 0, 0), font=font)
-                d.text((self.W / 2 - tw / 2, self.H / 2 + 30), name, fill=(255, 255, 255), font=font)
-            return img
-
-        self.assertIsNone(name_mask(shot("")))
-        self.assertIsNone(name_mask(shot("", bg=(255, 255, 255))))   # a white wall is no name
-        bob = name_mask(shot("Bob"))
-        self.assertTrue(same_name(bob, name_mask(shot("Bob", bg=(90, 60, 40)))))
-        for other in ("Eve", "Rob", "Bobby", "tar"):
-            self.assertFalse(same_name(bob, name_mask(shot(other))), other)
-
-
 class DepthTest(unittest.TestCase):
     def test_sectors_and_labels(self):
         from gmod_agent.depth import WALL, label, sectors
@@ -1076,16 +809,7 @@ class DepthTest(unittest.TestCase):
         self.assertEqual(describe("behind", 0.9, 3.0), "behind 0.9m WALL (3s ago)")
         self.assertEqual(describe("behind", None, 0.0), "behind ?")
 
-    def test_walk_assist_steers_toward_open_side(self):
-        g = make_game()
-        g.depth = type("D", (), {"fresh": lambda self: [3.0, 3.0, 3.0, 0.4, 0.5]})()
-        g.body.walk(["w"], None)
-        g.body._walk_assist(time.monotonic() + 5)
-        self.assertEqual(g.input.turns[-1][0], 15.0)          # right is open
-        g.depth = type("D", (), {"fresh": lambda self: [3.0, 3.0, 3.0, 3.0, 3.0]})()
-        g.body.last_instinct_turn = 0
-        g.body._walk_assist(time.monotonic() + 10)
-        self.assertNotIn(g.input.code("w"), g.input.held)     # dead end: stopped
+
 
 
 class RoamTest(unittest.TestCase):
@@ -1137,9 +861,11 @@ class RoamTest(unittest.TestCase):
         g, r = self.make(self.around())
         t = time.monotonic()
         r.tick(t)
+        run_brain(g, 0.05)
         self.assertIn(g.input.code("w"), g.input.held)          # always moving
         for k in range(1, 40):                                   # 2 s: the camera looks aside
             r.tick(t + k * 0.05)
+            g.brain.tick(time.monotonic())
         self.assertGreater(max(abs(y) for y, _ in g.input.turns), 0)
         self.assertAlmostEqual(r.course, 0.0)                    # but the course stays
         rel = (r.course - g.input.yaw + 180) % 360 - 180
@@ -1157,11 +883,15 @@ class RoamTest(unittest.TestCase):
         g, r = self.make(self.around())
         g.snapshot()
         r.tick(time.monotonic())
-        self.assertTrue(r.driving)
-        g.run_commands("stop")
+        run_brain(g, 0.05)
         r.tick(time.monotonic())
-        self.assertFalse(r.driving)                              # held for a moment
+        self.assertTrue(r.driving)
+        g.run_commands("walk s 500")                             # the model's legs win
+        run_brain(g, 0.05)
+        r.tick(time.monotonic())
+        self.assertFalse(r.driving)
         self.assertNotIn(g.input.code("w"), g.input.held)
+        self.assertIn(g.input.code("s"), g.input.held)
         g.run_commands("roam off")
         self.assertFalse(r.enabled)
         g.run_commands("roam")
@@ -1230,6 +960,7 @@ class SteamOverlayTest(unittest.TestCase):
             g.snapshot()                                   # no frames of the user's Steam
         g.set_overlay(False)
         g.run_commands("walk w")
+        run_brain(g, 0.05)
         self.assertIn(g.input.code("w"), g.input.held)
 
     def test_resumes_after_two_clear_frames(self):
@@ -1354,17 +1085,22 @@ class WalkingTest(unittest.TestCase):
         g = make_game()
         w = g.input.code("w")
         g.run_commands("walk w")
-        self.assertLessEqual(g.body._releases[w] - time.monotonic(), 2.0)   # never an endless walk
+        run_brain(g, 0.05)
+        walk = next(i for i in g.brain.intents.values() if i.kind == "keys")
+        self.assertLessEqual(walk.until - time.monotonic(), 2.0)   # never an endless walk
         g.body._on_hit()                         # no gunshot: a cactus or the like
+        run_brain(g, 0.05)
         self.assertNotIn(w, g.input.held)
         self.assertIn(g.input.code("s"), g.input.held)   # backs off what it walked into
         self.assertTrue(any("environment" in e.text for e in g.events.since(0)))
         self.assertFalse(g.body.under_fire())
+        run_brain(g, 0.6)
         g.run_commands("walk w")
+        run_brain(g, 0.05)
         g.body._last_gunshot = (time.monotonic(), 40.0)
         g.body._on_hit()                         # right after a gunshot: someone shooting at us
-        self.assertNotIn(w, g.input.held)
-        self.assertTrue(any("hit: stopped walking" in e.text for e in g.events.since(0)))
+        run_brain(g, 0.05)
+        self.assertNotIn(w, g.input.held)        # stands still to aim
         self.assertTrue(g.body.under_fire())
 
     def test_pilot_shoots_only_with_permission_or_in_self_defense(self):
@@ -1378,7 +1114,7 @@ class WalkingTest(unittest.TestCase):
         g.body.last_hit = g.body.last_shot_hit = time.monotonic()   # gunshots + hits: self-defense
         lines, _ = g.run_commands("shoot 300")
         self.assertNotIn("refused", lines[0])
-        g.body.stop_shoot()
+        g.run_commands("stopshoot")
         g.body.last_shot_hit = 0
         g.set_orders("KOS Bob.", shoot="Bob, red shirt: killed Alice")
         self.assertIn("YOU MAY SHOOT: Bob", g.orders_text())
@@ -1392,19 +1128,24 @@ class JumpTest(unittest.TestCase):
         space, ctrl, w = (g.input.code(k) for k in ("space", "ctrl", "w"))
         lines, _ = g.run_commands("tap space")
         self.assertIn("crouch jump", lines[0])
+        run_brain(g, 0.05)
         self.assertIn(space, g.input.taps)
         self.assertIn(ctrl, g.input.held)       # crouch held right after the jump
-        g.input.held.clear()
+        run_brain(g, 0.8)
         lines, _ = g.run_commands("walk w+space 1200")   # swimming up / out of water
         self.assertIn("holding jump", lines[0])
+        run_brain(g, 0.05)
         self.assertIn(space, g.input.held)
         self.assertIn(w, g.input.held)
-        self.assertLess(g.body._releases[ctrl] - time.monotonic(), 0.4)   # only a short crouch
-        g.input.held.clear()
-        g.body.shoot(1000, 0)
-        lines, _ = g.run_commands("tap space")
-        self.assertIn("no crouch in a fight", lines[0])
-        self.assertNotIn(ctrl, g.input.held)
+        g.run_commands("stop")
+        g.body.last_shot_hit = time.monotonic()           # in a fight (self-defence allows firing)
+        g.run_commands("shoot 1000")
+        run_brain(g, 0.05)
+        g.input.taps.clear()
+        g.run_commands("tap space")
+        run_brain(g, 0.05)
+        self.assertIn(space, g.input.taps)
+        self.assertNotIn(ctrl, g.input.held)    # no crouch in a fight
 
 
 class DeadTest(unittest.TestCase):

@@ -7,8 +7,9 @@ knows what's beside the path. Looking aside doesn't bend the path: Source moves 
 view, so the movement keys are chosen to keep the course (looking 45° right of the course,
 w+a walks straight on).
 
-The model stays in charge: aiming, goto and fights pause it, and an aim or goto sets the new
-course. With nobody playing (no model calls), it does nothing.
+It drives through two idle-priority intents (a look and a walk), so anything else that wants
+the eyes or the legs (the model, a route, a fight, the survival guard) simply wins and roaming
+waits. An aim or goto sets the new course. With nobody playing (no model calls), it does nothing.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import logging
 import threading
 import time
 
-from .executive import Ch, Prio
+from .brain import P, T
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ class Roamer:
         self.scan_t = 0.0
         self.driving = False          # holding keys right now
         self._keys: tuple[str, ...] = ()
-        self.lease = None
+        self.look = self.legs = None    # its two idle intents
         self._t = time.monotonic()
 
     # control from commands -------------------------------------------------------------
@@ -120,14 +121,9 @@ class Roamer:
     def _may_drive(self, now: float) -> bool:
         g = self.game
         body = getattr(g, "body", None)
-        tracker = getattr(g, "tracker", None)
-        nav = getattr(g, "navigator", None)
-        mapnav = getattr(g, "mapnav", None)
         return bool(self.enabled and body and g.model_playing()
                     and now - g.last_call < g.cfg.hold_timeout and g.input_allowed()
-                    and not body.dead and not body.shooting and not (nav and nav.active)
-                    and not (mapnav and mapnav.active)
-                    and not (tracker and tracker.active) and now >= self.paused_until)
+                    and not body.dead and now >= self.paused_until)
 
     def tick(self, now: float) -> None:
         g = self.game
@@ -135,13 +131,13 @@ class Roamer:
         if not self._may_drive(now):
             self._release()
             return
-        lease = self.lease if self.lease is not None and self.lease.valid else None
-        if lease is None:
-            lease = self.lease = g.exe.acquire("roam", Prio.IDLE, Ch.VIEW | Ch.LEGS, ttl=0.3)
-        if lease is None:
-            self.driving = False
-            return
-        lease.renew(0.3)
+        brain = g.brain
+        if self.look is None or not self.look.live:
+            self.look = brain.add("look", T.GAZE, P.IDLE, "roam", {"abs": (g.yaw_total, g.input.pitch)},
+                                  {"rate": TURN_RATE}, why="roam: look around", supersede=False)
+        if self.legs is None or not self.legs.live:
+            self.legs = brain.add("keys", T.LEGS, P.IDLE, "roam", args={"keys": ["w"]}, why="roam: walk",
+                                  supersede=False)
         depth = getattr(g, "depth", None)
         around = depth.around() if depth is not None and hasattr(depth, "around") else None
         yaw = float(getattr(g.input, "yaw", 0.0))
@@ -175,21 +171,18 @@ class Roamer:
                 self.scan_i, self.scan_t = (self.scan_i + 1) % len(SCAN), now
             offset = SCAN[self.scan_i]
         diff = wrap(self.course + offset - yaw)
-        step = max(-TURN_RATE * dt, min(TURN_RATE * dt, diff))
-        pitch_fix = max(-30 * dt, min(30 * dt, -4.0 - g.input.pitch))  # eyes level, floor in view
-        if abs(step) > 0.3 or abs(pitch_fix) > 0.3:
-            lease.turn(step, pitch_fix, 0)
+        self.look.target["abs"] = (g.yaw_total + diff, -4.0)   # eyes about level, floor in view
         # the legs: keep the course whatever the camera does
         keys = keys_for(wrap(self.course - float(getattr(g.input, "yaw", 0.0))))
         self._keys = keys
-        self.driving = lease.walk(keys, 400)   # refreshed every tick; lets go by itself if we stop
+        self.legs.args["keys"] = list(keys)
+        self.driving = brain.winners.get(T.LEGS) is self.legs
 
     def _release(self) -> None:
-        """Let go, but only of what roaming itself still holds: keys someone else pressed since
-        (the navigator, the model) are theirs."""
-        lease, self.lease = self.lease, None
-        if lease is not None and lease.valid:
-            lease.stop_legs()
-            lease.release("roam paused")
+        """Roaming's own intents end; whatever else drives the body is untouched."""
+        for it in (self.look, self.legs):
+            if it is not None and it.live:
+                self.game.brain.finish(it, "cancelled: roam paused")
+        self.look = self.legs = None
         self._keys = ()
         self.driving = False

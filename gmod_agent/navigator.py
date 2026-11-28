@@ -1,30 +1,28 @@
-"""Driving to a place on the map, with the exact position as feedback.
+"""The legs of a `move` intent: drive to a place, or keep near someone, with exact feedback.
 
-The model needs over a second per turn, far too slow to walk well; it picks where to go and this
-loop drives there, ticking on every new position reading (~30 per second):
+The model needs over a second per turn, far too slow to walk well; it says where (an entity of
+the world model or a world point) and this drives there, every brain tick (30 per second):
 
 - route: a path over the map's walkable areas (world/mapnav), planned around walls, lava and
   other hurt volumes, deadly drops and water, with an action on each step: walk, crouch, swim,
-  door, jump or crouch-jump, drop, ladder, teleport. Replanned when the goal moves, when we
-  stray from it, after learning an obstacle, and when the map's costs change (a shooter's lines
-  of sight).
-- legs: pure pursuit of a point a little ahead on the route. Movement keys are chosen relative
-  to the current view, so the legs keep the course whatever the eyes do: glancing around while
-  walking, or a fight holding the view on a threat while this keeps walking to cover.
-- eyes: turned toward the route smoothly, with an occasional glance to the side on long
-  straight stretches, like a person who looks where they go and around them.
-- actions: doors get E when we reach them and stop moving; jumps and crouch-jumps go off at the
-  edge facing the landing; ladders are climbed looking up or down; water is swum with jump held.
+  door, jump or crouch-jump, drop, ladder, teleport. Replanned when the target moves, when we
+  stray from it, after learning an obstacle, and every few seconds.
+- legs: pure pursuit of a point a little ahead on the route; the brain picks the keys relative
+  to the view, so the legs keep the course whatever the eyes do.
+- eyes: the driver asks for them with its own low-priority look intent (toward the route, with
+  an occasional glance aside). Anything more important that wants the eyes (the model, a fight)
+  simply wins; the legs keep going.
+- actions: doors get a short "use" intent (look at the door, E) when we reach them and stop
+  moving; jumps and crouch-jumps go off at the edge facing the landing; ladders are climbed
+  looking up or down; water is swum with jump held.
 - safety: every tick a probe along the actual direction of travel checks the map for drops,
-  open air and hurt volumes ahead. Anything the route doesn't expect stops the legs at once and
-  marks the spot. That guard doesn't trust the plan: plans can be wrong, the map can't.
-- stuck: the position stops changing while the legs push: first a crouch-jump, then the spot
-  ahead is marked blocked and the route replanned, then a step back; it gives up after that and
-  says so.
+  open air and hurt volumes ahead; anything the route doesn't expect stops the legs and marks
+  the spot. That guard doesn't trust the plan: plans can be wrong, the map can't.
+- stuck: the position stops changing while the legs push: a crouch-jump, then the spot is marked
+  blocked and the route replanned, then a step back; then it gives up and says so.
 
-It holds a NAV lease on view, legs and hands (see executive.py), so a reflex or the model can
-take any of them over; it keeps driving with whatever it still holds and resumes the rest when
-they're free again.
+Without the exact position or a map, a simpler drive steers toward the target's direction with
+the depth reading (nav.choose) and presses E when something is right in front.
 """
 
 from __future__ import annotations
@@ -32,28 +30,20 @@ from __future__ import annotations
 import logging
 import math
 import random
-import threading
-import time
-from dataclasses import dataclass, field
 
-from .executive import Ch, Lease, Prio
+from .brain import Out, P, T
 
 log = logging.getLogger(__name__)
 
-RATE = 30.0
 LOOKAHEAD = 56.0         # units ahead on the route that the legs aim for
-REACHED = 22.0           # a waypoint counts as passed within this distance (xy)
-ARRIVE = 28.0            # default arrival radius (xy)
-OFF_ROUTE = 72.0         # this far from the route segment: replan
-STUCK_SPEED = 30.0       # u/s while pushing = not moving
-STUCK_AFTER = 0.6        # s
-TURN_RATE = 260.0        # deg/s for the eyes while walking
-DOOR_RANGE = 80.0        # +use reaches ~80 u
-MAX_TRIES = 4
-
-# movement keys -> direction of travel relative to the view, + = right
-MOVES = ((0.0, ("w",)), (45.0, ("w", "d")), (-45.0, ("w", "a")), (90.0, ("d",)), (-90.0, ("a",)),
-         (135.0, ("s", "d")), (-135.0, ("s", "a")), (180.0, ("s",)))
+REACHED = 22.0
+ARRIVE = 28.0
+OFF_ROUTE = 72.0
+STUCK_SPEED = 30.0
+STUCK_AFTER = 0.6
+DOOR_RANGE = 80.0
+MAX_TRIES = 6
+LINKS = ("jump", "gapjump", "drop", "ladder", "teleport", "door")
 
 
 def wrap(deg: float) -> float:
@@ -61,7 +51,6 @@ def wrap(deg: float) -> float:
 
 
 def heading(a, b) -> float:
-    """Source yaw (CCW degrees from +x) from point a to point b."""
     return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
 
 
@@ -69,444 +58,360 @@ def dist2(a, b) -> float:
     return math.hypot(b[0] - a[0], b[1] - a[1])
 
 
-def keys_for(rel_right: float) -> tuple[str, ...]:
-    """The movement keys closest to travelling rel_right degrees right of the view."""
-    return min(MOVES, key=lambda m: abs(wrap(m[0] - rel_right)))[1]
-
-
-def key_angle(keys) -> float:
-    for ang, ks in MOVES:
-        if set(ks) == set(keys):
-            return ang
-    return 0.0
-
-
-@dataclass
-class Goal:
-    id: int
-    target: tuple[float, float, float]      # feet position
-    until: float
-    why: str = ""
-    arrive: float = ARRIVE
-    follow: object = None                   # callable -> feet position or None (follow a player)
-    started: float = field(default_factory=time.monotonic)
-    route: list = field(default_factory=list)
-    i: int = 1                              # index of the waypoint we're heading to
-    planned_at: float = 0.0
-    replan: bool = True
-    tries: int = 0
-    stuck_since: float = 0.0
-    action_until: float = 0.0               # a jump/door/ladder in progress: no stuck checks
-    door_tries: dict = field(default_factory=dict)
-    glance: tuple[float, float] = (0.0, 0.0)  # (offset deg, until)
-    next_glance: float = 0.0
-    suspended: bool = False
-    travelled: float = 0.0
-    last_feet: tuple | None = None
-
-
-class MapNavigator:
-    """See the module docstring. `game.maps.nav` is the current MapNav (or None)."""
-
-    def __init__(self, game):
+class RouteDriver:
+    def __init__(self, game, it):
         self.game = game
-        self.goal: Goal | None = None
-        self._ids = 0
-        self._lock = threading.RLock()
-        self._wake = threading.Event()
-        self.lease: Lease | None = None
-        self.last_result = ""
+        self.it = it
+        self.route: list = []
+        self.i = 1
+        self.goal = None
+        self.planned_at = -1e9
+        self.replan = True
+        self.tries = 0
+        self.stuck_since = 0.0
+        self.busy_until = 0.0
+        self.door_tries: dict = {}
+        self.door_intent = None
+        self.eyes = None
+        self.glance = (0.0, 0.0)
+        self.next_glance = 0.0
+        self.travelled = 0.0
+        self.last_feet = None
+        self.started = None
+        self.stuck_at = None        # (feet, travelled) at the last stuck
 
-    # model side ------------------------------------------------------------------------------
-    @property
-    def active(self) -> bool:
-        return self.goal is not None
+    def close(self) -> None:
+        brain = self.game.brain
+        for child in (self.eyes, self.door_intent):
+            if child is not None and child.live:
+                brain.finish(child, "cancelled: the move ended")
 
-    def usable(self) -> bool:
-        """Exact position and a loaded map: otherwise the depth-only navigator drives."""
-        maps = getattr(self.game, "maps", None)
-        return bool(maps and maps.nav is not None and self.game.pose.current(0.6) is not None)
+    # the eyes ---------------------------------------------------------------------------------
+    def _look(self, brain, point) -> None:
+        """Keep a low-priority look at `point` (eye height added by the look controller)."""
+        if self.eyes is None or not self.eyes.live:
+            self.eyes = brain.add("look", T.GAZE, P.NAV, f"route{self.it.id}", {"point": point, "dz": 56.0},
+                                  why="look where I walk", supersede=False)
+        self.eyes.target["point"] = point
 
-    def go(self, target, ms: float = 15000.0, why: str = "", arrive: float = ARRIVE, follow=None) -> int:
-        with self._lock:
-            self._ids += 1
-            g = self.goal
-            if g is not None and dist2(g.target, target) < 48 and g.follow is None and follow is None:
-                g.until = time.monotonic() + ms / 1000     # the same place again: keep the route
-                g.why = why or g.why
-                return g.id
-            self.goal = Goal(self._ids, tuple(float(v) for v in target), time.monotonic() + ms / 1000, why,
-                             arrive, follow)
-        self._wake.set()
-        return self._ids
-
-    def stop(self, why: str = "", event: bool = True) -> None:
-        with self._lock:
-            g, self.goal = self.goal, None
-        lease, self.lease = self.lease, None
-        if lease is not None:
-            lease.stop_legs()
-            lease.release(why or "stopped")
-        if g is not None and why:
-            self.last_result = why
-            if event:
-                self.game.events.add("instinct", f"goto: {why}", goal=g.id)
-
-    def text(self) -> str:
-        g = self.goal
-        if g is None:
-            return ""
-        pose = self.game.pose.current(1.0)
-        left = f", {dist2(pose.feet, g.target) * 0.0254:.0f} m to go" if pose else ""
-        nxt = ""
-        if g.route and g.i < len(g.route):
-            act = g.route[g.i]["action"]
-            nxt = f", next: {act}" if act not in ("walk", "start") else ""
-        return f"GOTO{' (paused: ' + self._held_by() + ')' if g.suspended else ''}{left}{nxt}"
-
-    def _held_by(self) -> str:
-        exe = self.game.exe
-        return exe.owner(Ch.LEGS) or exe.owner(Ch.VIEW) or "busy"
-
-    # loop -------------------------------------------------------------------------------------
-    def start(self) -> None:
-        threading.Thread(target=self._loop, daemon=True, name="map-navigator").start()
-
-    def _loop(self) -> None:
-        last = 0.0
-        while True:
-            if self.goal is None:
-                self._wake.wait(0.5)
-                self._wake.clear()
-                continue
-            pose = self.game.pose.wait_new(last, 1 / RATE * 2)
-            if pose is not None:
-                last = pose.t
-            try:
-                self.tick(time.monotonic())
-            except Exception as exc:
-                log.exception("map navigator")
-                self.stop(f"stopped ({exc})")
-            if pose is None:
-                time.sleep(1 / RATE)
-
-    def _on_lost(self, lease: Lease, why: str) -> None:
-        g = self.goal
-        if g is not None and lease is self.lease:
-            g.suspended = True
-
-    def _on_free(self) -> None:
-        g = self.goal
-        if g is not None and g.suspended:
-            g.suspended, g.replan = False, True
-            self._wake.set()
-
-    def _hold(self, now: float) -> Lease | None:
-        """Our lease on view, legs and hands; a partial one when someone stronger took some."""
-        lease = self.lease
-        if lease is not None and lease.valid:
-            lease.renew(0.3)
-            return lease
-        lease = self.game.exe.acquire("goto", Prio.NAV, Ch.VIEW | Ch.LEGS | Ch.HANDS, ttl=0.3,
-                                      on_lost=self._on_lost, on_free=self._on_free)
-        if lease is None:
-            # legs only (e.g. the view is in a fight): keep walking, steering with the keys
-            lease = self.game.exe.acquire("goto", Prio.NAV, Ch.LEGS | Ch.HANDS, ttl=0.3,
-                                          on_lost=self._on_lost, on_free=self._on_free)
-        self.lease = lease
-        return lease
-
-    def tick(self, now: float) -> None:
-        g = self.goal
-        if g is None:
-            return
-        game = self.game
-        if now >= g.until:
-            return self.stop("time up before arriving; look and pick the next step")
-        if not game.input_allowed():
-            return self.stop("input paused", event=False)
-        nav = game.maps.nav if game.maps else None
-        pose = game.pose.current(0.6)
-        if nav is None or pose is None:
-            if now - g.started > 1.5:
-                return self.stop("lost my position (cl_showpos unreadable or map unknown); stopped")
-            return
-        lease = self._hold(now)
-        if lease is None:
-            g.suspended = True
-            return
-        g.suspended = not lease.holds(Ch.VIEW)
+    # one tick ---------------------------------------------------------------------------------
+    def step(self, brain, it, ctx) -> Out:
+        g = self.game
+        now = ctx.now
+        nav = g.maps.nav if getattr(g, "maps", None) else None
+        if self.started is None:
+            self.started = now
+        if ctx.pose is None or nav is None or ctx.view_yaw is None:
+            return self._without_map(brain, it, ctx)
+        pose = ctx.pose
         feet = pose.feet
-        if g.last_feet is not None:
-            g.travelled += dist2(g.last_feet, feet)
-        g.last_feet = feet
-
-        if g.follow is not None:
-            target = g.follow()
-            if target is None:
-                return self.stop("lost sight of who I was following")
-            if dist2(target, g.target) > 48:
-                g.target, g.replan = tuple(target), True
-        if dist2(feet, g.target) < g.arrive and abs(feet[2] - g.target[2]) < 48:
-            if g.follow is not None:
-                lease.stop_legs()
-                return
-            return self.stop(f"arrived ({g.travelled * 0.0254:.0f} m in {now - g.started:.0f} s)")
-
-        if g.replan or not g.route or now - g.planned_at > 4.0:
-            if not self._plan(g, nav, feet, now):
-                return
-        wp = self._advance(g, feet)
+        if self.last_feet is not None:
+            self.travelled += dist2(self.last_feet, feet)
+        self.last_feet = feet
+        target = self._target(ctx, it)
+        if target is None:
+            brain.finish(it, "failed: lost track of the target")
+            return Out()
+        near = it.args.get("near", ARRIVE)
+        follow = it.args.get("follow", False)
+        if self.goal is None or dist2(self.goal, target) > (48 if follow else 8):
+            self.goal, self.replan = target, True
+        d_goal = dist2(feet, self.goal)
+        if d_goal < near and abs(feet[2] - self.goal[2]) < 48:
+            if follow:
+                self._look(brain, self.goal)
+                return Out()   # keep near: stand while close enough
+            brain.finish(it, f"done: arrived ({self.travelled * 0.0254:.0f} m in {now - self.started:.0f} s)")
+            return Out()
+        if self.replan or not self.route or now - self.planned_at > 4.0:
+            if not self._plan(brain, it, nav, feet, now):
+                return Out()
+        wp = self._advance(feet)
         if wp is None:
-            return self.stop(f"arrived near it ({g.travelled * 0.0254:.0f} m)")
-        if self._off_route(g, feet) > OFF_ROUTE and now - g.planned_at > 0.5:
-            g.replan = True
-        self._drive(g, nav, pose, lease, wp, now)
+            if follow:
+                return Out()
+            brain.finish(it, f"done: arrived near it ({self.travelled * 0.0254:.0f} m)")
+            return Out()
+        if self._off_route(feet) > OFF_ROUTE and now - self.planned_at > 0.5:
+            self.replan = True
+        return self._drive(brain, it, ctx, nav, wp)
+
+    def _target(self, ctx, it):
+        t = it.target
+        if "entity" in t:
+            e = ctx.world.get(t["entity"])
+            if e is None or e.pos is None:
+                return None
+            if it.args.get("follow") and ctx.now - e.seen > 8.0:
+                return None
+            return e.pos
+        return t.get("point")
 
     # planning ---------------------------------------------------------------------------------
-    def _plan(self, g: Goal, nav, feet, now: float) -> bool:
-        res = nav.path(feet, g.target)
-        g.planned_at, g.replan = now, False
+    def _plan(self, brain, it, nav, feet, now) -> bool:
+        if it.args.get("escape"):
+            # out of a hurt zone: the map picked a point reachable in a straight line
+            self.route = [{"p": list(feet), "action": "start"}, {"p": list(self.goal), "action": "walk"}]
+            self.i, self.planned_at, self.replan = 1, now, False
+            return True
+        res = nav.path(feet, self.goal)
+        self.planned_at, self.replan = now, False
         if not res or not res.get("ok") or len(res["waypoints"]) < 2:
-            near = nav.nearest_walkable(g.target, 256.0)
-            if near is not None and dist2(near, g.target) > 8:
-                g.target = tuple(float(v) for v in near)
-                res = nav.path(feet, g.target)
+            near = nav.nearest_walkable(self.goal, 256.0)
+            if near is not None and dist2(near, self.goal) > 8:
+                self.goal = tuple(float(v) for v in near)
+                res = nav.path(feet, self.goal)
             if not res or not res.get("ok") or len(res["waypoints"]) < 2:
-                self.stop("no way there on the map; pick another target")
+                brain.finish(it, "failed: no way there on the map; pick another target")
                 return False
-        g.route, g.i = res["waypoints"], 1
+        self.route, self.i = res["waypoints"], 1
         return True
 
-    def _advance(self, g: Goal, feet) -> dict | None:
-        """Move past waypoints we've reached (or passed); returns the one we head for."""
-        route = g.route
-        while g.i < len(route):
-            wp = route[g.i]
+    def _advance(self, feet):
+        route = self.route
+        while self.i < len(route):
+            wp = route[self.i]
             p = wp["p"]
-            if wp["action"] in ("jump", "gapjump", "drop", "ladder", "teleport", "door"):
-                # links count as done only once we stand where they lead
+            if wp["action"] in LINKS:
                 if dist2(feet, p) < REACHED and abs(feet[2] - p[2]) < 24:
-                    g.i += 1
+                    self.i += 1
                     continue
                 return wp
             if dist2(feet, p) < REACHED and abs(feet[2] - p[2]) < 40:
-                g.i += 1
+                self.i += 1
                 continue
-            # passed it: we're closer to the next one than this one is
-            if g.i + 1 < len(route):
-                nxt = route[g.i + 1]["p"]
-                seg = dist2(p, nxt)
-                if seg > 1 and dist2(feet, nxt) < seg - 4 and abs(feet[2] - p[2]) < 40 \
-                        and route[g.i + 1]["action"] in ("walk", "crouch", "swim"):
-                    g.i += 1
-                    continue
+            # overshot it along the route (moving fast past a corner): it's behind us now
+            a = route[self.i - 1]["p"]
+            vx, vy = p[0] - a[0], p[1] - a[1]
+            L2 = vx * vx + vy * vy
+            if L2 > 1 and dist2(feet, p) < 48 and abs(feet[2] - p[2]) < 40 \
+                    and ((feet[0] - a[0]) * vx + (feet[1] - a[1]) * vy) / L2 >= 1.0:
+                self.i += 1
+                continue
             return wp
         return None
 
-    def _off_route(self, g: Goal, feet) -> float:
-        if g.i < 1 or g.i >= len(g.route):
+    def _off_route(self, feet) -> float:
+        if self.i < 1 or self.i >= len(self.route):
             return 0.0
-        a, b = g.route[g.i - 1]["p"], g.route[g.i]["p"]
-        if g.route[g.i]["action"] in ("drop", "jump", "gapjump", "ladder", "teleport"):
+        a, b = self.route[self.i - 1]["p"], self.route[self.i]["p"]
+        if self.route[self.i]["action"] in LINKS:
             return 0.0
-        ax, ay, bx, by = a[0], a[1], b[0], b[1]
-        vx, vy = bx - ax, by - ay
+        vx, vy = b[0] - a[0], b[1] - a[1]
         L2 = vx * vx + vy * vy
-        t = 0.0 if L2 < 1 else max(0.0, min(1.0, ((feet[0] - ax) * vx + (feet[1] - ay) * vy) / L2))
-        return math.hypot(feet[0] - (ax + t * vx), feet[1] - (ay + t * vy))
+        t = 0.0 if L2 < 1 else max(0.0, min(1.0, ((feet[0] - a[0]) * vx + (feet[1] - a[1]) * vy) / L2))
+        return math.hypot(feet[0] - (a[0] + t * vx), feet[1] - (a[1] + t * vy))
 
-    def _aim_point(self, g: Goal, feet, wp: dict):
-        """Pure pursuit: LOOKAHEAD units ahead along the route from where we are, never past
-        the next link (jumps, ladders and doors are approached exactly)."""
+    def _aim_point(self, feet, wp):
         if wp["action"] not in ("walk", "crouch", "swim", "start"):
             return wp.get("from") or wp["p"]
-        left = LOOKAHEAD
-        pos = feet
-        k = g.i
-        while k < len(g.route):
-            nxt = g.route[k]
+        left, pos, k = LOOKAHEAD, feet, self.i
+        prev_dir = None
+        while k < len(self.route):
+            nxt = self.route[k]
             if nxt["action"] not in ("walk", "crouch", "swim", "start"):
                 return nxt.get("from") or nxt["p"]
             d = dist2(pos, nxt["p"])
+            if d < 1e-3:
+                k += 1
+                continue
+            direction = heading(pos, nxt["p"])
+            if prev_dir is not None and abs(wrap(direction - prev_dir)) > 35:
+                return pos   # a sharp corner: go round it, don't cut it (walls and props hide there)
             if d >= left:
                 f = left / d
                 return (pos[0] + (nxt["p"][0] - pos[0]) * f, pos[1] + (nxt["p"][1] - pos[1]) * f, nxt["p"][2])
             left -= d
-            pos = nxt["p"]
+            pos, prev_dir = nxt["p"], direction
             k += 1
-        return g.route[-1]["p"]
+        return self.route[-1]["p"]
 
     # driving ----------------------------------------------------------------------------------
-    def _drive(self, g: Goal, nav, pose, lease: Lease, wp: dict, now: float) -> None:
-        game = self.game
+    def _drive(self, brain, it, ctx, nav, wp) -> Out:
+        now, pose = ctx.now, ctx.pose
         feet = pose.feet
-        view = game.pose.world_yaw()
-        if view is None:
-            return
         act = wp["action"]
-        aim = self._aim_point(g, feet, wp)
+        aim = self._aim_point(feet, wp)
         move_yaw = heading(feet, aim)
-
-        if act in ("jump", "gapjump") and self._jump(g, lease, feet, wp, view, now):
-            return
-        if act == "door" and self._door(g, nav, lease, pose, wp, now):
-            return
+        if now < self.busy_until:      # a door opening, a jump in the air
+            return Out(crouch=act == "crouch")
+        if act in ("jump", "gapjump"):
+            o = self._jump(brain, ctx, feet, wp)
+            if o is not None:
+                return o
+        if act == "door":
+            o = self._door(brain, it, ctx, nav, wp)
+            if o is not None:
+                return o
         if act == "ladder":
-            return self._ladder(g, lease, feet, wp, view, now)
+            return self._ladder(brain, ctx, feet, wp)
 
-        # eyes: toward where we go, glancing aside now and then on easy stretches
-        look = move_yaw
-        if g.glance[1] > now:
-            look = wrap(move_yaw + g.glance[0])
-        elif now >= g.next_glance and act == "walk" and dist2(feet, g.target) > 300:
-            side = random.choice((-1.0, 1.0))
-            g.glance = (side * random.uniform(30.0, 50.0), now + random.uniform(0.5, 0.8))
-            g.next_glance = now + random.uniform(2.5, 4.5)
-        if lease.holds(Ch.VIEW):
-            err = wrap(look - view)                 # + = left
-            step = max(-TURN_RATE / RATE, min(TURN_RATE / RATE, 0.45 * err))
-            pitch_fix = max(-2.0, min(2.0, -(game.input.pitch + 3.0) * 0.3))   # eyes about level
-            if abs(step) > 0.3 or abs(pitch_fix) > 0.2:
-                lease.turn(-step, pitch_fix, 0)
-                view = wrap(view + step)
+        # the eyes (if nobody more important has them): toward the route, a glance aside now and then
+        look_yaw = move_yaw
+        if self.glance[1] > now:
+            look_yaw = wrap(move_yaw + self.glance[0])
+        elif now >= self.next_glance and act == "walk" and dist2(feet, self.goal) > 300:
+            self.glance = (random.choice((-1.0, 1.0)) * random.uniform(30.0, 50.0), now + random.uniform(0.5, 0.8))
+            self.next_glance = now + random.uniform(2.5, 4.5)
+        far = 200.0
+        self._look(brain, (feet[0] + math.cos(math.radians(look_yaw)) * far,
+                           feet[1] + math.sin(math.radians(look_yaw)) * far, feet[2] - 6))
 
-        # legs: the keys closest to the direction of travel, relative to the view
-        rel_right = -wrap(move_yaw - view)
-        if abs(rel_right) > 100 and lease.holds(Ch.VIEW):
-            keys: tuple[str, ...] = ()                 # turn around first rather than walk back
-        else:
-            keys = keys_for(rel_right)
-        travel = wrap(view - key_angle(keys)) if keys else move_yaw
-        if keys and not self._safe(g, nav, pose, travel, act, now, lease):
-            return
-        if act == "crouch":
-            lease.press("ctrl", 250)
-        elif act == "swim":
-            lease.press("space", 250)
-        if keys:
-            lease.walk(keys, 300)
-        else:
-            lease.stop_legs()
-        self._stuck(g, nav, pose, lease, bool(keys) and act != "swim", travel, now)
+        # the legs: the actual direction of travel the keys will give (the brain picks the keys)
+        if not self._safe(brain, it, ctx, nav, move_yaw, act):
+            return Out()
+        unstick = self._stuck(brain, it, ctx, nav, move_yaw, act)
+        if unstick is not None:
+            return unstick
+        return Out(travel=move_yaw, crouch=act == "crouch", hold_jump=act == "swim")
 
-    def _safe(self, g: Goal, nav, pose, travel: float, act: str, now: float, lease: Lease) -> bool:
-        """The map guard: nothing deadly within the next ~0.3 s of travel."""
-        speed = pose.hspeed()
-        reach = max(28.0, min(96.0, speed * 0.3 + 24.0))
+    def _safe(self, brain, it, ctx, nav, travel, act) -> bool:
+        pose = ctx.pose
+        reach = max(28.0, min(96.0, pose.hspeed() * 0.3 + 24.0))
         pr = nav.probe(pose.feet, travel, reach)
         reason = pr.get("reason")
         if reason in (None, "wall", "off-mesh"):
             return True
+        if reason == "hazard" and it.args.get("escape"):
+            return True   # walking out of the lava we stand in: through hurt ground is the way out
         if reason == "drop" and not pr.get("lethal") and (act == "drop" or (pr.get("drop") or 0) < 64):
             return True
-        lease.stop_legs()
         ahead = (pose.feet[0] + math.cos(math.radians(travel)) * (pr["safe_dist"] + 16),
                  pose.feet[1] + math.sin(math.radians(travel)) * (pr["safe_dist"] + 16), pose.feet[2])
         what = {"hazard": "a hurt zone (lava, fire, a trap)", "void": "open air", "drop": "a deadly drop"}.get(
             reason, reason)
         if act not in ("drop", "jump", "gapjump"):
             nav.block(ahead, 20.0, ttl=20.0)
-            g.replan = True
-        self.game.events.add("instinct", f"goto: stopped before {what} ahead, finding another way")
+            self.replan = True
+        self.game.events.add("instinct", f"move: stopped before {what} ahead, finding another way")
         return False
 
-    def _stuck(self, g: Goal, nav, pose, lease: Lease, pushing: bool, travel: float, now: float) -> None:
-        if not pushing or now < g.action_until or pose.hspeed() > STUCK_SPEED:
-            g.stuck_since = 0.0
-            return
-        if not g.stuck_since:
-            g.stuck_since = now
-            return
-        if now - g.stuck_since < STUCK_AFTER:
-            return
-        g.stuck_since = 0.0
-        g.tries += 1
-        if g.tries > MAX_TRIES:
-            return self.stop("stuck, gave up; look and pick another way")
-        if g.tries == 1 and not self.game.fighting():
-            lease.crouch_jump(500)
-            g.action_until = now + 0.8
-            self.game.events.add("instinct", "goto: stuck, jumped")
-            return
-        ahead = (pose.feet[0] + math.cos(math.radians(travel)) * 28, pose.feet[1] + math.sin(math.radians(travel)) * 28,
-                 pose.feet[2])
-        nav.block(ahead, 22.0, ttl=25.0)
-        g.replan = True
-        if g.tries >= 3:
-            lease.walk(["s"], 300)
-            g.action_until = now + 0.4
-        self.game.events.add("instinct", "goto: stuck, marked the obstacle and took another way")
+    def _stuck(self, brain, it, ctx, nav, travel, act) -> Out | None:
+        now, pose = ctx.now, ctx.pose
+        if act == "swim" or pose.hspeed() > STUCK_SPEED:
+            self.stuck_since = 0.0
+            return None
+        if not self.stuck_since:
+            self.stuck_since = now
+            return None
+        if now - self.stuck_since < STUCK_AFTER:
+            return None
+        self.stuck_since = 0.0
+        if self.stuck_at is not None and self.travelled - self.stuck_at[1] > 96:
+            self.tries = 0          # we got somewhere since the last time: a new obstacle
+        self.tries += 1
+        near_last = self.stuck_at is not None and dist2(self.stuck_at[0], pose.feet) < 48
+        self.stuck_at = (pose.feet, self.travelled)
+        if self.tries > MAX_TRIES:
+            brain.finish(it, "failed: stuck; look and pick another way")
+            return Out()
+        if self.tries == 1 and not self.game.fighting():
+            self.busy_until = now + 0.8
+            self.game.events.add("instinct", "move: stuck, jumping")
+            return Out(travel=travel, jump="crouch")
+        # stuck again at the same spot: the obstacle is wider than we thought
+        radius = 22.0 + (14.0 * (self.tries - 2) if near_last else 0.0)
+        ahead = (pose.feet[0] + math.cos(math.radians(travel)) * (16 + radius),
+                 pose.feet[1] + math.sin(math.radians(travel)) * (16 + radius), pose.feet[2])
+        nav.block(ahead, radius, ttl=25.0)
+        self.replan = True
+        self.game.events.add("instinct", "move: stuck, marked the obstacle and took another way")
 
-    def _jump(self, g: Goal, lease: Lease, feet, wp: dict, view: float, now: float) -> bool:
-        """Approach the take-off point, face the landing, then jump while walking."""
+    def _jump(self, brain, ctx, feet, wp) -> Out | None:
         src, dst = wp.get("from") or feet, wp["p"]
-        if now < g.action_until:
-            return True        # in the air
         if dist2(feet, src) > 20 and dist2(feet, dst) > dist2(src, dst) - 8:
-            return False       # not at the edge yet: the normal drive takes us there
+            return None
         want = heading(src, dst)
-        err = wrap(want - view)
-        if abs(err) > 25 and lease.holds(Ch.VIEW):
-            lease.turn(-max(-30.0, min(30.0, err)), 0.0, 30)
-            lease.stop_legs()
-            return True
-        lease.walk(["w"], 700)
-        if wp.get("crouch_jump") or (dst[2] - src[2]) > 18:
-            lease.crouch_jump(700)
-        else:
-            lease.jump()
-        g.action_until = now + 0.8
-        return True
+        view = ctx.view_yaw
+        self._look(brain, (dst[0], dst[1], dst[2]))
+        if abs(wrap(want - view)) > 30:
+            return Out()        # wait for the view to face the landing (keys need a direction)
+        self.busy_until = ctx.now + 0.8
+        crouch = wp.get("crouch_jump") or (dst[2] - src[2]) > 18
+        return Out(travel=want, jump="crouch" if crouch else "plain")
 
-    def _door(self, g: Goal, nav, lease: Lease, pose, wp: dict, now: float) -> bool:
-        """At a closed door: aim at it and press E; a door that doesn't open after a few tries is
-        locked or opens elsewhere (a button): mark it and plan around it."""
-        feet = pose.feet
+    def _door(self, brain, it, ctx, nav, wp) -> Out | None:
+        feet = ctx.pose.feet
         center = wp.get("door_center") or wp["p"]
         d = dist2(feet, center)
-        if d > DOOR_RANGE or (pose.hspeed() > 60 and d > 40):
-            return False       # walk on; touch-opening doors open by themselves
-        if now < g.action_until:
-            lease.stop_legs()
-            return True
+        if d > DOOR_RANGE or (ctx.pose.hspeed() > 60 and d > 40):
+            return None
+        di = self.door_intent
+        if di is not None and di.live:
+            return Out()        # the use intent is looking at the door and pressing E
         door = wp.get("door")
-        tries = g.door_tries.get(door, 0)
+        tries = self.door_tries.get(door, 0)
         if tries >= 3:
             nav.set_door(door, "locked")
-            g.replan = True
-            self.game.events.add("instinct", "goto: a door didn't open (locked, or a button opens it); "
-                                             "going around")
-            return True
-        lease.stop_legs()
-        eye = pose.eye
-        want_yaw = heading(feet, center)
-        dz = (center[2] + 40) - eye[2]
-        want_pitch = -math.degrees(math.atan2(dz, max(1.0, d)))     # Source: + down
-        view = self.game.pose.world_yaw() or want_yaw
-        if lease.holds(Ch.VIEW):
-            lease.turn(-wrap(want_yaw - view), -(want_pitch - self.game.pose.world_pitch()), 60)
-        lease.tap("e", 0.05)
-        g.door_tries[door] = tries + 1
-        g.action_until = now + 0.9
+            self.replan = True
+            self.game.events.add("instinct", "move: a door didn't open (locked, or a button opens it); going around")
+            return Out()
+        self.door_tries[door] = tries + 1
+        self.door_intent = brain.add("use", T.GAZE | T.HANDS, P.INTERACT, f"route{it.id}",
+                                     {"point": tuple(center), "dz": 40.0}, why="open the door",
+                                     supersede=False, ttl=2.0)
+        self.busy_until = ctx.now + 0.9
         if tries == 0:
-            self.game.events.add("instinct", "goto: opened a door (E)")
-        return True
+            self.game.events.add("instinct", "move: opening a door (E)")
+        return Out()
 
-    def _ladder(self, g: Goal, lease: Lease, feet, wp: dict, view: float, now: float) -> None:
+    def _ladder(self, brain, ctx, feet, wp) -> Out:
         src, dst = wp.get("from") or feet, wp["p"]
         up = dst[2] > src[2]
         if dist2(feet, src) > 28 and abs(feet[2] - src[2]) < 24:
-            # walk to the foot (or top) of the ladder first
             want = heading(feet, src)
+            self._look(brain, (src[0], src[1], src[2]))
         else:
             want = heading(src, dst) if dist2(src, dst) > 8 else heading(feet, dst)
-        err = wrap(want - view)
-        if lease.holds(Ch.VIEW):
-            pitch_goal = 45.0 if up else -45.0              # daemon pitch: + up
-            lease.turn(-max(-20.0, min(20.0, 0.5 * err)),
-                       max(-6.0, min(6.0, pitch_goal - self.game.input.pitch)), 0)
-        lease.walk(["w"], 300)
-        g.action_until = now + 0.3
+            # look well up (or down) the ladder: forward then climbs
+            self._look(brain, (feet[0] + math.cos(math.radians(want)) * 40,
+                               feet[1] + math.sin(math.radians(want)) * 40,
+                               feet[2] + (64 + 60 if up else 64 - 120) - 56))
+        o = Out(travel=want)
         if up and feet[2] >= dst[2] - 8:
-            lease.jump()   # off at the top
+            o.jump = "plain"
+        return o
+
+    # without the exact position or a map -------------------------------------------------------
+    def _without_map(self, brain, it, ctx) -> Out:
+        """Steer toward the target direction with the depth reading. The direction is absolute
+        (the daemon's own yaw bookkeeping), so it holds while we turn."""
+        g = self.game
+        t = it.target
+        if "abs" not in t:
+            if ctx.now - self.started > 1.5:
+                brain.finish(it, "failed: no position or map, and no direction to go")
+            return Out()
+        goal_yaw_total = t["abs"][0]
+        rel = wrap(goal_yaw_total - g.yaw_total)       # + = right of the view
+        if ctx.now - self.started > it.args.get("blind_s", 8.0):
+            brain.finish(it, "done: walked that way (no map to know exactly where it ends)")
+            return Out()
+        heading_rel = rel
+        depth = getattr(g, "depth", None)
+        cols = depth.columns() if depth else None
+        if cols is not None:
+            from .depth import NEAR, WALL
+            from .nav import choose
+
+            closeness, yaws, t_frame = cols
+            turned = sum(y for when, y, _ in list(g.turn_log) if when > t_frame)
+            h, clear = choose(closeness, yaws - turned, rel, NEAR, WALL)
+            if h is None:
+                if not self.door_tries.get("blind"):
+                    self.door_tries["blind"] = 1
+                    return Out(taps=("e",))
+                brain.finish(it, "failed: blocked ahead; look and pick another way")
+                return Out()
+            heading_rel = h
+        self._look_abs(brain, g.yaw_total + heading_rel)
+        if abs(heading_rel) > 35:
+            return Out()
+        return Out(keys=("w",))
+
+    def _look_abs(self, brain, yaw_total: float) -> None:
+        g = self.game
+        if self.eyes is None or not self.eyes.live:
+            self.eyes = brain.add("look", T.GAZE, P.NAV, f"route{self.it.id}", {"abs": (yaw_total, g.input.pitch)},
+                                  why="look where I walk", supersede=False)
+        self.eyes.target["abs"] = (yaw_total, max(-10.0, min(5.0, g.input.pitch)))

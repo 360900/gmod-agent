@@ -311,8 +311,9 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         text = "\n".join(lines)
         digest = game.digest(who=role)
         status = game.status_line()
+        mind = "\n".join(x for x in (game.brain.text(), game.world.summary()) if x)
         orders = game.orders_text() if role == "pilot" else game.voice_brief() if role == "voice" else ""
-        parts.append("\n".join(x for x in (orders, text, digest, status) if x))
+        parts.append("\n".join(x for x in (orders, text, digest, mind, status) if x))
         if record and game.interact is not None:
             snaps = list(snaps or []) + game.interact.take_images()
         for s in snaps or []:

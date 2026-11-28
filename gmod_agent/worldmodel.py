@@ -1,0 +1,240 @@
+"""One picture of the world that every part of the brain reads and writes.
+
+Separate models each see a piece: the person detector sees boxes on the screen, the position
+reader knows where we are, the map knows where walls and floors are, the name reader knows who is
+under the crosshair, the ears hear where sounds come from. Here those pieces become entities with
+stable ids that everything refers to: the models' commands ("follow p3", "fire p3"), the
+reflexes, the guards that decide every tick whether an intent may act ("only while p3 is under
+the crosshair").
+
+- players (p1, p2, ...): every detection is placed in the world (the bottom of its box cast onto
+  the map's floor, or its size when there is no map) and matched to the nearest known player
+  that could have moved there; the name is attached when the crosshair is on them and the game
+  prints it. Seen recently = their screen box is fresh enough to aim at.
+- bodies (b1, ...), doors and other things (x1, ...): created where the model points, or by
+  perception, at a world point.
+- under_crosshair: the player whose box holds the screen centre in the newest frame, with the
+  name printed under the crosshair, if any.
+
+Only what the player sees or hears goes in: no positions of players out of sight.
+"""
+
+from __future__ import annotations
+
+import itertools
+import logging
+import math
+import threading
+import time
+from dataclasses import dataclass, field
+
+log = logging.getLogger(__name__)
+
+PERSON_H = 72.0          # Source player height, units
+MATCH_SPEED = 400.0      # u/s a player can plausibly have moved between sightings (+ margin)
+FORGET_PLAYER_S = 60.0   # unseen players drop out of the picture after this
+
+
+@dataclass
+class Entity:
+    id: str
+    kind: str                                   # player | body | thing
+    pos: tuple[float, float, float] | None      # world feet position (players, bodies) or point
+    seen: float                                 # last observation (monotonic)
+    name: str = ""
+    box: tuple[float, float, float, float] | None = None   # last screen box (frame pixels)
+    box_t: float = 0.0                          # when that frame arrived
+    yaw_total_at_box: float = 0.0               # our view (daemon yaw_total) when the box was seen
+    pitch_at_box: float = 0.0
+    vel: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    notes: list[str] = field(default_factory=list)
+
+    def fresh(self, now: float, within: float = 0.25) -> bool:
+        return self.box is not None and now - self.box_t <= within
+
+    def label(self) -> str:
+        return f"{self.id}" + (f" ({self.name})" if self.name else "")
+
+
+class WorldModel:
+    def __init__(self, game):
+        self.game = game
+        self.lock = threading.RLock()
+        self.entities: dict[str, Entity] = {}
+        self._ids = {k: itertools.count(1) for k in ("p", "b", "x")}
+        self.crosshair: str | None = None        # id of the player under the crosshair
+        self.crosshair_t = 0.0
+        self.crosshair_name = ""                 # what the game prints there
+        self.version = 0
+
+    # lookups --------------------------------------------------------------------------------
+    def get(self, ref: str | None) -> Entity | None:
+        """An entity by id ("p3", "#p3") or by a player's name (case-insensitive prefix)."""
+        if not ref:
+            return None
+        ref = ref.strip().lstrip("#")
+        with self.lock:
+            if ref in self.entities:
+                return self.entities[ref]
+            low = ref.lower()
+            named = [e for e in self.entities.values() if e.name and e.name.lower().startswith(low)]
+            return max(named, key=lambda e: e.seen) if named else None
+
+    def under_crosshair(self, within: float = 0.2) -> Entity | None:
+        if self.crosshair and time.monotonic() - self.crosshair_t <= within:
+            return self.entities.get(self.crosshair)
+        return None
+
+    def players(self) -> list[Entity]:
+        with self.lock:
+            return [e for e in self.entities.values() if e.kind == "player"]
+
+    # making entities ------------------------------------------------------------------------
+    def add(self, kind: str, pos, name: str = "", note: str = "") -> Entity:
+        prefix = {"player": "p", "body": "b"}.get(kind, "x")
+        now = time.monotonic()
+        with self.lock:
+            # a body or thing pointed at again: reuse the one already there
+            if pos is not None and kind != "player":
+                for e in self.entities.values():
+                    if e.kind == kind and e.pos is not None and math.dist(e.pos, pos) < 40:
+                        e.seen = now
+                        return e
+            e = Entity(f"{prefix}{next(self._ids[prefix])}", kind, tuple(pos) if pos else None, now, name)
+            if note:
+                e.notes.append(note)
+            self.entities[e.id] = e
+            self.version += 1
+            return e
+
+    def note(self, ref: str, text: str) -> None:
+        e = self.get(ref)
+        if e is not None and text not in e.notes:
+            e.notes.append(text)
+            del e.notes[:-5]
+
+    # perception -------------------------------------------------------------------------------
+    def observe_people(self, boxes: list[tuple], frame_t: float, frame_size: tuple[int, int],
+                       name_under_crosshair: str = "") -> None:
+        """One frame's person detections (frame-pixel boxes, our own hands removed): place each
+        in the world, match it to a known player or make a new one, and note who is under the
+        crosshair."""
+        g = self.game
+        W, H = frame_size
+        pose = g.pose.at(frame_t) if getattr(g, "pose", None) is not None else None
+        turned_yaw = sum(y for t, y, _ in list(g.turn_log) if t > frame_t)
+        turned_pitch = sum(p for t, _, p in list(g.turn_log) if t > frame_t)
+        yaw_then = g.yaw_total - turned_yaw
+        pitch_then = g.input.pitch - turned_pitch
+        now = time.monotonic()
+        cx, cy = W / 2, H / 2
+        with self.lock:
+            taken: set[str] = set()
+            centre_id = None
+            for b in sorted(boxes, key=lambda b: -(b[3] - b[1])):   # big (near) ones first
+                pos = self._place(b, W, H, pose)
+                e = self._match(b, pos, frame_t, taken)
+                if e is None:
+                    e = Entity(f"p{next(self._ids['p'])}", "player", pos, now)
+                    self.entities[e.id] = e
+                    self.version += 1
+                elif pos is not None and e.pos is not None and frame_t > e.box_t > 0:
+                    dt = frame_t - e.box_t
+                    if dt > 0.02:
+                        e.vel = tuple((a - c) / dt for a, c in zip(pos, e.pos))
+                taken.add(e.id)
+                e.pos = pos if pos is not None else e.pos
+                e.box, e.box_t, e.seen = tuple(float(v) for v in b[:4]), frame_t, now
+                e.yaw_total_at_box, e.pitch_at_box = yaw_then, pitch_then
+                if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]:
+                    if centre_id is None:
+                        centre_id = e.id
+            self.crosshair, self.crosshair_t = centre_id, frame_t
+            self.crosshair_name = name_under_crosshair
+            if centre_id and name_under_crosshair:
+                self._name(self.entities[centre_id], name_under_crosshair)
+            for e in list(self.entities.values()):
+                if e.kind == "player" and now - e.seen > FORGET_PLAYER_S:
+                    del self.entities[e.id]
+
+    def _name(self, e: Entity, name: str) -> None:
+        if e.name == name:
+            return
+        # the same name on another entity: it was the same person all along
+        for other in list(self.entities.values()):
+            if other is not e and other.kind == "player" and other.name == name:
+                e.notes = other.notes + e.notes
+                del self.entities[other.id]
+        e.name = name
+        self.version += 1
+
+    def _place(self, b, W: int, H: int, pose) -> tuple[float, float, float] | None:
+        """World feet position of a detection: its box bottom cast onto the map's floor, else
+        along the ray at the distance its height implies."""
+        if pose is None:
+            return None
+        g = self.game
+        from .view import Projection
+
+        proj = Projection(g.fov, W, H)
+        fx, fy = (b[0] + b[2]) / 2, b[3]
+        nav = g.maps.nav if getattr(g, "maps", None) else None
+        if nav is not None:
+            try:
+                p = nav.goal_from_pixel(fx, fy - 2, pose.eye, pose.yaw, pose.pitch, W, H, g.fov)
+                if p is not None:
+                    return tuple(float(v) for v in p)
+            except Exception:
+                pass
+        h = max(1.0, b[3] - b[1])
+        dist = proj.focal * PERSON_H / h
+        dyaw, _ = proj.pixel_to_turn(fx, (b[1] + b[3]) / 2)
+        yaw = math.radians(pose.yaw - dyaw)      # turns are + right; Source yaw grows left
+        x, y, _ = pose.feet
+        return (x + math.cos(yaw) * dist, y + math.sin(yaw) * dist, pose.feet[2])
+
+    def _match(self, b, pos, frame_t: float, taken: set[str]) -> Entity | None:
+        best, best_d = None, 1e18
+        for e in self.entities.values():
+            if e.kind != "player" or e.id in taken:
+                continue
+            dt = max(0.05, frame_t - e.box_t)
+            if pos is not None and e.pos is not None:
+                limit = MATCH_SPEED * dt + 48
+                d = math.dist(pos[:2], e.pos[:2])
+            elif e.box is not None and dt < 0.5:
+                # no positions: screen continuity only, for a moment
+                limit = 0.9 * max(b[3] - b[1], e.box[3] - e.box[1])
+                d = math.hypot((b[0] + b[2] - e.box[0] - e.box[2]) / 2, (b[1] + b[3] - e.box[1] - e.box[3]) / 2)
+            else:
+                continue
+            if d < limit and d < best_d:
+                best, best_d = e, d
+        return best
+
+    # for the models ---------------------------------------------------------------------------
+    def summary(self, now: float | None = None, limit: int = 8) -> str:
+        """Who and what the brain knows about, for the models: id, name, where, how long ago."""
+        now = time.monotonic() if now is None else now
+        g = self.game
+        pose = g.pose.current(1.0) if getattr(g, "pose", None) is not None else None
+        nav = g.maps.nav if getattr(g, "maps", None) else None
+        lines = []
+        with self.lock:
+            ents = sorted(self.entities.values(), key=lambda e: now - e.seen)[:limit]
+        for e in ents:
+            where = ""
+            if pose is not None and e.pos is not None:
+                d = math.dist(pose.feet, e.pos) * 0.0254
+                where = f" {d:.0f} m"
+                if nav is not None:
+                    try:
+                        where += f" in {nav.region_label(e.pos)}"
+                    except Exception:
+                        pass
+            ago = now - e.seen
+            when = "in view" if e.fresh(now, 0.4) else f"seen {ago:.0f}s ago"
+            mark = " UNDER CROSSHAIR" if self.crosshair == e.id and now - self.crosshair_t < 0.4 else ""
+            notes = f"; {'; '.join(e.notes[-2:])}" if e.notes else ""
+            lines.append(f"{e.label()} {e.kind}{where}, {when}{mark}{notes}")
+        return "KNOWN: " + " | ".join(lines) if lines else ""

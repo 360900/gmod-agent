@@ -13,7 +13,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import audio, view
-from .executive import Ch, Prio
 from .winutil import IS_WINDOWS
 
 if IS_WINDOWS:
@@ -168,10 +167,6 @@ Held keys are released if you make no call for 15 s."""
 
 
 class Game:
-    # commands with which the model takes over the body by hand: they end a running goto
-    HANDS_ON = ("aim", "aimat", "sweep", "level", "stop", "stopmove", "walk", "attack", "cjump", "hold",
-                "down", "track")
-
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.events = EventLog()
@@ -196,18 +191,23 @@ class Game:
         self.turned_since = [0.0, 0.0]
         self.turn_log: deque = deque(maxlen=400)   # (time, yaw, pitch) of every turn, for the tracker
         self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
-        self.navigator = None   # depth-only fallback (nav.py)
-        self.mapnav = None      # map navigation (navigator.py), used when position and map are known
+        from .brain import Brain
+        from .commands import Commands
+        from .interact import Interactions
+        from .reflex import Reflexes
+        from .worldmodel import WorldModel
+
+        self.world = WorldModel(self)     # one picture of who and what is where (worldmodel.py)
+        self.brain = Brain(self)          # the only way to the view, legs, stance, trigger, hands
+        self.commands = Commands(self)    # the models' commands as intents (commands.py)
+        self.reflexes = Reflexes(self)
+        self.interact = Interactions(self)
         self.maps = None
         self.pose = None
-        from .executive import Executive
-
-        self.exe = Executive(self)        # the only way to the view, legs, trigger and hands
+        self.perception = None
         self.typing = threading.Event()   # chat is being typed: nothing else may press keys
         self.model_pose = None            # the exact pose behind the model's last image
-        self.interact = None
-        self.survival = None
-        self.tracker = None
+        self.model_frame_t = 0.0
         self.model_markers: list[dict] = []
         self._cvars: dict[str, str] = {}
         self.fast_switch: bool | None = None   # ttt_weaponswitcher_fast; None = game config unknown
@@ -254,40 +254,26 @@ class Game:
             self.links.start()
         from . import speech
         from .body import Body
-        threading.Thread(target=self._exe_loop, daemon=True, name="executive").start()
-        self.body = Body(self, instincts=self.cfg.instincts)
-        self.body.start()
         from .depth import DepthSense
-
-        self.depth = DepthSense(self)
-        self.depth.start()
-        from .track import Tracker
-
-        self.tracker = Tracker(self)
-        self.tracker.start()
+        from .maps import MapManager
+        from .perceive import Perception
+        from .pose import PoseTracker
         from .roam import Roamer
 
-        self.roam = Roamer(self, enabled=self.cfg.always_move)
-        self.roam.start()
-        from .nav import Navigator
-
-        self.navigator = Navigator(self)
-        self.navigator.start()
-        from .maps import MapManager
-        from .navigator import MapNavigator
-        from .pose import PoseTracker
-        from .survival import SurvivalGuard
-
+        self.body = Body(self, instincts=self.cfg.instincts)
+        self.body.start()
+        self.depth = DepthSense(self)
+        self.depth.start()
         self.pose = PoseTracker(self)
         self.maps = MapManager(self)
-        self.mapnav = MapNavigator(self)
-        self.survival = SurvivalGuard(self)
-        from .interact import Interactions
-
-        self.interact = Interactions(self)
-        self.pose.listeners += [self.maps.on_pose, self.survival.on_pose, self.interact.on_pose]
+        self.pose.listeners += [self.maps.on_pose, self.reflexes.on_pose, self.interact.on_pose]
         self.pose.start()
-        self.mapnav.start()
+        self.perception = Perception(self)
+        threading.Thread(target=self.perception.detector.warm_up, daemon=True, name="detector-warmup").start()
+        self.perception.start()
+        self.roam = Roamer(self, enabled=self.cfg.always_move)
+        self.roam.start()
+        self.brain.start()
         speech.attach(self)
         threading.Thread(target=self._watchdog, daemon=True, name="watchdog").start()
         self.events.add("system", f"Started: {self.capture.width}x{self.capture.height}, "
@@ -337,8 +323,8 @@ class Game:
     def stop(self) -> None:
         if getattr(self, "depth", None):
             self.depth.stop()
-        if self.tracker:
-            self.tracker.detector.stop()
+        if self.perception is not None:
+            self.perception.detector.stop()
         if getattr(self, "overlay_proc", None):
             from . import overlay
 
@@ -392,8 +378,7 @@ class Game:
         if open_:
             if hasattr(self, "body"):
                 self.body.stop_all()
-            if getattr(self, "tracker", None):
-                self.tracker.stop()
+            self.stop_driving("Steam overlay open")
             self.input.release_all()
             self.events.add("system", "Steam overlay opened: input and frames paused, keys released")
         else:
@@ -455,24 +440,10 @@ class Game:
             self.input.release_all()
         self.events.add("system", "Paused from the web UI" if paused else "Resumed from the web UI")
 
-    def _exe_loop(self) -> None:
-        """Expired leases let go, and owners waiting for a channel hear it's free."""
-        while True:
-            time.sleep(0.05)
-            try:
-                self.exe.tick()
-            except Exception:
-                log.exception("executive")
-
     def stop_driving(self, why: str) -> None:
-        """Everything that moves us by itself lets go: navigators, tracker, leases."""
-        for nav in (self.mapnav, self.navigator):
-            if nav is not None and nav.active:
-                nav.stop(why)
-        if self.tracker is not None and self.tracker.active:
-            self.tracker.stop()
-        if self.exe is not None:
-            self.exe.revoke_all(why)
+        """Every intent ends and the brain lets go of every key: nothing resumes on its own."""
+        self.brain.cancel("all", why=why)
+        self.brain._hold(set())
 
     def on_death(self) -> None:
         self.stop_driving("died")
@@ -530,93 +501,8 @@ class Game:
         return y, p
 
     def fighting(self) -> bool:
-        t = self.tracker.target if self.tracker else None
-        return self.body.shooting or bool(t and t.fire)
-
-    def _jump(self, op: str, keys: list[str], ms: float | None) -> str:
-        """Every jump is a crouch jump (jump, then crouch at once: the legs come up and you clear
-        more), except in a fight, where this server counts crouch-jumping as an exploit. It runs
-        alongside a goto without stopping it."""
-        others = [k for k in keys if k != "space"]
-        moves = [k for k in others if k in ("w", "a", "s", "d")]
-        held = op in ("walk", "hold") and (ms or 0) >= 500
-        mask = Ch.HANDS | (Ch.LEGS if moves else 0)
-        lease = self.exe.acquire("model-jump", Prio.MODEL, mask, ttl=(ms or 800.0) / 1000 + 0.2, commit=0.0)
-        if lease is None:
-            return f"{op} {'+'.join(keys)}: refused, busy ({self.exe.text()})"
-        if held:
-            # Held jump: swims up and climbs out of water, hops up ledges. Only a short crouch at
-            # the start (legs up for a ledge): crouching longer sinks you in water.
-            if moves:
-                lease.walk(moves, ms)
-            lease.press("space", ms)
-            if not self.fighting():
-                time.sleep(0.05)
-                lease.press("ctrl", 300)
-            return f"{op} {'+'.join(keys)} {ms:g}: holding jump (swims up, climbs out of water, hops onto ledges)"
-        if moves:   # e.g. tap w+space: keep walking while jumping
-            lease.walk(moves, 700)
-        if self.fighting():
-            lease.jump()
-            return f"{op} {'+'.join(keys)}: jumped (no crouch in a fight)"
-        lease.crouch_jump(min(max(ms or 700.0, 400.0), 2000.0))
-        return f"{op} {'+'.join(keys)}: crouch jump"
-
-    def _goto(self, op: str, x: float, y: float, ms: float | None) -> str:
-        """goto/use/id/follow on pixel (x, y) of the model's last image. With the exact position
-        and the map: a planned route to that point; otherwise the depth-only navigator (goto)."""
-        ms = max(500.0, min(ms or 12000.0, 20000.0))
-        if self.mapnav is not None and self.mapnav.usable() and self.model_pose is not None:
-            it = self.interact
-            if op == "follow":
-                return it.follow(x, y)
-            hit = it.world_point(x, y, on_person=(op == "goto"))
-            if hit is None:
-                raise ValueError(f"({x:g},{y:g}) doesn't hit anything walkable; pick a point on the floor, "
-                                 "a doorway, a person or a body")
-            target, _ = hit
-            self.model_markers.append({"x": x, "y": y})
-            pose = self.pose.current(1.0)
-            far = f"{math.dist(pose.feet, target) * 0.0254:.0f} m" if pose else "?"
-            if op in ("id", "use"):
-                it.start(op, target, hit[1])
-                return (f"{op} {x:g},{y:g}: walking there ({far}), then " +
-                        ("searching the body; the search window comes back as an image" if op == "id"
-                         else "pressing E on it") + " (check the events)")
-            self.mapnav.go(target, ms, why="goto")
-            return (f"goto {x:g},{y:g}: {far} away, driving there on a planned route (around walls, lava and "
-                    "deadly drops; opens doors, jumps, climbs ladders); stops on arrival or when stuck")
-        if op != "goto":
-            why = (self.maps.text() or "map not identified yet") if self.maps else "unavailable"
-            raise ValueError(f"{op} needs the exact position (cl_showpos 1) and a known map: {why}")
-        ty, tp = self._pixel_turn(x, y)
-        if self.navigator is None:
-            raise ValueError("navigation is unavailable")
-        w, h = self.capture.width or 1920, self.capture.height or 1080
-        proj = view.Projection(self.fov, w, h)
-        self.navigator.go(self.capture.frame(timeout=0.2), proj.yaw_to_x(ty), proj.pitch_to_y(tp), ty, ms)
-        return (f"goto {x:g},{y:g}: navigating there for up to {ms:g} ms without a map (steers around "
-                "obstacles it sees, opens doors with E, stops on arrival, when stuck or hit; check the events)")
-
-    def _cover(self) -> str:
-        return self.interact.cover()
-
-    def _explore(self) -> str:
-        return self.interact.explore()
-
-    def _engage(self, a: list[str], fire: bool) -> str:
-        """attack/track: hand the player at pixel (x, y) of the last image to the tracker."""
-        if self.tracker is None:
-            raise ValueError("tracking is unavailable")
-        x, y = float(a[0]), float(a[1])
-        ms = max(300.0, min(float(a[2]) if len(a) > 2 else 3000.0, 8000.0))
-        every = float(a[3]) if len(a) > 3 else 0.0
-        ty, tp = self._pixel_turn(x, y)   # from the current view, corrected for turns since the image
-        w, h = self.capture.width or 1920, self.capture.height or 1080
-        proj = view.Projection(self.fov, w, h)
-        self.tracker.engage(proj.yaw_to_x(ty), proj.pitch_to_y(tp), fire, ms, every)
-        what = "attacking" if fire else "tracking"
-        return f"{what} the player at {x:g},{y:g} for up to {ms:g} ms (a fast loop aims; check the events)"
+        """Firing, or a fire intent is waiting for its target: no crouch-jumping (server rule)."""
+        return self.brain.firing or any(i.live and i.kind == "fire" for i in list(self.brain.intents.values()))
 
     # observation --------------------------------------------------------------------
     def snapshot(self, after: float | None = None, record: bool = True) -> tuple[bytes, view.Projection]:
@@ -639,6 +525,7 @@ class Game:
                                  sum(p for t, _, p in list(self.turn_log) if t > frame_t)]
             self.model_pitch -= self.turned_since[1]
             self.model_pose = self.pose.at(frame_t) if self.pose is not None else None
+            self.model_frame_t = frame_t
             self.model_markers = []
         return data, proj
 
@@ -656,14 +543,8 @@ class Game:
             parts.append(hud)
         walking = self.body.walking() if hasattr(self, "body") else []
         parts.append(f"walking {'+'.join(walking)}" if walking else "standing")
-        if hasattr(self, "body") and self.body.shooting:
-            parts.append("SHOOTING")
-        if self.mapnav and (mnav := self.mapnav.text()):
-            parts.append(mnav)
-        if self.navigator and (nav := self.navigator.text()):
-            parts.append(nav)
-        if self.tracker and (tracking := self.tracker.text()):
-            parts.append(tracking)
+        if self.brain.firing:
+            parts.append("FIRING")
         if getattr(self, "roam", None) and (roaming := self.roam.text()):
             parts.append(roaming)
         parts.append(f"pitch {self.input.pitch:+.0f}°")
@@ -785,21 +666,33 @@ class Game:
         return "\n".join(x for x in (header, text) if x)
 
     # actions ------------------------------------------------------------------------
-    def run_commands(self, script: str) -> tuple[list[str], list[bytes]]:
+    def run_commands(self, script: str, owner: str = "model") -> tuple[list[str], list[bytes]]:
+        """Commands separated by ';' or newlines. Body commands (move, look, fire, crouch, ...)
+        become intents for the brain (commands.py) and can be chained with '>'; raw input
+        (tap, click, hold, ...) runs right here, in order."""
         out: list[str] = []
         snaps: list[bytes] = []
-        cmds = [c.strip() for c in re.split(r"[;\n]", script) if c.strip()]
-        if len(cmds) > 60:
+        parts = [c.strip() for c in re.split(r"[;\n]", script) if c.strip()]
+        if len(parts) > 60:
             raise ValueError("too many commands in one call (max 60)")
         with self.act_lock:
-            for raw in cmds:
+            for raw in parts:
                 self.check_input()
                 try:
-                    parts = shlex.split(raw)
+                    words = shlex.split(raw.split(">")[0])
                 except ValueError:
-                    parts = raw.split()
-                op, args = parts[0].lower(), parts[1:]
+                    words = raw.split(">")[0].split()
+                if not words:
+                    continue
+                op, args = words[0].lower(), words[1:]
                 try:
+                    clicks = op == "fire" and (not args or re.fullmatch(r"\d+", args[0]))   # fire [n] [gap]: clicks
+                    if ">" in raw or (self.commands.handles(op) and not clicks) or (op in ("tap", "hold") and args
+                                                                  and "space" in args[0].lower().split("+")):
+                        if op in ("tap", "hold") and ">" not in raw:   # a jump is a body intent too
+                            raw = "jump" if args[0].lower() == "space" else f"walk {args[0]} {args[1] if len(args) > 1 else 300}"
+                        out.extend(self.commands.run_chain(raw, owner))
+                        continue
                     msg = self._exec(op, args, snaps)
                 except InputBlocked:
                     raise
@@ -811,6 +704,7 @@ class Game:
         return out, snaps
 
     def _exec(self, op: str, a: list[str], snaps: list[bytes]) -> str:
+        """Raw input: keys, clicks and menus that aren't body intents."""
         f = lambda i, d=None: float(a[i]) if len(a) > i else d  # noqa: E731
         roam = getattr(self, "roam", None)
         if op == "roam":
@@ -819,104 +713,18 @@ class Game:
             on = not a or a[0].lower() not in ("off", "0", "false", "stop", "no")
             roam.set(on)
             return "roaming: walking on my own, avoiding walls" if on else "roaming off"
-        if roam is not None and roam.enabled:  # the model's own moves come first
-            if op == "walk":
-                roam.hold(min(f(1) or 2000.0, 4000.0) / 1000)
-            elif op == "cjump":
-                roam.hold(1.5)
-            elif op in ("stop", "stopmove"):
-                roam.hold(3.0)
-            elif op in ("aim", "aimat"):
-                roam.follow_view(1.0)
-            elif op in ("goto", "level"):
-                roam.follow_view(0.3)
-            elif op == "sweep":
-                roam.follow_view(1.5)
-        keys = a[0].lower().split("+") if op in ("walk", "tap", "hold", "down", "up") and a else []
+        if roam is not None and roam.enabled and op in ("level", "sweep"):
+            roam.follow_view(1.5)
+        keys = a[0].lower().split("+") if op in ("tap", "hold", "down", "up") and a else []
         if keys:
             a = ["+".join(keys)] + a[1:]
-        if (op in ("attack", "shoot", "fire") or "mouse1" in keys) and (why := self.may_shoot()):
+        if (op == "fire" or "mouse1" in keys) and (why := self.may_shoot()):
             return f"{op}: {why}"
         if {"esc", "escape"} & set(keys):
             # Esc opens Garry's Mod's main menu (and one wrong click there disconnects). Nothing
             # in TTT needs it: popups close with their X or Close button.
             return (f"{op} {a[0]}: refused: Esc only opens the game's main menu. Close popups with "
                     "their X or Close button (click x y), or the key that opened them")
-        # Hand-over: the model moves by hand now. A new goto re-targets the drive, and a jump
-        # (`tap space`, `walk w+space`) is done during it without stopping it.
-        jump_in_drive = "space" in keys
-        if op in self.HANDS_ON and not jump_in_drive:
-            for nav in (self.mapnav, self.navigator):
-                if nav is not None and nav.active:
-                    nav.stop()
-        if op in ("aim", "aimat", "goto", "sweep", "level", "stop", "use", "id", "follow", "cover", "explore") \
-                and self.tracker and self.tracker.active:
-            self.tracker.stop()   # the model aims by hand now
-        if op in ("walk", "tap", "hold", "down") and "space" in keys:
-            return self._jump(op, keys, f(1))
-        if op == "walk":
-            ms = min(f(1) or 2000.0, 2000.0)
-            lease = self.exe.acquire("model", Prio.MODEL, Ch.LEGS | Ch.HANDS, ttl=ms / 1000)
-            if lease is None:
-                return f"walk {a[0]}: refused, the legs are busy ({self.exe.text()})"
-            moves = [k for k in keys if k in ("w", "a", "s", "d")]
-            lease.walk(moves, ms)
-            for k in keys:
-                if k not in ("w", "a", "s", "d"):
-                    lease.press(k, ms)
-            return f"walking {a[0]} for {ms:g} ms"
-        if op == "cjump":
-            lease = self.exe.acquire("model", Prio.MODEL, Ch.HANDS, ttl=1.0)
-            if lease is None or not lease.crouch_jump(min(f(0, 1000.0), 2000)):
-                return "cjump: refused, busy"
-            return "crouch jump"
-        if op == "stopmove":
-            self.exe.release_owner("model")
-            self.body.stop_move()
-            return "stopped moving"
-        if op == "shoot":
-            ms, every = f(0, 1500.0), f(1, 0.0)
-            self.body.shoot(ms, every)
-            return f"shooting for {min(ms, 4000):g} ms" + (f", every {every:g} ms" if every else "")
-        if op in ("attack", "track"):
-            return self._engage(a, op == "attack")
-        if op == "stoptrack":
-            self.tracker and self.tracker.stop()
-            return "stopped tracking"
-        if op == "stopshoot" and self.tracker and self.tracker.active:
-            self.tracker.hold_fire()
-        if op == "stopshoot":
-            self.body.stop_shoot()
-            return "stopped shooting"
-        if op == "stop":
-            self.exe.release_owner("model")
-            self.body.stop_all()
-            return "stopped"
-        if op in ("aim", "aimat"):
-            if len(a) < (1 if op == "aim" else 2):
-                raise ValueError(f"{op} needs {'a yaw' if op == 'aim' else 'x y'}")
-            if op == "aim":
-                ty, tp, ms = f(0), f(1, 0.0), f(2, natural_turn_ms(f(0)))
-            else:
-                (ty, tp), ms = self._pixel_turn(f(0), f(1)), f(2, 0.0)
-            lease = self.exe.acquire("model", Prio.MODEL, Ch.VIEW, ttl=ms / 1000 + 0.8)
-            if lease is None:
-                return f"{op}: the view is busy ({self.exe.text()}); try again in a moment"
-            self.body.last_model_aim = time.monotonic()
-            before = self.input.pitch
-            lease.turn(ty, tp, ms)
-            pp = self.input.pitch - before
-            if op == "aim":
-                return f"aim {ty:+.1f} {pp:+.1f}" + (" (pitch clamped)" if abs(pp - tp) > 0.05 else "")
-            return f"aimat {f(0):g},{f(1):g} -> turned {ty:+.1f} {pp:+.1f}"
-        if op in ("goto", "use", "id", "follow"):
-            if len(a) < 2:
-                raise ValueError(f"{op} needs x y")
-            return self._goto(op, f(0), f(1), f(2))
-        if op == "cover":
-            return self._cover()
-        if op == "explore":
-            return self._explore()
         if op == "fire":
             n, gap = int(f(0, 1)), f(1, 120.0)
             for i in range(max(1, min(n, 30))):
@@ -926,7 +734,7 @@ class Game:
                 if i < n - 1:
                     time.sleep(max(0.0, gap / 1000 - 0.03))
             return f"fire {n}"
-        if op in ("click", "rclick", "move"):
+        if op in ("click", "rclick", "hover"):
             self.check_overlay_now()
             if len(a) >= 2:  # a position on the last image: menus, votes, popups
                 if self.model_proj is None:
@@ -939,8 +747,8 @@ class Game:
                     nx, ny = self.focus.to_desktop(fx, fy)
                 except RuntimeError as exc:
                     raise ValueError(str(exc)) from None
-                self.model_markers.append({"x": x, "y": y, "click": op != "move"})
-                if op == "move":
+                self.model_markers.append({"x": x, "y": y, "click": op != "hover"})
+                if op == "hover":
                     self.input.point(nx, ny)
                 else:
                     button = self.input.code(a[2] if len(a) > 2 else ("mouse2" if op == "rclick" else "mouse1"))
@@ -979,15 +787,16 @@ class Game:
             self._sleep_checked(ms / 1000)
             return f"wait {ms:g}"
         if op == "level":
+            self.brain.manual(0.3)
             self.input.level()
             self.turned_since[1] = -self.model_pitch  # pitch is now 0, so the total change is -start
             return "level"
         if op == "sweep":
             # look all the way around and back, one frame per heading: a Traitor's witness check
             n = max(2, min(int(f(0, 4)), 6))
+            self.brain.manual(n * 0.6 + 0.5)   # the view is the sweep's alone meanwhile
             step = 360 / n
             for _ in range(n - 1):
-                self.body.last_model_aim = time.monotonic()
                 self.turn(step, 0.0, natural_turn_ms(step))
                 time.sleep(0.04)
                 if len(snaps) < 6:

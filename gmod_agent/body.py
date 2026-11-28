@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import audio
-from .executive import Ch, Prio
+from .brain import T
 
 log = logging.getLogger(__name__)
 
@@ -107,17 +107,13 @@ class Body:
         self.hud = Hud()
         self._lock = threading.RLock()
         self._releases: dict[int, float] = {}   # key code -> release time
-        self._fire: dict | None = None           # {"until", "interval", "next"}
         self.last_model_aim = 0.0
         self.last_instinct_turn = 0.0
-        self._verify: dict | None = None         # pending front/back check after a turn
         self._last_gunshot: tuple[float, float] | None = None  # (time, bearing)
         self._still_since: float | None = None
         self.last_blocked = 0.0                  # when walking last got blocked (roam reads it)
         self._prev_small: np.ndarray | None = None
         self.walking_blocked = False
-        self._assist_turned = 0.0      # how far walk assist turned during the current walk
-        self._assist_logged = 0.0
         self.in_round = False          # a role was shown since the last round boundary
         self.dead = False              # died this round: out until the next one
         self._no_hp_since: float | None = None
@@ -132,75 +128,17 @@ class Body:
         self.reloading_until = 0.0
         self.last_hurt_kind = ""       # how the last damage was explained (see _classify_hit)
 
-    # background actions -------------------------------------------------------------
-    MAX_WALK = 2.0   # seconds: every walk ends on its own; the next frame decides whether to go on
-
-    def walk(self, keys: list[str], ms: float | None) -> None:
-        ms = min(ms or self.MAX_WALK * 1000, self.MAX_WALK * 1000) if any(k in "wasd" for k in keys) else ms
-        with self._lock:
-            fresh = False
-            for k in keys:
-                code = self.game.input.code(k)
-                fresh |= code not in self.game.input.held
-                self.game.input.press(code)
-                if ms:
-                    self._releases[code] = time.monotonic() + ms / 1000
-                else:
-                    self._releases.pop(code, None)
-            if fresh:   # a walk that is only extended (the navigator) keeps the stuck check going
-                self._still_since = None
-
-    def crouch_jump(self, crouch_ms: float = 1000) -> None:
-        """Jump, then hold crouch right after (never before) to pull the legs up mid-air and
-        clear higher ledges. Crouch is released on its own; walking keys are left alone."""
-        g = self.game
-        space, ctrl = g.input.code("space"), g.input.code("ctrl")
-        g.input.tap(space, 0.03)
-        time.sleep(0.02)
-        with self._lock:
-            g.input.press(ctrl)
-            self._releases[ctrl] = time.monotonic() + crouch_ms / 1000
-
-    def stop_move(self, keys: tuple[str, ...] = MOVE_KEYS) -> None:
-        with self._lock:
-            for k in keys:
-                code = self.game.input.code(k)
-                self._releases.pop(code, None)
-                self.game.input.release(code)
-
-    def shoot(self, ms: float, interval_ms: float) -> None:
-        """Fire for ms: hold attack (automatic weapons) or tap every interval_ms (semi-auto).
-        Called again while firing, it only extends the time, so a semi-automatic rhythm holds.
-        Nothing while reloading."""
-        now = time.monotonic()
-        if now < self.reloading_until:
-            return
-        with self._lock:
-            until = now + min(ms, 4000) / 1000
-            attack = self.game.input.code("mouse1")
-            interval = max(0.05, interval_ms / 1000) if interval_ms > 0 else 0
-            f = self._fire
-            if f is not None and f["interval"] == interval:
-                f["until"] = max(f["until"], until)
-                return
-            if interval == 0:
-                self.game.input.press(attack)
-                self.last_fire = now
-            self._fire = {"until": until, "interval": interval, "next": 0}
-
-    def stop_shoot(self) -> None:
-        with self._lock:
-            if self._fire is not None:
-                self._fire = None
-                self.game.input.release(self.game.input.code("mouse1"))
-
+    # what the body is doing (the brain drives it; see brain.py) ----------------------
     @property
     def shooting(self) -> bool:
-        return self._fire is not None
+        brain = getattr(self.game, "brain", None)
+        return bool(brain and brain.firing)
 
     def stop_all(self) -> None:
-        self.stop_shoot()
-        self.stop_move()
+        brain = getattr(self.game, "brain", None)
+        if brain is not None:
+            brain.cancel("all", why="stopped")
+            brain._hold(set())
 
     def walking(self) -> list[str]:
         held = self.game.input.held
@@ -227,16 +165,6 @@ class Body:
                 if now >= t:
                     del self._releases[code]
                     inp.release(code)
-            f = self._fire
-            if f is not None:
-                if now >= f["until"] or not self.game.input_allowed():
-                    self.stop_shoot()
-                elif f["interval"] and now >= f["next"]:
-                    inp.tap(inp.code("mouse1"), 0.02)
-                    f["next"] = now + f["interval"]
-                    self.last_fire = now
-                elif not f["interval"]:
-                    self.last_fire = now
 
     def _vision_loop(self) -> None:
         while True:
@@ -271,13 +199,11 @@ class Body:
         # clip ran dry while shooting: stop and reload, like anyone would
         if (self.instincts and self.shooting and g.model_playing() and now >= self.reloading_until
                 and hud.ammo is not None and hud.ammo <= 0.01):
-            self.stop_shoot()
             if g.input_allowed():
                 g.input.tap(g.input.code("r"), 0.04)
                 self.reloading_until = now + 2.0   # TTT reloads take ~1.5-3 s
                 g.events.add("instinct", "clip empty: stopped shooting and reloaded")
         self._check_blocked(frame, now)
-        self._walk_assist(now)
 
     def _overlay_tick(self, frame) -> None:
         """The Steam overlay over the game: pause at once; resume after two clear frames."""
@@ -291,61 +217,6 @@ class Body:
             self._overlay_clear = getattr(self, "_overlay_clear", 0) + 1
             if self._overlay_clear >= 2:
                 g.set_overlay(False)
-
-    def _walk_assist(self, now: float) -> None:
-        """Walking forward into a wall: steer toward the more open side in small steps, or stop
-        at a dead end. Never right after the model aimed, never while shooting."""
-        g = self.game
-        nav = getattr(g, "navigator", None)
-        if nav is not None and nav.active or getattr(g, "mapnav", None) and g.mapnav.active:
-            return   # the navigator steers (toward its goal, around what's in the way)
-        depth = getattr(g, "depth", None)
-        space = depth.fresh() if depth else None
-        roam = getattr(g, "roam", None)
-        if roam is not None and roam.driving:
-            return  # roaming steers by itself
-        if (not space or not self.instincts or not g.model_playing() or self.shooting
-                or g.input.code("w") not in g.input.held or not g.exe.free_for(Prio.IDLE, Ch.VIEW)
-                or now - self.last_instinct_turn < 0.25):
-            if g.input.code("w") not in g.input.held:
-                self._assist_turned = 0.0
-            return
-        from .depth import NEAR, WALL
-
-        far_left, left, ahead, right, far_right = space
-        if ahead < WALL:
-            return
-        left_open, right_open = min(left, far_left), min(right, far_right)
-        if min(left_open, right_open) >= WALL:
-            # Both sides of the view are blocked too: the memory may still know an open way out
-            # to the side (seen a moment ago), worth a larger turn than the view alone allows.
-            around = depth.around() if hasattr(depth, "around") else None
-            if around:
-                from .depth import CLOSENESS_M
-
-                side = {name: (CLOSENESS_M / max(dist, 0.05) if dist is not None else WALL)
-                        for name, dist, _ in around}
-                side_left = min(side["left"], side["ahead-left"])
-                side_right = min(side["right"], side["ahead-right"])
-                if min(side_left, side_right) < NEAR and abs(self._assist_turned) < 90:
-                    left_open, right_open = side_left, side_right
-        if min(left_open, right_open) >= WALL or abs(self._assist_turned) >= 90:
-            self.stop_move()
-            self._assist_turned = 0.0
-            g.events.add("instinct", "wall ahead and no open side: stopped walking")
-            return
-        step = -15.0 if left_open < right_open else 15.0
-        lease = g.exe.acquire("walk-assist", Prio.IDLE, Ch.VIEW, ttl=0.3, commit=0.0)
-        if lease is None or not lease.turn(step, 0.0, 80):
-            return
-        lease.release()
-        self.last_instinct_turn = time.monotonic()
-        self._assist_turned += step
-        if now - self._assist_logged > 2:
-            self._assist_logged = now
-            side = "left" if step < 0 else "right"
-            g.events.add("instinct", f"wall ahead: steering {side} toward open space"
-                         + ("" if min(left_open, right_open) < NEAR else " (tight)"))
 
     def _confirm_hp(self, hp: int | None) -> int | None:
         """A health reading counts once the next one agrees: a menu, the Steam overlay or a
@@ -395,44 +266,28 @@ class Body:
             self.game.on_round_boundary()
 
     def _check_blocked(self, frame, now: float) -> None:
-        """Walking forward but the view doesn't change: we're pressed against something."""
+        """Raw walking (the model's `walk` keys, not a route) that doesn't get anywhere: we're
+        pressed against something. With the exact position: the position doesn't change; without
+        it: the view barely changes. Routes detect and handle this themselves."""
         small = np.asarray(frame.convert("L").resize((96, 54)), np.float32)[10:44, 24:72]
         prev, self._prev_small = self._prev_small, small
-        if prev is None or not self.walking() or not self.instincts or not self.game.model_playing():
+        brain = getattr(self.game, "brain", None)
+        legs = brain.winners.get(T.LEGS) if brain is not None else None
+        if (prev is None or not self.walking() or not self.instincts or not self.game.model_playing()
+                or legs is None or legs.kind != "keys"):
             self._still_since = None
             return
         pose = self.game.pose.current(0.4) if getattr(self.game, "pose", None) else None
-        if pose is not None:
-            # exact: the position doesn't change although the legs push
-            if pose.hspeed() < 25.0 and not self.game.mapnav.active:
-                self._still_since = self._still_since or now
-                if now - self._still_since > 0.6:
-                    self.stop_move()
-                    self._still_since = None
-                    self.last_blocked = now
-                    self.game.events.add("instinct", "walking but not moving (blocked): stopped walking")
-            else:
-                self._still_since = None
-            return
-        if now - max(self.last_model_aim, self.last_instinct_turn) < 0.5:
+        stuck = pose.hspeed() < 25.0 if pose is not None else np.abs(small - prev).mean() < 0.6
+        if not stuck or now - legs.started < 0.4:
             self._still_since = None
             return
-        # Pressed against something: the view barely changes, or (sliding along a wall, where the
-        # view keeps changing) the calibrated depth says it's right in front of the face.
-        depth = getattr(self.game, "depth", None)
-        space = depth.fresh() if depth else None
-        from .depth import CLOSENESS_M
-
-        touching = bool(space) and "w" in self.walking() and space[2] >= CLOSENESS_M / 0.5
-        if np.abs(small - prev).mean() < 0.6 or touching:
-            self._still_since = self._still_since or now
-            if now - self._still_since > 0.6:
-                self.stop_move()
-                self._still_since = None
-                self.last_blocked = now
-                self.game.events.add("instinct", "walking but not moving (blocked): stopped walking")
-        else:
+        self._still_since = self._still_since or now
+        if now - self._still_since > 0.6:
             self._still_since = None
+            self.last_blocked = now
+            brain.finish(legs, "failed: walking but not moving (blocked)")
+            self.game.events.add("instinct", "walking but not moving (blocked): stopped walking")
 
     # sound instincts ------------------------------------------------------------------
     # sound category -> how loud it must be to count (C4 warnings)
@@ -455,18 +310,7 @@ class Body:
         if cat == "C4 beeping" and ev.level_db >= self.THREATS[cat]:
             self.game.events.add("instinct", f"beeping {audio.bearing_text(ev.bearing)}: possible C4")
             return
-        # Sounds never turn the view on their own (the model hears them in the digest); the
-        # only sound-driven turn is finishing a hit reaction whose shots turned out to be behind.
-        v = self._verify
-        if v and now < v["until"] and cat == v["label"]:
-            self._verify = None
-            if abs(ev.bearing) > 20:
-                # Still off-centre after turning b toward it, so it was behind (true bearing
-                # 180-b), which leaves exactly 180-2b to go.
-                b = v["bearing"]
-                rest = math.copysign(180 - 2 * abs(b), b)
-                if abs(rest) > 5:
-                    self._turn(rest, f"{ev.label} was behind: turned {rest:+.0f}° more")
+        # Sounds never turn the view on their own: the models hear them in the digest.
 
     def under_fire(self, within: float = 4.0) -> bool:
         return time.monotonic() - self.last_shot_hit < within
@@ -509,22 +353,18 @@ class Body:
             roam.hold(1.5)
         g = self.game
         if kind in ("hazard", "fall", "water"):
-            survival = getattr(g, "survival", None)
-            if kind == "hazard" and survival is not None:
-                survival.escape("hurt by the map (lava, fire, a trap)")
+            if kind == "hazard":
+                g.reflexes.escape("hurt by the map (lava, fire, a trap)")
                 return
             g.events.add("instinct", {"fall": "hurt by a fall", "water": "drowning: get out of the water",
                                       "hazard": "hurt by the map (lava, fire, a trap)"}[kind])
             return
-        walking = self.walking()
+        rf = g.reflexes
         if kind == "unknown":
             # No gunshot, no blade heard and nothing on the map that hurts here.
-            if walking:
+            if self.walking():
                 # most likely what we walked into (a cactus, fire): back off it
-                lease = g.exe.acquire("reflex", Prio.SURVIVAL, Ch.LEGS, ttl=0.6)
-                if lease is not None:
-                    lease.stop_legs()
-                    lease.walk(["s"], 500)
+                rf.step_back("hurt while walking")
                 g.events.add("instinct", "hurt without a gunshot while walking: probably the environment "
                                          "(cactus, fire, a fall); stepped back. Not a reason to shoot anyone")
                 return
@@ -532,28 +372,6 @@ class Body:
             # but don't fire: no gunshot, no blade heard, nobody proven
             g.events.add("instinct", "hurt by something I didn't hear (no gunshot): checking behind")
             bearing = 180.0
-        elif walking:   # walking on while being shot is how you die
-            lease = g.exe.acquire("reflex", Prio.COMBAT, Ch.LEGS, ttl=0.5)
-            if lease is not None:
-                lease.stop_legs()
-            g.events.add("instinct", "hit: stopped walking")
-        tracker = getattr(g, "tracker", None)
-        if tracker is not None and tracker.detector.available:
-            tracker.defend(bearing if bearing is not None else 180.0, kind)
-            return
-        if bearing is not None and abs(bearing) > 10:   # no person detector: at least face it
-            self._turn(bearing, f"hit: faced the shots {audio.bearing_text(bearing)}", verify="gunshot")
-
-    def _turn(self, yaw: float, what: str, verify: str | None = None) -> None:
-        """A reflex turn. It overrides the model's last aim (seconds old by the time anything
-        hits us) but never turns away from something we're shooting at."""
-        g = self.game
-        if not g.input_allowed() or not g.model_playing() or self.shooting:
-            return
-        lease = g.exe.acquire("reflex", Prio.COMBAT, Ch.VIEW, ttl=0.6)
-        if lease is None:
-            return
-        lease.turn(yaw, 0.0, 70)
-        if verify:
-            self._verify = {"label": verify, "bearing": yaw, "until": time.monotonic() + 1.5}
-        g.events.add("instinct", what, yaw=round(yaw, 1))
+        elif self.walking():   # walking on while being shot is how you die
+            g.events.add("instinct", "hit: stopping to fight back")
+        rf.defend(bearing if bearing is not None else 180.0, kind)
