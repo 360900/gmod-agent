@@ -885,6 +885,13 @@ class PronunciationTest(unittest.TestCase):
         self.assertEqual(derive("danstorm", lex), "d ˈ æ n s t ˌ ɔ ɹ m")
         self.assertIsNone(derive("xqzzv", lex))   # gibberish still gets spelled
 
+    def test_decimals(self):
+        from gmod_agent.speech import Voice
+
+        v = Voice.__new__(Voice)
+        v.lex, v.words, v.learned = {}, {"claude", "sonnet", "point", "hi"}, None
+        self.assertEqual(v.normalize("hi Claude Sonnet 5.5"), "hi Claude Sonnet five point five")
+
 
 class VoiceChatDigestTest(unittest.TestCase):
     def test_conversation_is_its_own_section(self):

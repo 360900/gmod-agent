@@ -345,6 +345,7 @@ class Voice:
 
     def normalize(self, text: str) -> str:
         text = re.sub(r"H\.?U\.?G\.?E\.?(-?249)?", "huge", text, flags=re.I)
+        text = re.sub(r"(\d)\.(\d)", r"\1 point \2", text)   # Sonnet 5.5: "five point five"
         learned: dict[str, str] = {}
         out = []
         for tok in re.findall(r"[A-Za-z']+|\d+|[.,!?;:]", text):
