@@ -2144,5 +2144,37 @@ class CapturePortalTest(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 2)
 
 
+class WebHelpersTest(unittest.TestCase):
+    def test_sound_colours_and_event_merging(self):
+        import json
+        import re
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        src = (Path(__file__).resolve().parent.parent / "gmod_agent/web/app.js").read_text()
+        helpers = re.search(r"// pure helpers.*?\n(.*?)// end of pure helpers", src, re.S)[1]
+        script = helpers + """
+const ev = (a, b) => Array.from({length: b - a + 1}, (_, i) => ({id: a + i}));
+let r = mergeEvents([], ev(1, 5), 0);
+r = mergeEvents(r.events, ev(1, 7), r.lastId);            // reconnect: the server sends 1..7 again
+const afterReconnect = r.events.map(e => e.id);
+r = mergeEvents(r.events, ev(1, 2), r.lastId);            // ids went backwards: the server restarted
+console.log(JSON.stringify({
+  colours: ["gunshot: Deagle + footsteps", "footsteps + gunshot", "footsteps", "speech", "door", null]
+    .map(l => soundColor(l, "x")),
+  afterReconnect, afterRestart: r.events.map(e => e.id), lastId: r.lastId,
+}));"""
+        res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(res["colours"], ["var(--danger)", "var(--danger)", "var(--warning)", "var(--success)", "x", "x"])
+        self.assertEqual(res["afterReconnect"], [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(res["afterRestart"], [1, 2])
+        self.assertEqual(res["lastId"], 2)
+        self.assertIn('"callout"', src.split("// pure helpers")[0])   # callouts have a kind of their own
+
+
 if __name__ == "__main__":
     unittest.main()
