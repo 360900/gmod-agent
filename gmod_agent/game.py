@@ -54,7 +54,7 @@ class Config:
     speak: bool = True
     hear_voice: bool = True    # also play the model's voice on the user's default output
     player_name: str = ""      # the in-game name, so the model recognizes itself
-    voice: str = "kokoro:am_michael"  # text-to-speech voice, see speech.Voice
+    voice: str = "pocket"      # text-to-speech voice, see speech.Voice (Pocket TTS as MrHat)
     speech_model_dir: Path | None = None
     instincts: bool = True
     always_move: bool = False  # roam on its own between model turns (see roam.py); `roam on|off` toggles it
@@ -301,7 +301,7 @@ class Game:
         if not focused:
             self.stop_driving("focus lost")
             self.body.stop_all()
-            self.input.release_all()
+            self.input.release_all(protected=True)
             self.events.add("system", "Game lost focus: input paused, keys released")
         else:
             self.events.add("system", "Game focused again")
@@ -330,7 +330,7 @@ class Game:
             if hasattr(self, "body"):
                 self.body.stop_all()
             self.stop_driving("Steam overlay open")
-            self.input.release_all()
+            self.input.release_all(protected=True)
             self.events.add("system", "Steam overlay opened: input and frames paused, keys released")
         else:
             self.events.add("system", "Steam overlay closed")
@@ -388,7 +388,7 @@ class Game:
         if paused:
             self.stop_driving("paused")
             self.body.stop_all()
-            self.input.release_all()
+            self.input.release_all(protected=True)
         self.events.add("system", "Paused from the web UI" if paused else "Resumed from the web UI")
 
     def stop_driving(self, why: str) -> None:
@@ -419,7 +419,7 @@ class Game:
             time.sleep(0.1)
             try:
                 if self.input.held and (self.paused or not self.focus.focused or self.overlay_open):
-                    self.input.release_all()
+                    self.input.release_all(protected=True)
                 elif (self.input.held and not self.act_lock.locked()
                       and time.monotonic() - self.last_call > self.cfg.hold_timeout):
                     names = self.held_names()

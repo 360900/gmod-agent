@@ -236,6 +236,9 @@ class Brain:
         if not g.input_allowed() or getattr(g.body, "dead", False):
             self._let_go()
             return
+        if g.typing.is_set() or (getattr(g.input, "typing", None) is not None and g.input.typing.is_set()):
+            self._hold(set())   # chat is open: any key would be typed into it; intents wait
+            return
         pose = g.pose.current(0.6) if getattr(g, "pose", None) is not None else None
         ctx = Ctx(now, g, pose, g.pose.world_yaw() if pose is not None else None, g.world)
         with self.lock:
@@ -655,7 +658,7 @@ class Say:
             brain.finish(it, "failed: voice unavailable")
             return Out()
         if "ticket" not in st:
-            st["ticket"] = sp.say(it.args["text"], it.args.get("team", False))
+            st["ticket"] = sp.say_line(it.args["text"], it.args.get("team", False))
             return Out()
         state = sp.state(st["ticket"]) if hasattr(sp, "state") else "spoken"
         if state in ("spoken", "cut off", "dropped", "failed"):

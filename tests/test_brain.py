@@ -267,7 +267,7 @@ class PlayerLikeTest(World):
         class Speech:
             can_speak = True
 
-            def say(self, text, team=False):
+            def say_line(self, text, team=False):
                 said[1] = [text, "speaking"]
                 return 1
 

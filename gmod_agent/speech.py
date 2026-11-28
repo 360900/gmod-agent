@@ -644,6 +644,9 @@ class SpeechSystem:
         self.speaking = False
         self.why_not = ""
         self._q: queue.Queue = queue.Queue()
+        self.states: dict[int, str] = {}     # ticket -> queued | speaking | spoken | cut off | dropped | failed
+        self._tickets = 0
+        self._cancelled = 0
 
     @property
     def can_speak(self) -> bool:
@@ -759,16 +762,41 @@ class SpeechSystem:
     GAP = 4.0   # seconds of silence between our own lines: no wall of talk (the server bans spam)
 
     def say(self, text: str, team: bool = False) -> int:
-        """Queue a line; returns how many lines are ahead of it. Only the newest two wait:
-        older ones are dropped, a stale line is worse than none."""
+        """Queue a line; returns how many lines are ahead of it (see say_line)."""
+        ahead = self._q.qsize() + (1 if self.speaking else 0)
+        self.say_line(text, team)
+        return min(ahead, 2)
+
+    def say_line(self, text: str, team: bool = False) -> int:
+        """Queue a line and return its ticket: state(ticket) says how it's going (queued,
+        speaking, spoken, cut off, dropped, failed) and cancel(ticket) takes it back or stops it
+        mid-line. Only the newest two wait: older ones are dropped, a stale line is worse
+        than none."""
         while self._q.qsize() >= 2:
             try:
-                self._q.get_nowait()
+                old = self._q.get_nowait()
+                self.states[old[0]] = "dropped"
             except queue.Empty:
                 break
-        ahead = self._q.qsize() + (1 if self.speaking else 0)
-        self._q.put((text, team))
-        return ahead
+        self._tickets += 1
+        t = self._tickets
+        self.states[t] = "queued"
+        if len(self.states) > 200:
+            for k in sorted(self.states)[:100]:
+                del self.states[k]
+        self._q.put((t, text, team))
+        return t
+
+    def state(self, ticket: int) -> str:
+        return self.states.get(ticket, "dropped")
+
+    def cancel(self, ticket: int) -> None:
+        """Take a line back: dropped if it hasn't started, stopped at once if it's playing."""
+        st = self.states.get(ticket)
+        if st == "queued":
+            self.states[ticket] = "dropped"
+        elif st == "speaking":
+            self._cancelled = ticket
 
     TYPING_WAIT = 20.0   # seconds a line waits for text chat to finish typing
     BARGE_IN_AFTER = 0.4  # seconds into a line before someone talking stops it
@@ -809,19 +837,25 @@ class SpeechSystem:
 
     def _speak_loop(self) -> None:
         while True:
-            text, team = self._q.get()
+            ticket, text, team = self._q.get()
+            if self.states.get(ticket) == "dropped":
+                continue
             pause = self.GAP - (time.monotonic() - getattr(self, "_last_end", 0.0))
             if pause > 0:
                 time.sleep(pause)
+            if self.states.get(ticket) == "dropped":
+                continue
+            self.states[ticket] = "speaking"
             try:
-                self._speak(text, team)
+                self.states[ticket] = self._speak(text, team, ticket)
             except Exception:
                 log.exception("speaking failed")
+                self.states[ticket] = "failed"
             finally:
                 self.speaking = False
                 self._last_end = time.monotonic()
 
-    def _speak(self, text: str, team: bool) -> None:
+    def _speak(self, text: str, team: bool, ticket: int = 0) -> str:
         """Say one line. The event says how it went: "said" only when all of it went out (or
         "said ... (cut off ...)" with what stopped it), a system event when nothing did."""
         g = self.game
@@ -831,10 +865,10 @@ class SpeechSystem:
         except Exception as exc:
             log.exception("TTS failed")
             g.events.add("system", f"Could not say {text!r}: text-to-speech failed ({exc})")
-            return
+            return "failed"
         if len(samples) == 0 or rate <= 0:
             g.events.add("system", f"Nothing to say in {text!r}: it has no words that can be spoken")
-            return
+            return "failed"
         if self.rvc is not None and self.rvc.ready:
             try:
                 samples, rate = self.rvc.convert(samples, rate)
@@ -856,7 +890,9 @@ class SpeechSystem:
             self._release_ptt(ptt)
 
         def interrupt() -> bool:
-            if not g.input_allowed():
+            if ticket and self._cancelled == ticket:
+                state["why"] = "you cancelled the line"
+            elif not g.input_allowed():
                 state["why"] = "the game lost focus or input was paused"
             elif ptt not in getattr(g.input, "protected", (ptt,)):
                 state["why"] = "push-to-talk was released"
@@ -874,12 +910,13 @@ class SpeechSystem:
         except Exception as exc:
             self._release_ptt(ptt)
             g.events.add("system", f"Could not say {who}{text!r}: {exc}")
-            return
+            return "failed"
         if getattr(g.speaker, "interrupted", False):
             g.events.add("said", f"{who}{text} (cut off after {min(played, total):.1f} of {total:.1f} s: "
                                  f"{state['why'] or 'playback stopped'})")
-        else:
-            g.events.add("said", who + text)
+            return "cut off"
+        g.events.add("said", who + text)
+        return "spoken"
 
     def stop(self) -> None:
         if self.rvc is not None:

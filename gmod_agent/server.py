@@ -245,22 +245,18 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             game.check_input()
             game.check_overlay_now()   # typing into an open Steam overlay would message a friend
             with game.act_lock:
-                # nothing else may press keys while the chat box is open: they'd be typed into it
+                # nothing else may press keys while the chat box is open (they'd be typed into
+                # it): the brain holds still while `typing` is set, and resumes afterwards
                 game.typing.set()
                 try:
-                    game.stop_driving("typing in chat")
+                    time.sleep(0.05)              # the brain's current tick lets go of its keys
                     game.input.release_all()
-                    game.input.tap(game.input.code("u" if team else "y"), 0.04)
-                    time.sleep(0.15)
-                    game.input.release_all()
-                    game.input.type_text(text)
-                    time.sleep(0.05)
-                    game.input.tap(game.input.code("enter"), 0.04)
+                    return game.input.chat(game.input.code("u" if team else "y"), text)
                 finally:
                     game.typing.clear()
 
         try:
-            await anyio.to_thread.run_sync(run)
+            text = await anyio.to_thread.run_sync(run)
         except InputBlocked as exc:
             return blocked(exc)
         except ValueError as exc:
@@ -649,7 +645,8 @@ def main() -> None:
     p.add_argument("--ptt-key", default=Config.ptt_key, help="push-to-talk key bound to +voicerecord")
     p.add_argument("--gpu-voice", action="store_true",
                    help="speak with the GPU (faster; off by default, see README)")
-    p.add_argument("--voice", help="TTS voice, e.g. kokoro:am_michael, kokoro:bm_george, piper:0 (remembered)")
+    p.add_argument("--voice", help="TTS voice: pocket (MrHat), pocket:<Greggy|STONE|developer-1|file.wav>, "
+                                   "kokoro:am_michael, piper:0 (remembered)")
     p.add_argument("--name", help="your in-game name, so the model recognizes itself (remembered)")
     p.add_argument("--voice-device", help="Windows: playback device for the voice, a virtual cable "
                                           "(default: the first VB-CABLE / Virtual Audio Cable found)")

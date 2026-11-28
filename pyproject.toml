@@ -21,7 +21,7 @@ dependencies = [
     "imageio-ffmpeg; sys_platform == 'win32'",
     "onnxruntime",
     "uvicorn",
-    "sherpa-onnx>=2.0",
+    "sherpa-onnx>=2.0.3",
     "onnx",
     "vpk",
 ]

@@ -1099,11 +1099,15 @@ class SpeechQueueTest(unittest.TestCase):
         from gmod_agent.speech import SpeechSystem
 
         sp = SpeechSystem.__new__(SpeechSystem)
-        sp._q, sp.speaking = q.Queue(), False
+        sp._q, sp.speaking, sp.states, sp._tickets, sp._cancelled = q.Queue(), False, {}, 0, 0
         self.assertEqual(sp.say("one"), 0)
         self.assertEqual(sp.say("two"), 1)
         sp.say("three")                                  # three waiting: the oldest goes
-        self.assertEqual([sp._q.get()[0] for _ in range(sp._q.qsize())], ["two", "three"])
+        self.assertEqual(sp.state(1), "dropped")
+        self.assertEqual([sp._q.get()[1] for _ in range(sp._q.qsize())], ["two", "three"])
+        t = sp.say_line("four")
+        sp.cancel(t)                                     # taken back before it started
+        self.assertEqual(sp.state(t), "dropped")
 
 
 class VoiceChatDigestTest(unittest.TestCase):
