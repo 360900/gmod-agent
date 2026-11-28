@@ -55,7 +55,40 @@ def ncc_search(img: np.ndarray, tpl: np.ndarray, cx: float, cy: float, sx: int, 
     return x0 + ix + tw / 2, y0 + iy + th / 2, float(score[iy, ix])
 
 
-def choose(closeness: np.ndarray, yaws: np.ndarray, goal: float, near: float, wall: float) -> tuple[float | None, bool]:
+def hazard_mask(rgb: np.ndarray, horizon: float = 0.5) -> np.ndarray:
+    """Pixels of glowing hot floor (lava, fire): bright and strongly red, orange or yellow, on
+    the floor below the horizon. The HUD strip at the bottom and the gun on the lower right are
+    left out. rgb is uint8 (h, w, 3)."""
+    h, w, _ = rgb.shape
+    x = rgb.astype(np.int16)
+    r, g, b = x[..., 0], x[..., 1], x[..., 2]
+    hot = (r > 180) & (r - b > 110) & (g < r - 25) & (g > b)   # red to yellow, not pink or white
+    hot[:int(h * min(max(horizon, 0.3), 0.8))] = False         # floor only
+    hot[int(h * 0.86):] = False                                 # HUD
+    hot[int(h * 0.62):, int(w * 0.58):] = False                 # our own gun
+    return hot
+
+
+def hazard_columns(rgb: np.ndarray, yaws_px: np.ndarray, horizon: float = 0.5, share: float = 0.04) -> np.ndarray:
+    """Which of the columns centred on the given x positions have hot floor in them."""
+    hot = hazard_mask(rgb, horizon)
+    w = hot.shape[1]
+    edges = np.clip(np.round(np.concatenate([[0], (yaws_px[:-1] + yaws_px[1:]) / 2, [w]])).astype(int), 0, w)
+    rows = max(1, hot.shape[0] // 2)
+    return np.array([hot[:, a:b].sum() / max(1, rows * (b - a)) > share if b > a else False
+                     for a, b in zip(edges[:-1], edges[1:])])
+
+
+def hazard_ahead(rgb: np.ndarray, horizon: float = 0.5) -> bool:
+    """Hot floor right in front: the lower middle of the view."""
+    hot = hazard_mask(rgb, horizon)
+    h, w = hot.shape
+    near = hot[int(h * 0.62):int(h * 0.86), int(w * 0.35):int(w * 0.58)]
+    return near.mean() > 0.03
+
+
+def choose(closeness: np.ndarray, yaws: np.ndarray, goal: float, near: float, wall: float,
+           hazard: np.ndarray | None = None) -> tuple[float | None, bool]:
     """The heading to walk: the open direction closest to the goal. Returns (yaw, clear) where
     clear says whether the way ahead along it is open; None when every direction is blocked."""
     n = len(closeness)
@@ -66,6 +99,9 @@ def choose(closeness: np.ndarray, yaws: np.ndarray, goal: float, near: float, wa
         wide[:-k] |= blocked[k:]
     cost = np.abs(yaws - goal) + 40.0 * np.clip((closeness - near) / max(wall - near, 1e-6), 0, 1)
     cost[wide] = np.inf
+    if hazard is not None:
+        cost[hazard] = np.inf   # lava, fire: never
+        wide = wide | hazard
     if not np.isfinite(cost).any():
         return None, False
     i = int(cost.argmin())
@@ -164,7 +200,20 @@ class Navigator:
             goal["walk_t"] = 0.0
             self._turn(math.copysign(min(abs(rel), 40.0), rel))
             return
-        heading, clear = self._steer(rel, now)
+        rgb = np.asarray(frame.resize((SMALL_W, max(1, round(frame.height * SMALL_W / frame.width))), Image.BILINEAR))
+        from .depth import horizon as horizon_at
+
+        hz = horizon_at(g.input.pitch, g.fov)
+        mem = getattr(g, "hazards", None)
+        if hazard_ahead(rgb, hz) or (mem is not None and mem.blocked(0.0, length=90.0)):
+            body.stop_move()   # lava or fire right in front: back off now, unless it's behind too
+            if mem is None or not mem.blocked(180.0, length=80.0):
+                body.walk(["s"], 400)
+            goal["walk_t"] = 0.0
+            g.events.add("instinct", "goto: lava or fire right ahead, backed off")
+            self._turn(30.0 if rel >= 0 else -30.0)
+            return
+        heading, clear = self._steer(rel, now, rgb, hz)
         if self._arrived(goal, rel, now):
             return self.stop("arrived")
         if heading is None:   # nothing open in front
@@ -205,18 +254,30 @@ class Navigator:
             if patch.shape == goal["tpl"].shape:
                 goal["tpl"], goal["tpl_t"] = patch.copy(), now
 
-    def _steer(self, rel: float, now: float) -> tuple[float | None, bool]:
-        """The direction to walk, from the latest depth reading shifted by our turns since."""
+    def _steer(self, rel: float, now: float, rgb: np.ndarray | None = None,
+               hz: float = 0.5) -> tuple[float | None, bool]:
+        """The direction to walk: depth (shifted by our turns since that reading) for walls,
+        the current frame for lava and fire on the floor."""
         g = self.game
         depth = getattr(g, "depth", None)
         cols = depth.columns() if depth else None
-        if cols is None:
-            return rel, True
-        closeness, yaws, t = cols
         from .depth import NEAR, WALL
 
-        turned = sum(y for when, y, _ in list(g.turn_log) if when > t)
-        return choose(closeness, yaws - turned, rel, NEAR, WALL)
+        if cols is None:
+            proj = view.Projection(g.fov, SMALL_W, rgb.shape[0] if rgb is not None else 180)
+            yaws = np.linspace(-proj.hfov / 2 + 2, proj.hfov / 2 - 2, 24)
+            closeness = np.zeros(len(yaws))
+        else:
+            closeness, yaws, t = cols
+            yaws = yaws - sum(y for when, y, _ in list(g.turn_log) if when > t)
+        hazard = np.zeros(len(yaws), bool)
+        if rgb is not None:
+            proj = view.Projection(g.fov, rgb.shape[1], rgb.shape[0])
+            hazard |= hazard_columns(rgb, np.array([proj.yaw_to_x(y) for y in yaws]), hz)
+        mem = getattr(g, "hazards", None)
+        if mem is not None:   # lava seen before, maybe no longer in view
+            hazard |= np.array([mem.blocked(float(y)) for y in yaws])
+        return choose(closeness, yaws, rel, NEAR, WALL, hazard)
 
     def _arrived(self, goal: dict, rel: float, now: float) -> bool:
         """At the goal: it's straight ahead, still in sight, and close (but not a wall in the way,
@@ -251,7 +312,11 @@ class Navigator:
         depth = getattr(g, "depth", None)
         space = depth.fresh() if depth else None
         side = 1.0 if not space or space[3] + space[4] < space[0] + space[1] else -1.0
-        g.body.walk(["s"], 350)
-        time.sleep(0.35)
+        mem = getattr(g, "hazards", None)
+        if mem is not None and mem.blocked(side * 45.0):
+            side = -side   # not toward remembered lava
+        if mem is None or not mem.blocked(180.0, length=80.0):
+            g.body.walk(["s"], 350)
+            time.sleep(0.35)
         self._turn(side * 45)
         g.events.add("instinct", f"goto: stuck, backed up and turned {'right' if side > 0 else 'left'}")

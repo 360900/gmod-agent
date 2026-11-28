@@ -127,7 +127,7 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
 - You may only shoot whom YOU MAY SHOOT names, or someone you hear and see shooting at you
   (gunshots and hits). attack/shoot/fire are refused otherwise. Losing HP without gunshots is
   the environment (cactus, fire, a fall, water): step away from it, never shoot anyone over it.
-- Stay away from hazards: cacti, fire, spikes, lasers, deep drops. In water, aim at the shore
+- Stay away from hazards: lava, fire, cacti, spikes, lasers, deep drops. In water, aim at the shore
   a little up and `walk w+space 1500` until you're out; don't swim out to open water.
 - Speed is everything: write no text, answer with the tool call alone, and keep `note` to at
   most 6 words ("going to the lab", "attacking red shirt").

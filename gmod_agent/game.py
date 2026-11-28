@@ -181,6 +181,9 @@ class Game:
         self.turn_log: deque = deque(maxlen=400)   # (time, yaw, pitch) of every turn, for the tracker
         self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
         self.navigator = None
+        from .hazards import HazardMap
+
+        self.hazards = HazardMap(self)             # where lava and fire were seen, all around
         self.tracker = None
         self.model_markers: list[dict] = []
         self._cvars: dict[str, str] = {}
@@ -356,6 +359,7 @@ class Game:
         starts lean; notes carry over."""
         self.round_no += 1
         self.body.dead = False
+        self.hazards.clear()   # the next round may be on another map
         self.events.add("status", "Round over: next round starts soon. Context will be compacted; "
                                   "anything worth keeping should be saved with remember().")
         from . import compact

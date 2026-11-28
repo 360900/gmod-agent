@@ -471,6 +471,60 @@ class NavigatorTest(unittest.TestCase):
         self.assertFalse(nav.active)
 
 
+class HazardTest(unittest.TestCase):
+    def frame_with_lava(self, x0, x1):
+        import numpy as np
+
+        rgb = np.full((180, 320, 3), 90, np.uint8)      # grey world
+        rgb[120:150, x0:x1] = (255, 120, 20)              # glowing lava on the floor
+        rgb[160:175, 5:60] = (200, 25, 25)                # a red role box in the HUD: not lava
+        return rgb
+
+    def test_lava_on_the_floor_is_seen(self):
+        from gmod_agent.nav import hazard_ahead, hazard_mask
+
+        m = hazard_mask(self.frame_with_lava(120, 180))
+        self.assertTrue(m[130, 150])
+        self.assertFalse(m[165, 30])                      # the HUD is left out
+        self.assertTrue(hazard_ahead(self.frame_with_lava(120, 180)))
+        self.assertFalse(hazard_ahead(self.frame_with_lava(250, 300)))   # off to the side
+
+    def test_lava_is_remembered_all_around(self):
+        from gmod_agent.hazards import HazardMap
+        from gmod_agent.nav import hazard_mask
+
+        g = make_game()
+        g.yaw_total = 0.0
+        hm = HazardMap(g)
+        hm.observe(hazard_mask(self.frame_with_lava(140, 180)), 0.0, 100, time.monotonic())
+        self.assertTrue(hm.blocked(0.0, length=600))      # straight ahead
+        self.assertFalse(hm.blocked(90.0, length=600))
+        g.yaw_total = 180.0                               # turned around: it is behind now
+        self.assertTrue(hm.blocked(180.0, length=600))
+        self.assertFalse(hm.blocked(0.0, length=600))
+        g.yaw_total = 0.0
+        w = g.input.code("w")
+        g.input.held.add(w)
+        hm._last = time.monotonic() - 0.5
+        for _ in range(8):                                # walk forward past it (~4 s at run speed)
+            hm.move(hm._last + 0.5)
+        g.input.held.discard(w)
+        self.assertFalse(hm.blocked(0.0, length=600))
+        self.assertTrue(hm.blocked(180.0, length=1200))
+
+    def test_navigator_never_heads_into_remembered_lava(self):
+        import numpy as np
+
+        from gmod_agent.nav import choose
+
+        yaws = np.linspace(-50, 50, 11)
+        hazard = np.zeros(11, bool)
+        hazard[4:8] = True                                # remembered lava from -10 to +20 degrees
+        h, _ = choose(np.full(11, 0.5), yaws, 0.0, 1.6, 2.4, hazard)
+        self.assertNotIn(h, list(yaws[4:8]))
+        self.assertEqual(h, -20.0)                        # the nearest way past it
+
+
 class RoundTest(unittest.TestCase):
     def test_boundary_once_per_round(self):
         g = make_game()
