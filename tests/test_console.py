@@ -152,3 +152,15 @@ class ConsoleTest(unittest.TestCase):
 for _name, _fn in list(globals().items()):
     if _name.startswith("_test_") and callable(_fn):
         setattr(ConsoleTest, _name[1:], lambda self, f=_fn: f())
+
+
+
+class WaitForAnyTest(unittest.TestCase):
+    def test_any_wakes_on_whatever_may_need_a_new_decision(self):
+        from gmod_agent.server import wait_kinds
+
+        kinds, label = wait_kinds("any")
+        self.assertIsNone(label)                       # not a sound regex matching "any"
+        self.assertTrue({"intent", "note", "hit", "heard", "instinct", "sound"} <= kinds)
+        self.assertEqual(wait_kinds("voice"), ({"heard", "callout"}, None))
+        self.assertEqual(wait_kinds("gun|explosion"), ({"sound"}, "gun|explosion"))

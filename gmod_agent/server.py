@@ -55,6 +55,21 @@ ROLE_TOOLS = {
 }
 
 
+
+WAKE_ANY = frozenset({"sound", "heard", "callout", "instinct", "hit", "status", "system", "intent", "note", "chat"})
+
+
+def wait_kinds(what: str) -> tuple[set[str], str | None]:
+    """The events that end a wait_for: 'any' = everything that may call for a new decision (an
+    intent of ours ending, orders, a hit, a voice), 'sound', 'voice', or a sound-label regex."""
+    if what in ("any", "", "*"):
+        return set(WAKE_ANY), None
+    if what == "sound":
+        return {"sound"}, None
+    if what == "voice":
+        return {"heard", "callout"}, None
+    return {"sound"}, what
+
 def build(game: Game, role: str = "solo") -> MCPServer:
     width = game.cfg.image_width
     instructions = INSTRUCTIONS[role].replace("{width}", str(width))
@@ -178,8 +193,8 @@ def build(game: Game, role: str = "solo") -> MCPServer:
     @tool
     async def wait_for(what: str = "any", timeout: float = 5.0, look: bool = True) -> list:
         """Wait until something happens instead of polling: `what` is 'any' (sounds, voice,
-        getting hit, instincts, role changes), 'sound', 'voice' (someone talks), or a regex
-        matched against sound labels (e.g. 'gun|explosion').
+        getting hit, instincts, role changes, orders, one of your intents ending), 'sound',
+        'voice' (someone talks), or a regex matched against sound labels (e.g. 'gun|explosion').
         Returns early on the first match, else after `timeout` seconds (max 15)."""
         timeout = max(0.1, min(15.0, timeout))
         if game.paused or game.overlay_open or not game.focus.focused:
@@ -188,13 +203,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             if game.paused or game.overlay_open or not game.focus.focused:
                 return [f"BLOCKED: {('paused from the web UI' if game.paused else 'the game is not in front')}; "
                         f"call wait_for_focus.\n{game.status_line()}"]
-            kinds, label = {"sound", "heard", "instinct", "hit", "status", "system"}, None
-        elif what == "sound":
-            kinds, label = {"sound"}, None
-        elif what == "voice":
-            kinds, label = {"heard", "callout"}, None
-        else:
-            kinds, label = {"sound"}, what
+        kinds, label = wait_kinds(what)
         hits = await anyio.to_thread.run_sync(game.wait_for_event, kinds, label, timeout, role)
         image = None
         if look:
