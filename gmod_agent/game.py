@@ -83,6 +83,13 @@ class EventLog:
 MODEL_ACTIVE_S = 30.0
 
 
+def natural_turn_ms(degrees: float) -> float:
+    """How long a calm human takes for a turn: small ones are instant, big ones take a moment
+    (90° in ~0.25 s, 180° in ~0.45 s) instead of a snap other players notice."""
+    d = abs(degrees)
+    return 0.0 if d <= 20 else min(450.0, d * 2.5)
+
+
 class InputBlocked(RuntimeError):
     pass
 
@@ -99,6 +106,8 @@ background after the call returns, until you change them, so you never stand sti
   stopshoot / stop          stop firing / stop firing and moving
   aim <yaw> [pitch] [ms]    turn by degrees (+yaw right, +pitch up); ms>0 = smooth turn
   aimat <x> <y> [ms]        put pixel (x,y) of the LAST image under the crosshair
+  goto <x> <y> [ms]         turn toward pixel (x,y) of the LAST image and walk there (default 3000,
+                            max 6000 ms); stops on its own when something is close ahead or you're blocked
   fire [n] [gap_ms]         click attack n times now (default 1, gap 120 ms)
   click [x y] / rclick [x y] / move x y   click/hover at a pixel of the last image (menus, popups);
                             without x y: click where the cursor is
@@ -109,7 +118,7 @@ background after the call returns, until you change them, so you never stand sti
   level                     reset pitch to the horizon
   snap                      also return a frame from this moment (max 3)
   sweep [n]                 look all around in n steps (default 4) and back; returns a frame per
-                            heading. Use it to check for witnesses before a kill, or to scan a room
+                            heading. Only for a Traitor's witness check: others see you spin
 Held keys are released if you make no call for 15 s."""
 
 
@@ -474,22 +483,24 @@ class Game:
             return "stopped"
         if op == "aim":
             self.body.last_model_aim = time.monotonic()
-            y, p = self.turn(f(0), f(1, 0.0), f(2, 0.0))
+            y, p = self.turn(f(0), f(1, 0.0), f(2, natural_turn_ms(f(0))))
             return f"aim {y:+.1f} {p:+.1f}" + (" (pitch clamped)" if abs(p - f(1, 0.0)) > 0.05 else "")
         if op == "aimat":
-            if self.model_proj is None:
-                raise ValueError("no image yet; call look first")
             x, y = f(0), f(1)
-            if not (0 <= x <= self.model_proj.width and 0 <= y <= self.model_proj.height):
-                raise ValueError(f"({x:g},{y:g}) is outside the {self.model_proj.width}x{self.model_proj.height} image")
-            ty, tp = self.model_proj.pixel_to_turn(x, y, self.model_pitch)
-            ty -= self.turned_since[0]
-            tp -= self.turned_since[1]
-            self.model_markers.append({"x": x, "y": y})
+            ty, tp = self._pixel_turn(x, y)
             self.body.last_model_aim = time.monotonic()
             yy, pp = self.turn(ty, tp, f(2, 0.0))
             self.body.last_model_aim = time.monotonic()
             return f"aimat {x:g},{y:g} -> turned {yy:+.1f} {pp:+.1f}"
+        if op == "goto":
+            x, y = f(0), f(1)
+            ms = max(300.0, min(f(2, 3000.0), 6000.0))
+            ty, _ = self._pixel_turn(x, y)  # heading only: keep looking where you were looking
+            self.body.last_model_aim = time.monotonic()
+            yy, _ = self.turn(ty, 0.0, natural_turn_ms(ty))
+            self.body.last_model_aim = time.monotonic()
+            self.body.goto(ms)
+            return f"goto {x:g},{y:g}: turned {yy:+.1f}, walking up to {ms:g} ms"
         if op == "fire":
             n, gap = int(f(0, 1)), f(1, 120.0)
             for i in range(max(1, min(n, 30))):
@@ -552,17 +563,17 @@ class Game:
             self.turned_since[1] = -self.model_pitch  # pitch is now 0, so the total change is -start
             return "level"
         if op == "sweep":
-            # look all the way around and back, one frame per heading: a fast witness check
+            # look all the way around and back, one frame per heading: a Traitor's witness check
             n = max(2, min(int(f(0, 4)), 6))
             step = 360 / n
             for _ in range(n - 1):
                 self.body.last_model_aim = time.monotonic()
-                self.turn(step, 0.0, 60)
+                self.turn(step, 0.0, natural_turn_ms(step))
                 time.sleep(0.04)
                 if len(snaps) < 6:
                     data, _ = self.snapshot(after=time.monotonic(), record=False)
                     snaps.append(data)
-            self.turn(step, 0.0, 60)  # back to the starting heading
+            self.turn(step, 0.0, natural_turn_ms(step))  # back to the starting heading
             self.body.last_model_aim = time.monotonic()
             return f"sweep: {n - 1} frames at {', '.join(f'+{round(step * k)}°' for k in range(1, n))} (view is back where it was)"
         if op == "snap":
@@ -571,6 +582,16 @@ class Game:
                 snaps.append(data)
             return "snap"
         raise ValueError(f"unknown command {op!r}")
+
+    def _pixel_turn(self, x: float, y: float) -> tuple[float, float]:
+        """The turn that puts pixel (x, y) of the last image under the crosshair now."""
+        if self.model_proj is None:
+            raise ValueError("no image yet; call look first")
+        if not (0 <= x <= self.model_proj.width and 0 <= y <= self.model_proj.height):
+            raise ValueError(f"({x:g},{y:g}) is outside the {self.model_proj.width}x{self.model_proj.height} image")
+        ty, tp = self.model_proj.pixel_to_turn(x, y, self.model_pitch)
+        self.model_markers.append({"x": x, "y": y})
+        return ty - self.turned_since[0], tp - self.turned_since[1]
 
     def _sleep_checked(self, seconds: float) -> None:
         end = time.monotonic() + seconds

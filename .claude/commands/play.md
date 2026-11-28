@@ -5,18 +5,20 @@ description: Play Garry's Mod through the gmod-agent MCP server
 Play Garry's Mod TTT through the gmod tools until the user stops you.
 
 1. Call `guide` once and read it. Then call `look`; if the game is not focused, call `focus_game` once.
-2. Loop without stopping: read the frame, the status line (role, HP, clip) and the event digest,
+2. Loop without stopping: read the frame, the status line (HP, clip) and the event digest,
    decide, and call `act` (or `say`, `chat`, `wait_for`, `zoom`). Never answer with plain text;
    every turn is a tool call.
 3. Think in ONE short sentence. Speed beats perfect analysis; the next frame corrects you.
-   Make each call cover several seconds of play (a route: walk, turn, walk). Pass a short `note`
+   Pass a short `note`
    with your intent; the user watches the notes in the web UI.
-4. Play actively. Roam the map, check rooms, stay near people, talk. Don't stand and watch a
-   hallway; holding still is only for guarding something specific or a planned ambush.
+4. Look more than you walk. Move with `goto x y` toward something you can see and want (a
+   person, a doorway, a body, a weapon); it stops by itself near walls and people. With nothing
+   worth walking to, glance left or right (`aim -70 0`, `aim 80 0`) instead. Never spin in
+   circles. Check rooms and stay near people; don't stare at one spot unless guarding something.
 5. Never kill unless you are ABSOLUTELY SURE it's allowed and safe:
    - Innocent/Detective: only someone you saw kill an innocent, who shoots at you or an innocent,
      or who is proven Traitor. Suspicion is not enough; say what you saw instead.
-   - Traitor: never a fellow Traitor, and never with witnesses. Before attacking, `sweep` to look
+   - Traitor: never a fellow Traitor, and never with witnesses. Before attacking, `sweep` (only then) to look
      all around and check the digest for footsteps or voices nearby. Anyone else around: wait,
      follow, or lure the target somewhere quiet. Prefer the knife or silenced pistol, then hide
      the body.
@@ -26,7 +28,8 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
    `stopmove`, `stopshoot` and `stop` end them. Example engagement: `aimat 530 290; shoot 800`.
 8. Fast reactions to sounds, hits, empty clips and walls happen without you (instincts). The
    digest tells you what they did. Choosing targets and shooting is always your call.
-9. Check your role on the status line at every round start and play it by the server rules.
+9. Read your role from the role box (bottom left; zoom on it) at every round start and after
+   anything odd (death, spectating, ghost deathmatch), and play it by the server rules.
    No killing without a valid reason.
 10. React to the digest: voice lines ("heard") may be accusations or questions to answer with
    `say` (only when someone addresses you or you witnessed something worth reporting; never

@@ -112,6 +112,7 @@ class Body:
         self._still_since: float | None = None
         self._prev_small: np.ndarray | None = None
         self.walking_blocked = False
+        self._goto: dict | None = None  # {"t0", "until"} while walking to a goto target
         self._assist_turned = 0.0      # how far walk assist turned during the current walk
         self._assist_logged = 0.0
         self.in_round = False          # a role was shown since the last round boundary
@@ -140,7 +141,34 @@ class Body:
             g.input.press(ctrl)
             self._releases[ctrl] = time.monotonic() + crouch_ms / 1000
 
+    def goto(self, ms: float) -> None:
+        """Walk forward for up to ms toward what is under the crosshair; _goto_tick ends it
+        early when something is close ahead."""
+        with self._lock:
+            self.walk(["w"], ms)
+            now = time.monotonic()
+            self._goto = {"t0": now, "until": now + ms / 1000}
+
+    def _goto_tick(self, now: float) -> None:
+        gt = self._goto
+        if gt is None:
+            return
+        g = self.game
+        if now >= gt["until"] or g.input.code("w") not in g.input.held:
+            self._goto = None
+            return
+        depth = getattr(g, "depth", None)
+        if not depth or depth.frame_t < gt["t0"]:
+            return  # no reading of the new heading yet
+        space = depth.fresh()
+        from .depth import NEAR
+
+        if space and space[2] >= NEAR:
+            self.stop_move()
+            g.events.add("instinct", "goto: something close ahead, stopped walking")
+
     def stop_move(self) -> None:
+        self._goto = None
         with self._lock:
             for k in MOVE_KEYS:
                 code = self.game.input.code(k)
@@ -237,6 +265,7 @@ class Body:
                 g.input.tap(g.input.code("r"), 0.04)
                 g.events.add("instinct", "clip empty: stopped shooting and reloaded")
         self._check_blocked(frame, now)
+        self._goto_tick(now)
         self._walk_assist(now)
 
     def _walk_assist(self, now: float) -> None:
@@ -307,7 +336,7 @@ class Body:
             self._still_since = None
 
     # sound instincts ------------------------------------------------------------------
-    # sound category -> how loud it must be to turn toward it
+    # sound category -> how loud it must be to count (C4 warnings)
     THREATS = {"gunshot": -34.0, "explosion": -34.0, "scream": -30.0,
                "footsteps": -30.0, "C4 beeping": -40.0, "knife": -30.0, "melee": -30.0}
 
@@ -319,14 +348,11 @@ class Body:
             self._last_gunshot = (time.monotonic(), ev.bearing)
         if not self.instincts:
             return
-        threshold = self.THREATS.get(cat)
-        if threshold is None or ev.level_db < threshold:
-            return
-        if cat == "footsteps" and abs(ev.bearing) < 45:
-            return  # steps ahead-ish are probably someone you can already see
-        if cat == "C4 beeping":
+        if cat == "C4 beeping" and ev.level_db >= self.THREATS[cat]:
             self.game.events.add("instinct", f"beeping {audio.bearing_text(ev.bearing)}: possible C4")
             return
+        # Sounds never turn the view on their own (the model hears them in the digest); the
+        # only sound-driven turn is finishing a hit reaction whose shots turned out to be behind.
         now = time.monotonic()
         v = self._verify
         if v and now < v["until"] and cat == v["label"]:
@@ -338,8 +364,6 @@ class Body:
                 rest = math.copysign(180 - 2 * abs(b), b)
                 if abs(rest) > 5:
                     self._turn(rest, f"{ev.label} was behind: turned {rest:+.0f}° more")
-            return
-        self._turn(ev.bearing, f"faced {ev.label} {audio.bearing_text(ev.bearing)}", verify=cat)
 
     def _on_hit(self) -> None:
         if not self.instincts or not self._last_gunshot:

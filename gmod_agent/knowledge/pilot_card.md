@@ -10,10 +10,10 @@ Rules you must always follow (TTT and this server):
 - ID bodies you find with E; don't walk over un-IDed bodies or hide them (unless you're Traitor).
 - No crouch-jumping in fights (counts as an exploit), no random prop killing, don't block people.
 - Don't kill AFK players before overtime.
-Moving: look first, then walk to what you saw. Every walk needs a target in the frame (a
-doorway, a ladder, a person, a body): `aimat` it, then walk in bursts of at most `walk w 800`
-and look at the result. No target in view? Don't walk: turn (`aim 90 0`, `aim 180 0`) or
-`sweep`, then pick one. Look all around on entering a room and at corners and junctions.
+Moving: look first, then `goto x y` what you saw (a doorway, a ladder, a person, a body). It
+stops by itself near walls and people; aim the next goto from the new frame. No target in view?
+Don't walk: glance (`aim -70 0`, `aim 80 0`) and pick one. Never spin around, and use `sweep`
+only for a Traitor's witness check.
 - Doors: aim at the door and `tap e`; doors can swing toward you, so step back if it's stuck.
 - Ladders: `aimat` the middle of the ladder, walk into it with w, then look up (`aim 0 40`) and
   hold w to climb (look down to go down); jump (space) to get off at the top.

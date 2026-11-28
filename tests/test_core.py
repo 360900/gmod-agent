@@ -311,21 +311,32 @@ class BodyTest(unittest.TestCase):
         self.assertFalse(g.input.held)
         self.assertFalse(g.body.shooting)
 
-    def test_turns_around_when_the_sound_was_behind(self):
+    def test_sounds_never_turn_the_view(self):
+        g = make_game()
+        for label, b in [("gunshot: Deagle", 60), ("scream", -120), ("footsteps", 150)]:
+            g.body.last_instinct_turn -= 1
+            g.body.on_sound(audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-15, onset_db=20,
+                                             impulsive=True, label=label))
+        self.assertEqual(g.input.turns, [])
+        self.assertIsNotNone(g.body._last_gunshot)  # still remembered for the hit reaction
+
+    def test_hit_turns_around_when_the_shots_were_behind(self):
         g = make_game()
         ev = lambda b: audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-20, onset_db=20, impulsive=True,
                                         label="gunshot: Deagle")
-        g.body.on_sound(ev(40))           # first guess: in front, 40 right
+        g.body.on_sound(ev(40))           # shots 40 right (or behind)
+        g.body._on_hit()                  # hit: face them
         self.assertAlmostEqual(g.input.turns[-1][0], 40)
         g.body.last_instinct_turn -= 1    # pretend time passed
         g.body.on_sound(ev(80))           # still way off to the right: it was behind (at 140)
         self.assertAlmostEqual(g.input.turns[-1][0], 100)  # 140 - 40 already turned
 
-    def test_front_sound_needs_no_second_turn(self):
+    def test_hit_from_the_front_needs_no_second_turn(self):
         g = make_game()
         ev = lambda b: audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-20, onset_db=20, impulsive=True,
                                         label="gunshot: Deagle")
         g.body.on_sound(ev(-60))
+        g.body._on_hit()
         g.body.last_instinct_turn -= 1
         g.body.on_sound(ev(-3))
         self.assertEqual(len(g.input.turns), 1)
@@ -333,30 +344,58 @@ class BodyTest(unittest.TestCase):
     def test_instincts_never_act_without_a_model(self):
         g = make_game()
         g.calls = 0  # nobody connected: the user is playing
-        loud = audio.SoundEvent(id=1, t_start=0, bearing=60, level_db=-15, onset_db=20, impulsive=True,
-                                label="gunshot: Deagle")
-        g.body.on_sound(loud)
+        g.body._last_gunshot = (time.monotonic(), 60)
+        g.body._on_hit()
         self.assertEqual(g.input.turns, [])
         g.calls, g.last_call = 5, time.monotonic() - 120  # the model stopped two minutes ago
-        g.body.on_sound(loud)
+        g.body._on_hit()
         self.assertEqual(g.input.turns, [])
 
     def test_instincts_stay_out_of_the_models_way(self):
         g = make_game()
-        loud = audio.SoundEvent(id=1, t_start=0, bearing=60, level_db=-15, onset_db=20, impulsive=True, label="gunshot: Deagle")
         g.run_commands("aim 5")
-        g.body.on_sound(loud)                  # the model just aimed: don't yank the view
+        g.body._last_gunshot = (time.monotonic(), 60)
+        g.body._on_hit()                       # the model just aimed: don't yank the view
         self.assertEqual(len(g.input.turns), 1)
         g.body.last_model_aim -= 2
         g.body.shoot(1000, 0)
-        g.body.on_sound(loud)                  # shooting at something: don't turn
+        g.body._on_hit()                       # shooting at something: don't turn
         self.assertEqual(len(g.input.turns), 1)
         g.body.stop_shoot()
-        quiet = audio.SoundEvent(id=2, t_start=0, bearing=60, level_db=-44, onset_db=9, impulsive=False, label="gunshot: Deagle")
-        g.body.on_sound(quiet)                 # far away: not worth turning for
-        self.assertEqual(len(g.input.turns), 1)
-        g.body.on_sound(loud)
+        g.body._on_hit()
         self.assertEqual(len(g.input.turns), 2)
+
+    def test_big_turns_are_smooth(self):
+        from gmod_agent.game import natural_turn_ms
+        self.assertEqual(natural_turn_ms(10), 0)       # small corrections stay instant
+        self.assertAlmostEqual(natural_turn_ms(-90), 225)
+        self.assertEqual(natural_turn_ms(360), 450)
+
+    def test_goto_walks_and_stops_when_something_is_close(self):
+        from gmod_agent.depth import NEAR
+
+        class FakeDepth:
+            space, frame_t = None, 0.0
+
+            def fresh(self):
+                return self.space
+
+        g = make_game()
+        g.depth = FakeDepth()
+        g.snapshot()
+        out, _ = g.run_commands("goto 600 216")    # right of the centre of a 768x432 frame
+        self.assertIn("walking up to 3000 ms", out[0])
+        self.assertGreater(g.input.turns[-1][0], 0)
+        self.assertEqual(g.input.turns[-1][1], 0)  # heading only, the view stays level
+        w = g.input.code("w")
+        self.assertIn(w, g.input.held)
+        g.depth.space, g.depth.frame_t = [0.5, 0.5, NEAR + 0.5, 0.5, 0.5], time.monotonic() - 10
+        g.body._goto_tick(time.monotonic())
+        self.assertIn(w, g.input.held)             # that reading is from before the turn
+        g.depth.frame_t = time.monotonic()
+        g.body._goto_tick(time.monotonic())
+        self.assertNotIn(w, g.input.held)          # close ahead: stopped
+        self.assertIsNone(g.body._goto)
 
 
 class RoundTest(unittest.TestCase):

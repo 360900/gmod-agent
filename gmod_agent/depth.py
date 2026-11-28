@@ -101,6 +101,7 @@ class DepthSense:
         self.period = 1 / rate_hz
         self.space: list[float] | None = None   # closeness per sector
         self.t = 0.0
+        self.frame_t = 0.0                      # when the frame behind the reading was taken
         self.proc: subprocess.Popen | None = None
         self.available = True
 
@@ -140,7 +141,7 @@ class DepthSense:
                 data = self.proc.stdout.read(n_out * 2)
                 d = np.frombuffer(data, np.float16).astype(np.float32).reshape(-(-H // OUT_DS), -(-W // OUT_DS))
                 self.space = sectors(d, horizon_at=horizon(self.game.input.pitch, self.game.fov))
-                self.t = time.monotonic()
+                self.t, self.frame_t = time.monotonic(), t0
             except Exception as exc:
                 log.warning("depth reading failed: %s", exc)
                 if self.proc:

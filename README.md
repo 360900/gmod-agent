@@ -2,7 +2,7 @@
 
 Lets an LLM play Garry's Mod (Trouble in Terrorist Town) through MCP. It sees the game window,
 hears sounds with direction, listens and talks in voice chat, and moves, aims and shoots with
-virtual input. A local loop handles fast reactions (turning toward gunshots, reloading); picking
+virtual input. A local loop handles fast reactions (walking around walls, reloading); picking
 targets is always the model's call. Speech and sound recognition run locally.
 
 ## Requirements
