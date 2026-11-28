@@ -826,6 +826,10 @@ def main() -> None:
         from .runner import main as play
 
         return play(sys.argv[2:])
+    if sys.argv[1:2] == ["map"]:
+        from .world.cli import main as map_cli
+
+        return map_cli(sys.argv[2:])
     p = argparse.ArgumentParser(prog="gmod-agent", description="Let an LLM play Garry's Mod through MCP.",
                                 epilog="Run 'gmod-agent calibrate' while the daemon runs to measure aim accuracy.")
     p.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1; the web UI can pause input)")
