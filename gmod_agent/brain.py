@@ -708,9 +708,8 @@ def fire_guard(ctx: Ctx, it: Intent) -> str | None:
 
 
 def names_match(a: str, b: str) -> bool:
-    a, b = a.lower().strip(), b.lower().strip()
-    if a == b:
-        return True
-    from difflib import SequenceMatcher
+    """Whether a name read under the crosshair is this player's (look-alike characters such as
+    l/I/1 forgiven, other names not: "Huffman" is not "Hofman")."""
+    from .ocr import same_player
 
-    return SequenceMatcher(None, a, b).ratio() >= 0.85
+    return same_player(a.strip(), b.strip())

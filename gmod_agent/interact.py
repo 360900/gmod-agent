@@ -78,13 +78,18 @@ class Interactions:
                 raise ValueError("no known attacker to hide from")
             b = math.radians(wrap(yaw - gs[1]))   # the sound's bearing is + right
             threat = (pose.eye[0] + math.cos(b) * 800, pose.eye[1] + math.sin(b) * 800, pose.eye[2])
-        spot = nav.cover(threat, pose.feet)
-        if spot is None:
+        res = nav.cover(threat, pose.feet)
+        if res is None:
             raise ValueError("no cover found nearby")
+        spot = tuple(float(v) for v in res["p"])
         nav.exposure(threat, ttl=8.0)
-        it = g.brain.add("move", T.LEGS, P.COMBAT, owner, {"point": tuple(spot), "label": "cover"}, {"near": 20.0},
+        it = g.brain.add("move", T.LEGS, P.COMBAT, owner, {"point": spot, "label": "cover"}, {"near": 20.0},
                          why="get out of the attacker's sight", ttl=8, after=after)
-        return f"#{it.id} taking cover {math.dist(pose.feet, spot) * 0.0254:.0f} m away, out of the attacker's sight", it
+        if res.get("crouch"):   # hidden only when crouched there: crouch once arrived
+            g.brain.add("stance", T.STANCE, P.COMBAT, owner, args={"crouch": True}, after=it.id, ttl=8,
+                        supersede=False, why="stay low in cover")
+        return (f"#{it.id} taking cover {math.dist(pose.feet, spot) * 0.0254:.0f} m away, out of the attacker's "
+                f"sight{' (crouched)' if res.get('crouch') else ''}"), it
 
     def explore(self, owner: str = "model", after: int | None = None):
         g = self.game

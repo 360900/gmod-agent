@@ -101,7 +101,9 @@ class MapManager:
             self.state = "identifying"
             name, confidence, why = mapid.identify(list(self.samples), game_dir=self.game.cfg.game_dir,
                                                    prefer=self._last_known(), exclude=self._rejected)
-            if name is None or confidence < 0.9:
+            # mapid already says None when the samples fit several maps or none; a weak but
+            # unambiguous match is taken, and every later position re-checks it (_check_fit)
+            if name is None or confidence < 0.4:
                 self.state, self.detail = "unknown", why
                 log.info("map not identified yet: %s", why)
                 return

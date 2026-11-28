@@ -35,8 +35,28 @@ class Perception:
         self.masks: dict[str, object] = {}       # entity id -> its printed-name mask
         self.last_full = 0.0
         self.reader = None                       # ocr.NameReader when available
+        self.talking: list[tuple[float, list[str]]] = []   # (time, names on the voice panels)
+        self._last_voice = 0.0
+
+    def _load_reader(self) -> None:
+        try:
+            from .ocr import NameReader
+
+            self.reader = NameReader()
+        except Exception as exc:
+            log.warning("text reader unavailable (names are compared by shape only): %s", exc)
+
+    def speakers(self, since: float) -> list[str]:
+        """Who the voice panels showed talking since `since` (most often first)."""
+        count: dict[str, int] = {}
+        for t, names in self.talking:
+            if t >= since:
+                for n in names:
+                    count[n] = count.get(n, 0) + 1
+        return sorted(count, key=lambda n: -count[n])
 
     def start(self) -> None:
+        threading.Thread(target=self._load_reader, daemon=True, name="ocr-load").start()
         threading.Thread(target=self._loop, daemon=True, name="perception").start()
 
     def _focus(self) -> list:
@@ -101,6 +121,25 @@ class Perception:
         world = self.game.world
         world.observe_people(boxes, frame_t, (W, H), name)
         self._identity(world, boxes, mask, W, H)
+        self._voices(frame, now)
+
+    def _voices(self, frame, now: float) -> None:
+        """While someone talks in voice chat, read the names on the voice panels a few times,
+        so each transcribed line can say who said it."""
+        sp = getattr(self.game, "speech", None)
+        tr = getattr(sp, "transcriber", None)
+        if self.reader is None or tr is None or now - self._last_voice < 0.4:
+            return
+        if not tr.active and now - tr.last_active > 0.3:
+            return
+        self._last_voice = now
+        from .ocr import voice_names
+
+        names = voice_names(frame, self.reader.reader)
+        own = self.game.cfg.player_name
+        names = [n for n in names if not own or n.lower() != own.lower()]
+        self.talking.append((now, names))
+        del self.talking[:-60]
 
     def _identity(self, world, boxes, mask, W: int, H: int) -> None:
         """Tie the printed name under the crosshair to the player there; a different name than

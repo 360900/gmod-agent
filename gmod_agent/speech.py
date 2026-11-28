@@ -757,7 +757,10 @@ class SpeechSystem:
         return True
 
     def _heard(self, text: str, seconds: float) -> None:
-        self.game.events.add("heard", text, seconds=round(seconds, 1))
+        """A transcribed line, with who said it when the voice panels showed it."""
+        per = getattr(self.game, "perception", None)
+        names = per.speakers(time.monotonic() - seconds - 0.5) if per is not None else []
+        self.game.events.add("heard", text, seconds=round(seconds, 1), speakers=names)
 
     GAP = 4.0   # seconds of silence between our own lines: no wall of talk (the server bans spam)
 

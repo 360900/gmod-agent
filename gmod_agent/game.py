@@ -594,7 +594,9 @@ class Game:
                 talk.append(f"- CALLOUT from the strategist, say it now: {e.text}")
                 continue
             if who != "pilot" and (e.kind == "heard" or (e.kind == "said" and not e.text.startswith(("chat:", "team chat:")))):
-                speaker = "YOU" if e.kind == "said" else "player, TO YOU" if self.addressed(e.text) else "player"
+                who_ = e.data.get("speakers") or []
+                name = who_[0] if len(who_) == 1 else (" or ".join(who_[:3]) if who_ else "player")
+                speaker = "YOU" if e.kind == "said" else f"{name}, TO YOU" if self.addressed(e.text) else name
                 talk.append(f"- {now - e.t:.0f}s ago {speaker}: {e.text}")
                 continue
             if e.kind == "sound" and (e.data.get("level_db", -99) < self.cfg.digest_min_db

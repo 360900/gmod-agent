@@ -480,3 +480,51 @@ class RoundTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TextReaderTest(unittest.TestCase):
+    def test_name_distance_forgives_look_alikes_not_other_names(self):
+        from gmod_agent.ocr import name_distance, same_player
+
+        self.assertTrue(same_player("3v1I", "3v1l"))          # l read as I
+        self.assertTrue(same_player("xX_Sn1per_Xx", "xX Sn1per Xx"))
+        self.assertFalse(same_player("Huffman", "Hofman"))
+        self.assertLess(name_distance("Hofman", "Hoffman"), name_distance("Hofman", "Huffman"))
+
+    def test_dictionary_parser(self):
+        import tempfile
+        from pathlib import Path
+
+        from gmod_agent.ocr import read_dict
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "inference.yml"
+            p.write_text("PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - a\n  - ''''\n  - '-'\n"
+                         "  - \":\"\n  - Z\nPreProcess:\n  - x\n", encoding="utf-8")
+            self.assertEqual(read_dict(p), ["a", "'", "-", ":", "Z"])
+
+    def test_reads_a_rendered_name_and_voice_panel(self):
+        from PIL import Image, ImageDraw, ImageFont
+
+        from gmod_agent import ocr
+
+        if not (_models() / "inference.onnx").exists():
+            self.skipTest("text reader model not downloaded")
+        r = ocr.TextReader()
+        img = Image.new("RGB", (2560, 1440), (60, 70, 80))
+        d = ImageDraw.Draw(img)
+        try:
+            font = ImageFont.truetype("DejaVuSans-Bold.ttf", 20)
+        except OSError:
+            self.skipTest("no DejaVu font")
+        y = ocr.VOICE_Y0
+        d.rectangle((ocr.VOICE_X0, y, ocr.VOICE_X1, y + ocr.VOICE_H - 1), fill=(200, 200, 200), outline=(235, 235, 235),
+                    width=3)
+        d.text((ocr.NAME_X0 + 4, y + 7), "Hofman", fill=(20, 20, 20), font=font)
+        self.assertEqual(ocr.voice_names(img, r), ["Hofman"])
+
+
+def _models():
+    from gmod_agent.winutil import data_dir
+
+    return data_dir() / "models" / "pp-ocrv6-small-rec"
