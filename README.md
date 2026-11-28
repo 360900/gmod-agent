@@ -2,8 +2,14 @@
 
 Lets an LLM play Garry's Mod (Trouble in Terrorist Town) through MCP. It sees the game window,
 hears sounds with direction, listens and talks in voice chat, and moves, aims and shoots with
-virtual input. A local loop handles fast reactions (walking around walls, reloading); picking
-targets is always the model's call. Speech and sound recognition run locally.
+virtual input.
+
+The models decide; a local brain carries it out 30 times a second. It knows the map (read from
+the map file the game already has), its exact position (`cl_showpos`), and the players it has
+seen, by name. Every action is an intent on a part of the body (gaze, legs, stance, trigger,
+hands, voice), so they combine: follow someone while talking and firing back. Routes go around
+walls, lava and deadly drops and open doors; reflexes fire back when shot and step out of lava.
+It only uses what a player sees and hears. Speech, sound and text recognition run locally.
 
 Runs on Linux and Windows.
 
@@ -48,6 +54,9 @@ the default voice can't be loaded). They are kept in `~/.local/share/gmod-agent/
 
 ## Use
 
+Type `cl_showpos 1` in the game's console once (it's saved): the bot reads its exact position
+from those numbers. Without it, it still plays, but steers by sight alone.
+
 ```sh
 .venv/bin/gmod-agent --name <in-game name>   # start the game first, pick its window once
 .venv/bin/gmod-agent play --duo              # Opus strategist, Sonnet pilot and Sonnet voice
@@ -70,7 +79,8 @@ Pocket TTS is by Kyutai (CC-BY-4.0); the sherpa-onnx export used is
 one revision and checked by SHA-256.
 
 Switching away from the game pauses all input. `gmod-agent --help` lists the options,
-`gmod-agent train-sounds` trains the sound recognizer on the game's own files.
+`gmod-agent train-sounds` trains the sound recognizer on the game's own files,
+`gmod-agent map <name> --render map.png` draws what the bot knows about a map.
 
 Many servers don't allow bots. Check the rules of the server you play on, and edit
 `gmod_agent/knowledge/server_rules.md` for yours.
