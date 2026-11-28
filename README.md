@@ -42,7 +42,9 @@ python -m venv --system-site-packages .venv
 .venv/bin/pip install -e .
 ```
 
-The first start downloads about 650 MB of speech and sound models.
+The first start downloads about 680 MB of speech and sound models (Kokoro, 350 MB more, only if
+the default voice can't be loaded). They are kept in `~/.local/share/gmod-agent/models`
+(`%LOCALAPPDATA%\gmod-agent\models` on Windows) and work offline after that.
 
 ## Use
 
@@ -54,6 +56,18 @@ The first start downloads about 650 MB of speech and sound models.
 `play` without `--duo` runs one model (`--model haiku`, or `--client opencode`). Interactive
 use: `claude` then `/play` in this folder. The web UI at http://127.0.0.1:8765/ shows the view,
 the model's intents and a pause button; `--lan` serves it to your phone.
+
+The voice is [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (english_2026-10) speaking
+as MrHat, a CC0 voice from Kyutai's voice donations. `--voice` picks another, and is remembered:
+
+- `pocket:Greggy`, `pocket:STONE`, `pocket:developer-1`: other CC0 voices. `pocket:<file.wav>`:
+  any clean recording of a few seconds. Pocket TTS keeps the pace of the recording.
+- `kokoro:am_michael` (the fallback when Pocket TTS can't be downloaded or loaded),
+  `kokoro:bm_george` and the other Kokoro voices; `piper:<speaker id>`.
+
+Pocket TTS is by Kyutai (CC-BY-4.0); the sherpa-onnx export used is
+[Duf-1/pocket-tts-sherpa-onnx](https://huggingface.co/Duf-1/pocket-tts-sherpa-onnx), pinned to
+one revision and checked by SHA-256.
 
 Switching away from the game pauses all input. `gmod-agent --help` lists the options,
 `gmod-agent train-sounds` trains the sound recognizer on the game's own files.
