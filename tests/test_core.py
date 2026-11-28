@@ -97,6 +97,7 @@ class FakeInput:
         self.turns = []
         self.taps = []
         self.held = set()
+        self.protected = set()
 
     def turn(self, yaw, pitch=0.0, duration=0.0):
         target = max(-89.0, min(89.0, self.pitch + pitch))
@@ -109,14 +110,16 @@ class FakeInput:
     def tap(self, code, hold=0.03):
         self.taps.append(code)
 
-    def press(self, code):
-        self.held.add(code)
+    def press(self, code, protected=False):
+        (self.protected if protected else self.held).add(code)
 
-    def release(self, code):
-        self.held.discard(code)
+    def release(self, code, protected=False):
+        (self.protected if protected else self.held).discard(code)
 
-    def release_all(self):
+    def release_all(self, protected=False):
         self.held.clear()
+        if protected:
+            self.protected.clear()
 
     def scroll(self, n):
         pass
@@ -1306,7 +1309,7 @@ class BargeInTest(unittest.TestCase):
         sp.rate, sp.NODE = 48000, "gmod-agent-voice"
         sp._lock = threading.Lock()
         sp.links = type("L", (), {"link_now": lambda self, *a, **k: True})()
-        sp.proc = type("P", (), {"stdin": io.BytesIO()})()
+        sp.proc = type("P", (), {"stdin": io.BytesIO(), "poll": lambda self: None})()
         talking = [False]
         threading.Timer(0.6, lambda: talking.__setitem__(0, True)).start()
         t0 = time.monotonic()
@@ -1510,11 +1513,11 @@ class TurnTakingTest(unittest.TestCase):
 
         threading.Thread(target=stop_talking).start()
         t0 = time.monotonic()
-        sp._wait_for_quiet(gap=0.2, max_wait=3)
+        self.assertTrue(sp._wait_for_quiet(gap=0.2, max_wait=3))
         self.assertGreater(time.monotonic() - t0, 0.45)   # 0.3 s of talking + 0.2 s of quiet
         sp.transcriber.active = True                      # someone who never stops
         t0 = time.monotonic()
-        sp._wait_for_quiet(gap=0.2, max_wait=0.4)
+        self.assertFalse(sp._wait_for_quiet(gap=0.2, max_wait=0.4))   # gave up: talk anyway
         self.assertLess(time.monotonic() - t0, 0.6)
 
 
@@ -1523,6 +1526,54 @@ class SpeechTextTest(unittest.TestCase):
         self.assertEqual(number_words(42), "forty two")
         self.assertEqual(number_words(1300), "one thousand three hundred")
         self.assertEqual(number_words(0), "zero")
+
+
+class WindowsInputTest(unittest.TestCase):
+    """The SendInput backend with user32 faked, so it runs anywhere."""
+
+    def test_emoji_go_as_surrogate_pairs(self):
+        import ctypes
+        import importlib
+        import sys
+        from unittest import mock
+
+        sent = []
+
+        class Fn:
+            def __init__(self, name):
+                self.name = name
+
+            def __call__(self, *args):
+                if self.name == "SendInput":
+                    n, arr = args[0], args[1]
+                    sent.extend((arr[i].ki.wScan, arr[i].ki.dwFlags) for i in range(n))
+                    return n
+                if self.name == "VkKeyScanW":
+                    if len(args[0].encode("utf-16-le")) > 2:   # what ctypes' WCHAR does
+                        raise ctypes.ArgumentError("one character expected")
+                    return -1
+                return 0x1E
+
+        class DLL:
+            def __init__(self, *a, **k):
+                pass
+
+            def __getattr__(self, name):
+                fn = Fn(name)
+                setattr(self, name, fn)
+                return fn
+
+        sys.modules.pop("gmod_agent.inputdev_win", None)
+        with mock.patch.object(ctypes, "WinDLL", DLL, create=True):
+            win = importlib.import_module("gmod_agent.inputdev_win")
+        try:
+            vi = win.VirtualInput.__new__(win.VirtualInput)
+            vi.held, vi.protected, vi._lock = set(), set(), threading.RLock()
+            vi.type_text("a😀’", delay=0)
+            unicode = [(scan, flags) for scan, flags in sent if flags & win.KEYEVENTF_UNICODE]
+            self.assertEqual([s for s, f in unicode if not f & win.KEYEVENTF_KEYUP], [ord("a"), 0xD83D, 0xDE00, ord("'")])
+        finally:
+            sys.modules.pop("gmod_agent.inputdev_win", None)
 
 
 if __name__ == "__main__":

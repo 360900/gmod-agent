@@ -17,6 +17,7 @@ import threading
 import time
 
 from . import winutil
+from .textfold import PUNCT, fold
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
@@ -167,6 +168,9 @@ class VirtualInput:
         self.pitch_per_count = pitch_per_count
         self.layout = layout  # Windows types with the active layout; kept for the interface
         self.held: set[int] = set()
+        self.protected: set[int] = set()       # push-to-talk and the like, see inputdev.VirtualInput
+        self.typing = threading.Event()        # set while chat() types into the chat box
+        self.typing_guard = threading.Lock()
         self.pitch = 0.0
         self.yaw = 0.0  # heading turned since start, degrees (+right); exact: every turn is ours
         self._lock = threading.RLock()
@@ -181,39 +185,84 @@ class VirtualInput:
             return _mouse_input(data=data, flags=up_f if up else down_f)
         return _key_input(code, up)
 
-    def press(self, code: int) -> None:
+    def press(self, code: int, protected: bool = False) -> None:
         with self._lock:
             _send(self._event(code, False))
-            self.held.add(code)
+            (self.protected if protected else self.held).add(code)
 
-    def release(self, code: int) -> None:
+    def release(self, code: int, protected: bool = False) -> None:
+        """Let go of a key, unless the other side (protected or not) still holds it."""
         with self._lock:
+            mine, other = (self.protected, self.held) if protected else (self.held, self.protected)
+            mine.discard(code)
+            if code in other:
+                return
             _send(self._event(code, True))
-            self.held.discard(code)
 
     def tap(self, code: int, hold: float = 0.03) -> None:
         self.press(code)
         time.sleep(hold)
         self.release(code)
 
-    def release_all(self) -> None:
+    def release_all(self, protected: bool = False) -> None:
+        """Release every held key; protected ones (push-to-talk) only with protected=True."""
         with self._lock:
             for code in list(self.held):
                 self.release(code)
+            if protected:
+                for code in list(self.protected):
+                    self.release(code, protected=True)
 
     def code(self, name: str) -> int:
         return key_code(name)
 
+    def typeable(self, text: str) -> str:
+        """Typographic quotes, dashes and ellipses become ASCII; everything else can be typed
+        (as Unicode where the layout lacks a key)."""
+        return fold(text, lambda ch: ch not in PUNCT)
+
+    def chat(self, open_code: int, text: str, delay: float = 0.008) -> str:
+        """Open the chat box, type the message and send it; a failure closes it with Esc.
+        `typing` is set meanwhile. Returns the text as typed."""
+        text = self.typeable(text).strip()
+        if not text:
+            raise ValueError("nothing to type")
+        with self.typing_guard:
+            self.typing.set()
+        try:
+            self.tap(open_code, 0.04)
+            time.sleep(0.15)
+            self.type_text(text, delay)
+            time.sleep(0.05)
+            self.tap(key_code("enter"), 0.04)
+        except BaseException:
+            try:
+                self.tap(key_code("esc"), 0.04)
+            except Exception:
+                pass
+            raise
+        finally:
+            self.typing.clear()
+        return text
+
+    def _unicode(self, ch: str, delay: float) -> None:
+        """One character as Unicode input; outside the BMP (emoji) as its UTF-16 surrogate pair."""
+        units = [ord(ch)] if ord(ch) <= 0xFFFF else list(
+            int.from_bytes(ch.encode("utf-16-le")[i:i + 2], "little") for i in (0, 2))
+        with self._lock:
+            _send(*(INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(0, u, KEYEVENTF_UNICODE, 0, 0)) for u in units))
+            _send(*(INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0))
+                    for u in units))
+        time.sleep(delay)
+
     def type_text(self, text: str, delay: float = 0.008) -> None:
         """Type with the active keyboard layout; characters it lacks go as Unicode."""
         shift, ctrl, alt = key_code("shift"), key_code("ctrl"), key_code("alt")
-        for ch in text:
-            res = user32.VkKeyScanW(ch) if ch != " " else 0x20
+        for ch in self.typeable(text):
+            # VkKeyScanW takes one UTF-16 unit: characters beyond it (emoji) can only go as Unicode
+            res = 0x20 if ch == " " else -1 if ord(ch) > 0xFFFF else user32.VkKeyScanW(ch)
             if res == -1 or (res >> 8) & 0xF8:
-                with self._lock:
-                    _send(INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(0, ord(ch), KEYEVENTF_UNICODE, 0, 0)),
-                          INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(0, ord(ch), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0)))
-                time.sleep(delay)
+                self._unicode(ch, delay)
                 continue
             code = _scan_of_vk(res & 0xFF)
             mods = [m for bit, m in ((1, shift), (2, ctrl), (4, alt)) if (res >> 8) & bit]
@@ -285,4 +334,4 @@ class VirtualInput:
         self.pitch = 0.0
 
     def close(self) -> None:
-        self.release_all()
+        self.release_all(protected=True)
