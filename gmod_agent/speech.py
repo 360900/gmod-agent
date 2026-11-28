@@ -287,7 +287,7 @@ class Voice:
     `spec` is "kokoro:<voice>" (e.g. kokoro:am_michael) or "piper:<speaker id>". Unknown words
     would be dropped silently, so they are spelled out instead; game words get pronunciations."""
 
-    def __init__(self, spec: str = "kokoro:am_michael", speed: float = 1.05, threads: int = 4):
+    def __init__(self, spec: str = "kokoro:am_michael", speed: float = 1.26, threads: int = 4):
         import sherpa_onnx as so
 
         self.so = so

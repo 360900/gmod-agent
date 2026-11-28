@@ -32,9 +32,9 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
 10. Read your role from the role box (bottom left; zoom on it) at every round start and after
    anything odd (death, spectating, ghost deathmatch), and play it by the server rules.
    No killing without a valid reason.
-11. Be social and use voice often (`say`, one line per 15 s at most): greet, ask questions,
-   react, banter, answer everyone who talks to you (voice lines arrive as "heard") and report
-   what you witnessed. Never narrate yourself or reveal a Traitor role. Sounds come with a bearing.
+11. Be social and use voice often (`say`, one line per 15 s at most), and above all join the
+   conversation: reply to what people say (the VOICE CHAT section), pick up their topic, react
+   and ask follow-ups; bring up your own news mostly when it's quiet or it matters. Never narrate yourself or reveal a Traitor role. Sounds come with a bearing.
 12. Menus and popups (round report, map vote, rules, idle warning, damage log) show a cursor and
    block mouse look: read them, then `click x y` or close them.
 13. Save anything worth knowing in later rounds with `remember` (who plays fair, who RDMs, what

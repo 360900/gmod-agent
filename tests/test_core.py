@@ -886,6 +886,23 @@ class PronunciationTest(unittest.TestCase):
         self.assertIsNone(derive("xqzzv", lex))   # gibberish still gets spelled
 
 
+class VoiceChatDigestTest(unittest.TestCase):
+    def test_conversation_is_its_own_section(self):
+        g = make_game()
+        g.events.add("heard", "anyone else think this map is huge")
+        for i in range(20):   # lots of noise must not push the conversation out
+            g.events.add("instinct", f"something {i}")
+        g.events.add("said", "yeah, I got lost twice already")
+        g.events.add("said", "chat: gg")
+        d = g.digest(who="strategist")
+        self.assertTrue(d.startswith("VOICE CHAT"))
+        self.assertIn("player: anyone else think this map is huge", d)
+        self.assertIn("YOU: yeah, I got lost twice already", d)
+        self.assertNotIn("YOU: chat: gg", d)
+        g.events.add("heard", "where is everyone")
+        self.assertNotIn("VOICE CHAT", g.digest(who="pilot"))
+
+
 class TurnTakingTest(unittest.TestCase):
     def test_waits_for_others_to_finish(self):
         from gmod_agent.speech import SpeechSystem

@@ -475,8 +475,12 @@ class Game:
             return header
         now = time.monotonic()
         lines = []
+        talk = []   # the conversation in voice chat, shown on its own so it is never buried
         groups: dict[tuple, list[Event]] = {}
         for e in evs:
+            if who != "pilot" and (e.kind == "heard" or (e.kind == "said" and not e.text.startswith(("chat:", "team chat:")))):
+                talk.append(f"- {now - e.t:.0f}s ago {'player' if e.kind == 'heard' else 'YOU'}: {e.text}")
+                continue
             if e.kind == "sound" and (e.data.get("level_db", -99) < self.cfg.digest_min_db
                                       or (e.data.get("label") == "unknown" and e.data.get("level_db", -99) < -30)):
                 continue
@@ -497,8 +501,11 @@ class Game:
         out = [text for _, text in lines[-14:]]
         if len(lines) > 14:
             out.insert(0, f"- ({len(lines) - 14} older events omitted)")
-        text = "Since your last call:\n" + "\n".join(out)
-        return f"{header}\n{text}" if header else text
+        text = "Since your last call:\n" + "\n".join(out) if out else ""
+        if talk:
+            text = ("VOICE CHAT since your last call (reply to it: join the conversation):\n"
+                    + "\n".join(talk[-10:]) + ("\n" + text if text else ""))
+        return "\n".join(x for x in (header, text) if x)
 
     # actions ------------------------------------------------------------------------
     def run_commands(self, script: str) -> tuple[list[str], list[bytes]]:
