@@ -212,9 +212,12 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         "{PILOT_CARD}", (KNOWLEDGE_DIR / "pilot_card.md").read_text().strip())
     if game.cfg.player_name:
         name = game.cfg.player_name
+        short = [w for w in re.findall(r"[A-Za-z]{3,}", name) if w.lower() != name.lower()]
+        forms = f" or a part of it ({', '.join(chr(34) + w + chr(34) for w in short)})" if short else ""
         instructions = (f"Your in-game name is \"{name}\": that is you in chat, kill messages, the scoreboard "
-                        f"and when players address you by voice. Answer only to \"{name}\": ignore anyone who "
-                        f"calls you \"Claude\" (or bot or AI); don't reply to those lines at all.\n\n") + instructions
+                        f"and when players address you by voice. Answer when someone uses that name{forms}; "
+                        f"when another player's name shares that part, answer only if it's clearly you. "
+                        f"Ignore anyone who calls you bot or AI.\n\n") + instructions
     mcp = MCPServer(f"gmod-agent-{role}" if role != "solo" else "gmod-agent", instructions=instructions)
     record = role != "strategist"   # the strategist's looks must not move the pilot's aim reference
     own_frame: dict = {}            # the strategist's last frame, for zoom
