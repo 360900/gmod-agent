@@ -34,8 +34,8 @@ Call `guide` once at the start (and again after your context is compacted): it h
 about TTT, the keys, menus and this server's rules. Follow the server rules strictly.
 
 How control works: you set intent, the game keeps running. `walk`, `shoot` and turns continue
-in the background after a call returns, but walking comes in short legs (a goto lasts up to
-1.5 s, any walk stops after 2 s): look at each new frame before the next leg. A local fast loop
+in the background after a call returns. `goto` drives you to a destination on its own; a plain
+`walk` stops by itself after 2 s. A local fast loop
 reacts within ~100 ms on its own (instincts): when you're hit it stops walking and faces the
 shooter; it reloads when the clip runs dry and stops when you're blocked. It never
 turns toward sounds: you hear them in the digest and decide. Your view may have turned since
@@ -50,9 +50,10 @@ Be active and independent, like a good regular: explore the map, go into buildin
 houses, open doors (aim at the door, `tap e`) and check every room, and do things yourself
 instead of asking others: ID every body you find yourself (`goto` it, `aimat` it, `tap e`,
 read the search popup, then close it with `tap esc`), investigate gunshots and screams, and go
-where the action is. Move with `goto x y` toward something you see (a doorway, a house, a
-person, a body, a weapon): it turns there, walks, and stops by itself when something is close
-ahead, so one call covers the whole way; aim the next goto from the new frame. Glance around
+where the action is. Move with `goto x y` on what you want to reach (a doorway, a house, a person, a body, a weapon): a local
+navigator drives there continuously, steering around obstacles and opening doors on the way, and
+stops on arrival, when stuck or hit; the events say which. One goto covers the whole way; call
+goto again only for a new destination. Glance around
 (`aim -70 0`, `aim 80 0`) on entering a room or at a corner, at most twice. Move with a
 purpose, then stay a while: once you get somewhere (a room, a group, a body), stop, look around,
 do what you came for and hang out with the people there before picking the next place. Standing
@@ -93,6 +94,9 @@ living what you saw (ghosting).
 Weapons: `tap 3` (or 2) holds that slot and returns your weapon list. Check it before going for
 a weapon on the floor: a taken slot means you have one already and can't pick up another.
 
+E uses things: doors, buttons and switches, elevators, bodies (search), health stations. Aim at
+it and `tap e`.
+
 Menus: when a cursor or a menu is on screen, mouse look does nothing. Read it, then `click x y`
 or close it (its X button, Esc, or the key that opened it). See guide('menus').
 
@@ -127,9 +131,11 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
   a little up and `walk w+space 1500` until you're out; don't swim out to open water.
 - Speed is everything: write no text, answer with the tool call alone, and keep `note` to at
   most 6 words ("going to the lab", "attacking red shirt").
-- Move with `goto x y` toward something you can see and want (a person, a doorway, a body, a
-  weapon): it turns, walks, and stops by itself when blocked (a wall, a person),
-  so one call covers the whole way. Re-aim with a new goto as the next frame shows more.
+- Move with `goto x y` on what you want to reach (a doorway, a house, a person, a body, a
+  weapon): a local navigator drives there continuously, steering around obstacles and opening
+  doors, and stops on arrival, when stuck or hit (see the events). One goto covers the whole way.
+- E (`tap e`, aimed at it) uses things: doors, buttons and switches, elevators, bodies (search),
+  health stations. Look for what can be used; traitor traps are buttons too, careful.
 - Be active and do things yourself: explore, go into buildings and houses, open doors (aim at
   the door, `tap e`), check every room, investigate gunshots and screams. ID every body you
   find yourself: `goto` it, `aimat` it, `tap e`, read the search popup, close it (`tap esc`).
@@ -192,7 +198,8 @@ only with no witnesses, never fellow Traitors. Order weapon pickups only for slo
 filled (after a number key, the weapon list at the bottom right shows what it carries). Keep the pilot purposeful and independent: orders name a place to check (a house, a building,
 the next room) or a person to join, and let it stay there a while (with a group, in a room it
 checks) before the next place; no aimless walking. Have the pilot do things
-itself instead of asking others: ID every body you see (go to it, look at it, E), check buildings
+itself instead of asking others: ID every body you see (go to it, look at it, E), use doors and
+buttons with E, check buildings
 and rooms, investigate gunshots and screams.
 
 When the status line says DEAD you are out of this round: just call `wait_for` (timeout 15)

@@ -414,20 +414,61 @@ class BodyTest(unittest.TestCase):
         self.assertAlmostEqual(natural_turn_ms(-90), 225)
         self.assertEqual(natural_turn_ms(360), 450)
 
-    def test_goto_walks_through_doors_and_stops_when_time_is_up(self):
+
+class NavigatorTest(unittest.TestCase):
+    def test_heads_for_the_open_direction_closest_to_the_goal(self):
+        import numpy as np
+
+        from gmod_agent.nav import choose
+
+        yaws = np.linspace(-50, 50, 11)
+        open_ = np.full(11, 0.5)
+        h, clear = choose(open_, yaws, 20.0, 1.6, 2.4)
+        self.assertAlmostEqual(h, 20.0)                     # nothing in the way: straight at it
+        self.assertTrue(clear)
+        wall = open_.copy()
+        wall[6:10] = 3.0                                     # a car between us and the goal
+        h, _ = choose(wall, yaws, 20.0, 1.6, 2.4)
+        self.assertTrue(h <= 0 or h >= 50, h)                # around it, never into it
+        self.assertEqual(choose(np.full(11, 3.0), yaws, 0.0, 1.6, 2.4), (None, False))
+
+    def test_finds_the_goal_again_after_the_view_moves(self):
+        import numpy as np
+
+        from gmod_agent.nav import ncc_search
+
+        rng = np.random.default_rng(1)
+        img = rng.random((180, 320)).astype(np.float32) * 255
+        tpl = img[80:104, 150:174].copy()                    # centre (162, 92)
+        moved = np.roll(img, (5, -17), axis=(0, 1))          # the view turned and bobbed
+        x, y, score = ncc_search(moved, tpl, 160, 92, 48, 30)
+        self.assertAlmostEqual(x, 145, delta=1)
+        self.assertAlmostEqual(y, 97, delta=1)
+        self.assertGreater(score, 0.95)
+
+    def test_drives_toward_the_goal_and_stops_when_hit(self):
+        from gmod_agent.nav import Navigator
+
         g = make_game()
+        g.depth = None
+        nav = Navigator(g)
+        g.navigator = nav
         g.snapshot()
-        out, _ = g.run_commands("goto 600 216")    # right of the centre of a 768x432 frame
-        self.assertIn("walking up to 1500 ms", out[0])
-        self.assertGreater(g.input.turns[-1][0], 0)
-        self.assertEqual(g.input.turns[-1][1], 0)  # heading only, the view stays level
+        x = g.model_proj.yaw_to_x(30.0)
+        lines, _ = g.run_commands(f"goto {x} {g.model_proj.height / 2}")
+        self.assertIn("navigating", lines[0])
         w = g.input.code("w")
-        self.assertIn(w, g.input.held)
-        g.body._goto_tick(time.monotonic())
-        self.assertIn(w, g.input.held)             # something close ahead (a door) is no reason to stop
-        g.body._goto["until"] = 0
-        g.body._goto_tick(time.monotonic())
-        self.assertIsNone(g.body._goto)
+        for _ in range(8):
+            nav.tick(g.capture.frame(), time.monotonic())
+        self.assertAlmostEqual(g.yaw_total, 30.0, delta=4)  # turned toward it, smoothly
+        self.assertIn(w, g.input.held)                     # and walks
+        g.body.last_hit = time.monotonic()
+        nav.tick(g.capture.frame(), time.monotonic())
+        self.assertFalse(nav.active)
+        self.assertNotIn(w, g.input.held)
+        nav.goal = None
+        g.run_commands(f"goto {x} {g.model_proj.height / 2}; aim 10")   # aiming by hand takes over
+        self.assertFalse(nav.active)
 
 
 class RoundTest(unittest.TestCase):
@@ -1115,32 +1156,52 @@ class JumpTest(unittest.TestCase):
 
 
 class DeadTest(unittest.TestCase):
-    def test_dead_until_the_next_round(self):
+    def test_dead_only_on_real_evidence(self):
         from gmod_agent.body import Hud
 
         g = make_game()
         b = g.body
         b.in_round = True
-        alive = Hud(role="innocent", hp=80, ammo=1.0, t=1)
-        b._dead_tick(Hud(role="innocent", hp=0, t=2), alive, 10.0)
+
+        def read(hp, t, role="innocent"):
+            hud = Hud(role=role if hp is not None else None, hp=hp, t=t)
+            old = b.hp_ok
+            new = b._confirm_hp(hud.hp)
+            if new is not None and old is not None and new < old - 1:
+                b._last_drop = t
+            b._dead_tick(hud, old, t)
+
+        read(80, 1.0)
+        read(80, 1.1)
+        read(0, 1.2)                      # one misread frame (the Steam overlay): not dead
+        read(80, 1.3)
+        self.assertFalse(b.dead)
+        self.assertEqual(b.hp_ok, 80)
+        for k in range(100):              # a menu hides the bar for 10 s, no damage before: alive
+            read(None, 2.0 + k * 0.1)
+        self.assertFalse(b.dead)
+        read(80, 13.0)
+        read(30, 13.1)
+        read(30, 13.2)                    # took damage...
+        for k in range(70):               # ...then the bar is gone for 7 s: killed, spectating
+            read(None, 13.3 + k * 0.1)
         self.assertTrue(b.dead)
         self.assertIn("DEAD", g.status_line())
-        b._dead_tick(Hud(role="ghost", hp=100, t=3), alive, 11.0)   # ghost deathmatch is still dead
-        self.assertTrue(b.dead)
-        g2 = make_game()   # a grey world only counts once it lasts: walls flash grey while walking
-        b2 = g2.body
-        b2.in_round = True
-        b2._dead_tick(Hud(role="ghost", hp=100, t=1), alive, 1.0)
-        b2._dead_tick(Hud(role="ghost", hp=100, t=2), alive, 2.5)
-        self.assertFalse(b2.dead)
-        b2._dead_tick(Hud(role="innocent", hp=100, t=3), alive, 3.0)
-        b2._dead_tick(Hud(role="ghost", hp=100, t=4), alive, 4.0)
-        b2._dead_tick(Hud(role="ghost", hp=100, t=5), alive, 7.5)
-        self.assertTrue(b2.dead)
-        b._dead_tick(Hud(role="innocent", hp=100, t=4), alive, 12.0)  # a real health bar again
+        read(100, 30.0)
+        read(100, 30.1)                   # a real health bar again: alive
         self.assertFalse(b.dead)
-        for t in (20.0, 22.0, 25.0):   # no health bar for a while during a round: spectating
-            b._dead_tick(Hud(t=t), alive, t)
+        read(40, 31.0)
+        read(0, 31.1)
+        read(0, 31.2)                     # health confirmed at 0
+        self.assertTrue(b.dead)
+        read(100, 40.0)
+        read(100, 40.1)
+        for k in range(15):               # a grey wall filling the view for 1.5 s: not ghost deathmatch
+            read(100, 41.0 + k * 0.1, role="ghost")
+        read(100, 42.6)
+        self.assertFalse(b.dead)
+        for k in range(35):               # a grey world that lasts: ghost deathmatch, dead
+            read(100, 43.0 + k * 0.1, role="ghost")
         self.assertTrue(b.dead)
 
     def test_no_talking_while_dead(self):

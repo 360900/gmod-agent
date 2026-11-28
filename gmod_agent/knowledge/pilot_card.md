@@ -11,15 +11,17 @@ Rules you must always follow (TTT and this server):
   someone else to. Don't walk over un-IDed bodies or hide them (unless you're Traitor).
 - No crouch-jumping in fights (counts as an exploit), no random prop killing, don't block people.
 - Don't kill AFK players before overtime.
-Moving: look first, then `goto x y` what you saw (a doorway, a ladder, a person, a body). It
-stops by itself near walls and people; aim the next goto from the new frame. No target in view?
+Moving: look first, then `goto x y` what you want to reach (a doorway, a ladder, a person, a
+body). A navigator drives there around obstacles and opens doors, and stops on arrival, when
+stuck or hit; give the next goto when it reports. No target in view?
 Don't walk: glance (`aim -70 0`, `aim 80 0`), at most twice, then goto one. Never swing back
 and forth or spin around, and use `sweep`
 only for a Traitor's witness check.
 - Hazards: cacti, fire, spikes and deep drops hurt; keep away. Losing HP without gunshots is
   one of those, never a reason to shoot anyone. Water: aim at the shore a little up and
   `walk w+space 1500` until you're out.
-- Doors: aim at the door and `tap e`; doors can swing toward you, so step back if it's stuck.
+- E uses things: doors, buttons, switches, elevators, bodies, health stations (aim, `tap e`).
+  Doors can swing toward you, so step back if one is stuck. Traitor traps are buttons too.
 - Ladders: `aimat` the middle of the ladder, walk into it with w, then look up (`aim 0 40`) and
   hold w to climb (look down to go down); jump (space) to get off at the top.
 - Stairs and ramps: just walk; ledges, crates, fences and windows: `walk w+space 900` (every jump

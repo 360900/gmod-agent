@@ -131,9 +131,10 @@ background after the call returns, until you change them, so you never stand sti
   stopshoot / stop          stop firing / stop firing and moving
   aim <yaw> [pitch] [ms]    turn by degrees (+yaw right, +pitch up); ms>0 = smooth turn
   aimat <x> <y> [ms]        put pixel (x,y) of the LAST image under the crosshair
-  goto <x> <y> [ms]         turn toward pixel (x,y) of the LAST image and walk there (default 1500,
-                            max 3000 ms); stops on its own when you're
-                            blocked or you get hit. Walk in short legs and look at each new frame
+  goto <x> <y> [ms]         go to what's at pixel (x,y) of the LAST image (a doorway, a person, a body):
+                            a local navigator keeps steering at it, around obstacles, opens doors
+                            with E, and stops on arrival, when stuck or hit (default 8000, max
+                            15000 ms). Aim, walk or a new goto take over from it
   fire [n] [gap_ms]         click attack n times now (default 1, gap 120 ms)
   click [x y] / rclick [x y] / move x y   click/hover at a pixel of the last image (menus, popups);
                             without x y: click where the cursor is
@@ -178,6 +179,8 @@ class Game:
         self.model_pitch = 0.0
         self.turned_since = [0.0, 0.0]
         self.turn_log: deque = deque(maxlen=400)   # (time, yaw, pitch) of every turn, for the tracker
+        self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
+        self.navigator = None
         self.tracker = None
         self.model_markers: list[dict] = []
         self._cvars: dict[str, str] = {}
@@ -240,6 +243,10 @@ class Game:
 
         self.roam = Roamer(self, enabled=self.cfg.always_move)
         self.roam.start()
+        from .nav import Navigator
+
+        self.navigator = Navigator(self)
+        self.navigator.start()
         speech.attach(self)
         threading.Thread(target=self._watchdog, daemon=True, name="watchdog").start()
         self.events.add("system", f"Started: {self.capture.width}x{self.capture.height}, "
@@ -404,6 +411,7 @@ class Game:
         self.turned_since[0] += y
         self.turned_since[1] += p
         self.turn_log.append((time.monotonic(), y, p))
+        self.yaw_total += y
         return y, p
 
     def fighting(self) -> bool:
@@ -478,6 +486,8 @@ class Game:
         parts.append(f"walking {'+'.join(walking)}" if walking else "standing")
         if hasattr(self, "body") and self.body.shooting:
             parts.append("SHOOTING")
+        if self.navigator and (nav := self.navigator.text()):
+            parts.append(nav)
         if self.tracker and (tracking := self.tracker.text()):
             parts.append(tracking)
         if getattr(self, "roam", None) and (roaming := self.roam.text()):
@@ -650,6 +660,9 @@ class Game:
         if op == "stoptrack":
             self.tracker and self.tracker.stop()
             return "stopped tracking"
+        if (op in ("aim", "aimat", "goto", "sweep", "level", "stop", "stopmove", "walk", "attack", "cjump")
+                and self.navigator and self.navigator.active):
+            self.navigator.stop()   # the model moves by hand now (a new goto starts afresh)
         if op in ("aim", "aimat", "goto", "sweep", "level", "stop") and self.tracker and self.tracker.active:
             self.tracker.stop()   # the model aims by hand now
         if op == "stopshoot" and self.tracker and self.tracker.active:
@@ -673,13 +686,15 @@ class Game:
             return f"aimat {x:g},{y:g} -> turned {yy:+.1f} {pp:+.1f}"
         if op == "goto":
             x, y = f(0), f(1)
-            ms = max(300.0, min(f(2, 1500.0), 3000.0))
-            ty, _ = self._pixel_turn(x, y)  # heading only: keep looking where you were looking
-            self.body.last_model_aim = time.monotonic()
-            yy, _ = self.turn(ty, 0.0, natural_turn_ms(ty))
-            self.body.last_model_aim = time.monotonic()
-            self.body.goto(ms)
-            return f"goto {x:g},{y:g}: turned {yy:+.1f}, walking up to {ms:g} ms"
+            ms = max(500.0, min(f(2, 8000.0), 15000.0))
+            ty, tp = self._pixel_turn(x, y)
+            if self.navigator is None:
+                raise ValueError("navigation is unavailable")
+            w, h = self.capture.width or 1920, self.capture.height or 1080
+            proj = view.Projection(self.fov, w, h)
+            self.navigator.go(self.capture.frame(timeout=0.2), proj.yaw_to_x(ty), proj.pitch_to_y(tp), ty, ms)
+            return (f"goto {x:g},{y:g}: navigating there for up to {ms:g} ms (steers around obstacles, "
+                    "opens doors with E, stops on arrival, when stuck or hit; check the events)")
         if op == "fire":
             n, gap = int(f(0, 1)), f(1, 120.0)
             for i in range(max(1, min(n, 30))):

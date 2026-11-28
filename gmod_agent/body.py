@@ -117,11 +117,13 @@ class Body:
         self.walking_blocked = False
         self._assist_turned = 0.0      # how far walk assist turned during the current walk
         self._assist_logged = 0.0
-        self._goto: dict | None = None  # {"t0", "until"} while walking to a goto target
         self.in_round = False          # a role was shown since the last round boundary
         self.dead = False              # died this round: out until the next one
         self._no_hp_since: float | None = None
-        self._ghost_since: float | None = None   # a grey world must last before it means dead
+        self.hp_ok: int | None = None       # health confirmed by two readings in a row
+        self._hp_cand: int | None = None
+        self._last_drop = 0.0               # when confirmed health last went down
+        self._ghost_since: float | None = None
         self.last_hit = 0.0
         self.last_shot_hit = 0.0       # a hit right after a gunshot: someone shooting at us
         self.last_round_boundary = 0.0
@@ -132,14 +134,17 @@ class Body:
     def walk(self, keys: list[str], ms: float | None) -> None:
         ms = min(ms or self.MAX_WALK * 1000, self.MAX_WALK * 1000) if any(k in "wasd" for k in keys) else ms
         with self._lock:
+            fresh = False
             for k in keys:
                 code = self.game.input.code(k)
+                fresh |= code not in self.game.input.held
                 self.game.input.press(code)
                 if ms:
                     self._releases[code] = time.monotonic() + ms / 1000
                 else:
                     self._releases.pop(code, None)
-            self._still_since = None
+            if fresh:   # a walk that is only extended (the navigator) keeps the stuck check going
+                self._still_since = None
 
     def crouch_jump(self, crouch_ms: float = 1000) -> None:
         """Jump, then hold crouch right after (never before) to pull the legs up mid-air and
@@ -152,26 +157,7 @@ class Body:
             g.input.press(ctrl)
             self._releases[ctrl] = time.monotonic() + crouch_ms / 1000
 
-    def goto(self, ms: float) -> None:
-        """Walk forward for up to ms toward what is under the crosshair; _goto_tick ends it
-        early when blocked or hit."""
-        with self._lock:
-            self.walk(["w"], ms)
-            now = time.monotonic()
-            self._goto = {"t0": now, "until": now + ms / 1000}
-
-    def _goto_tick(self, now: float) -> None:
-        gt = self._goto
-        if gt is None:
-            return
-        g = self.game
-        if now >= gt["until"] or g.input.code("w") not in g.input.held:
-            self._goto = None
-            return
-        # It ends when time is up, when blocked (_check_blocked) or when hit (_on_hit).
-
     def stop_move(self) -> None:
-        self._goto = None
         with self._lock:
             for k in MOVE_KEYS:
                 code = self.game.input.code(k)
@@ -257,13 +243,14 @@ class Body:
         self._round_tick(hud.role, now)
         if hud.role != prev.role and hud.role is not None and prev.t:
             log.debug("HUD role box reads %s", hud.role)  # only for round boundaries; the model reads the role
-        if hud.hp is not None and prev.hp is not None and hud.hp < prev.hp - 1:
-            dmg = prev.hp - hud.hp
-            g.events.add("hit", f"took {dmg} damage, HP {hud.hp}", damage=dmg, hp=hud.hp)
+        old = self.hp_ok
+        hp = self._confirm_hp(hud.hp)
+        if hp is not None and old is not None and hp < old - 1:
+            dmg = old - hp
+            self._last_drop = now
+            g.events.add("hit", f"took {dmg} damage, HP {hp}", damage=dmg, hp=hp)
             self._on_hit()
-        if hud.hp == 0 and prev.hp:
-            self.stop_all()
-        self._dead_tick(hud, prev, now)
+        self._dead_tick(hud, old, now)
         # clip ran dry while shooting: stop and reload, like anyone would
         if (self.instincts and self.shooting and g.model_playing()
                 and hud.ammo is not None and hud.ammo <= 0.01):
@@ -272,13 +259,15 @@ class Body:
                 g.input.tap(g.input.code("r"), 0.04)
                 g.events.add("instinct", "clip empty: stopped shooting and reloaded")
         self._check_blocked(frame, now)
-        self._goto_tick(now)
         self._walk_assist(now)
 
     def _walk_assist(self, now: float) -> None:
         """Walking forward into a wall: steer toward the more open side in small steps, or stop
         at a dead end. Never right after the model aimed, never while shooting."""
         g = self.game
+        nav = getattr(g, "navigator", None)
+        if nav is not None and nav.active:
+            return   # the navigator steers (toward its goal, around what's in the way)
         depth = getattr(g, "depth", None)
         space = depth.fresh() if depth else None
         roam = getattr(g, "roam", None)
@@ -329,20 +318,38 @@ class Body:
             g.events.add("instinct", f"wall ahead: steering {side} toward open space"
                          + ("" if min(left_open, right_open) < NEAR else " (tight)"))
 
-    def _dead_tick(self, hud: Hud, prev: Hud, now: float) -> None:
-        """Dead: the health bar hits 0, or stays gone during a round (spectators have none), or
-        the world turns grey (ghost deathmatch). Alive again once a real health bar shows up."""
+    def _confirm_hp(self, hp: int | None) -> int | None:
+        """A health reading counts once the next one agrees: a menu, the Steam overlay or a
+        flash over the HUD for one frame must not look like damage, let alone death. Returns
+        the newly confirmed health, or None while unconfirmed or unreadable."""
+        if hp is None:
+            self._hp_cand = None
+            return None
+        if self.hp_ok is not None and abs(hp - self.hp_ok) <= 1:
+            self.hp_ok, self._hp_cand = hp, None
+            return hp
+        if self._hp_cand is not None and abs(hp - self._hp_cand) <= 3:
+            self.hp_ok, self._hp_cand = hp, None
+            return hp
+        self._hp_cand = hp
+        return None
+
+    def _dead_tick(self, hud: Hud, old_hp: int | None, now: float) -> None:
+        """Dead, judged carefully (a false death silences the player for the rest of the round):
+        health confirmed at 0; ghost deathmatch (grey world) for 3 s; or the health bar gone
+        for 6 s right after taking damage (killed, now spectating). A menu, the scoreboard or an
+        overlay hides the bar too, but without damage just before. Alive again with a real bar."""
         self._no_hp_since = (self._no_hp_since or now) if hud.hp is None else None
-        gone = self._no_hp_since is not None and now - self._no_hp_since > 4 and self.in_round
-        # a grey wall filling the view for a moment is no ghost deathmatch: it must last 3 s
         self._ghost_since = (self._ghost_since or now) if hud.role == "ghost" else None
-        ghost = self._ghost_since is not None and now - self._ghost_since >= 3
-        if not self.dead and (hud.hp == 0 or ghost or gone):
+        killed = (self._no_hp_since is not None and now - self._no_hp_since > 6
+                  and 0 < self._no_hp_since - self._last_drop < 2 and self.in_round)
+        ghost = self._ghost_since is not None and now - self._ghost_since > 3
+        if not self.dead and ((self.hp_ok == 0 and old_hp) or ghost or killed):
             self.dead = True
             self.stop_all()
             self.game.events.add("status", "You died: you're out until the next round. Wait quietly; "
                                            "don't talk about the round (the living can't hear you, and ghosting is banned).")
-        elif self.dead and hud.hp and hud.role not in ("ghost", None):
+        elif self.dead and self.hp_ok and hud.hp and hud.role not in ("ghost", None):
             self.dead = False
             self.game.events.add("status", "You're alive again (new round).")
 

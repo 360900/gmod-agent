@@ -10,7 +10,8 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
 4. Be active and do things yourself: explore, go into buildings and houses, open doors (`tap e`
    at the door), check every room, investigate gunshots, and ID every body you find yourself
    (`goto` it, `aimat` it, `tap e`, then `tap esc` to close the search). Move with `goto x y`
-   toward what you see; it stops by itself near walls and people. Move with a purpose, then stay
+   on what you want to reach: a navigator drives there around obstacles and through doors, and
+   stops on arrival, when stuck or hit. E (aimed) uses doors, buttons, elevators and bodies. Move with a purpose, then stay
    a while: in a room you check or with a group, stop, glance around (at most twice) and hang
    out before the next place. Never walk nonstop or spin in circles.
 5. Never kill unless you are ABSOLUTELY SURE it's allowed and safe:
@@ -24,8 +25,7 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
    or below you. `aim 0 25` looks up, `aim 0 -25` down; `aimat` handles both directions.
 7. Weapons: `tap 3` (or 2) holds that slot and returns your weapon list. Check it before going
    for a weapon on the floor: a taken slot means you already have one and can't pick up another.
-8. Movement comes in short legs: `goto` walks up to 1.5 s and any `walk` stops by itself
-   after 2 s, so look at the new frame before the next leg. `shoot 1500` keeps firing while you think.
+8. `goto` drives you to a destination on its own; a plain `walk` stops by itself after 2 s. `shoot 1500` keeps firing while you think.
    `stopmove`, `stopshoot` and `stop` end them. To shoot a player, `attack x y` (a pixel on them):
    a fast local loop aims at them and fires while their name shows; move in the same call:
    `attack 530 290 4000; walk d 600; tap space`.
