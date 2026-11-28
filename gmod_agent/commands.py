@@ -224,6 +224,8 @@ class Commands:
         if op == "say":
             if not a:
                 raise ValueError("say what?")
+            if g.orders.get("t"):
+                return "refused: the voice agent does the talking; put what must be said in your note", None
             text = " ".join(x for x in a if x not in ("team",))
             it = add("say", T.VOICE, P.MODEL, args={"text": text, "team": "team" in a}, why="talk", ttl=30,
                      supersede=False)

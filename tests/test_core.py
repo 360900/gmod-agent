@@ -563,11 +563,15 @@ class DuoTest(unittest.TestCase):
         self.assertIn("none yet", g.orders_text())
         g.set_orders("Follow the guy in red.   Don't shoot.", "I'm innocent; Tim KOS (killed Sarah)",
                      "Stay with someone so we have an alibi")
-        self.assertIn("GOAL: Stay with someone so we have an alibi", g.orders_text())
-        self.assertIn("Follow the guy in red. Don't shoot.", g.orders_text())
-        self.assertIn("SITUATION: I'm innocent; Tim KOS (killed Sarah)", g.orders_text())
+        first = g.orders_text()
+        self.assertIn("GOAL: Stay with someone so we have an alibi", first)
+        self.assertIn("Follow the guy in red. Don't shoot.", first)
+        self.assertIn("SITUATION: I'm innocent; Tim KOS (killed Sarah)", first)
+        again = g.orders_text()                     # unchanged: one short line, not the same text again
+        self.assertIn("unchanged", again)
+        self.assertNotIn("Follow the guy", again)
         g.orders["t"] -= 60
-        self.assertIn("stale", g.orders_text())
+        self.assertIn("stale", g.orders_text(full=True))
         g.events.add("heard", "where is everyone")
         pilot, strat = g.digest(who="pilot"), g.digest(who="strategist")
         self.assertNotIn("orders:", pilot)          # shown at the top instead
@@ -605,9 +609,21 @@ class DuoTest(unittest.TestCase):
 
     def test_duo_commands(self):
         from gmod_agent.runner import ROLES, _claude_cmd
-        cmd = _claude_cmd(8765, "opus", "go", ROLES["pilot"][0], "low")
+        cmd = _claude_cmd(8765, "opus", "go", ROLES["pilot"], "low")
         self.assertIn("127.0.0.1:8765/pilot/mcp", cmd[cmd.index("--mcp-config") + 1])
         self.assertEqual(cmd[cmd.index("--effort") + 1], "low")
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dontAsk")
+
+    def test_every_role_gets_its_whole_brief(self):
+        from gmod_agent.runner import system_prompt
+        from gmod_agent.server import INSTRUCTIONS
+
+        pilot = system_prompt("pilot")
+        self.assertIn("attack <target>", pilot)                # the commands
+        self.assertIn("Server rules", pilot)                   # the rules
+        self.assertNotIn("attack <target>", system_prompt("voice"))
+        for text in INSTRUCTIONS.values():                     # Claude Code cuts at 4096 characters
+            self.assertLess(len(text) + 300, 4096)
 
 
 class WindowsAudioTest(unittest.TestCase):

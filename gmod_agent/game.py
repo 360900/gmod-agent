@@ -116,56 +116,6 @@ class InputBlocked(RuntimeError):
 
 WEAPON_SLOTS = tuple("123456789")
 
-ACTIONS_HELP = """\
-Commands, separated by ';' or newlines, run in order. Movement and shooting keep going in the
-background after the call returns, until you change them, so you never stand still while thinking.
-  walk <keys> [ms]          hold keys (w, a, s, d, ctrl, space; join with +, e.g. w+a) for ms
-                            (moving keys stop by themselves after 2000 ms at most)
-  stopmove                  release all movement keys
-  roam [on|off]             keep walking on your own between calls: avoids walls, picks open
-                            directions, looks around while walking. aim/aimat/goto set its course;
-                            walk, stop and fights pause it. Status line shows "roaming, course ..."
-  cjump                     crouch jump: jump, then hold crouch 1 s (reaches higher ledges; walk
-                            toward the ledge while doing it). Never in a fight: the server bans it
-  shoot [ms] [every_ms]     fire for ms (default 1500, max 4000): hold the trigger, or tap every every_ms
-                            for semi-automatic guns (pistol ~380, deagle ~600, rifle ~1500)
-  attack <x> <y> [ms] [every_ms]   shoot the player at pixel (x,y) of the LAST image: a fast local
-                            loop keeps aiming at them and fires while they're under the crosshair
-                            (default 3000, max 8000 ms; every_ms for semi-automatic guns). It stops
-                            when they're lost and holds fire if another player gets in the way
-  track <x> <y> [ms]        follow that player with the crosshair without shooting
-  stoptrack                 stop attack/track (aim, aimat, goto and stop end it too)
-  stopshoot / stop          stop firing / stop firing and moving
-  aim <yaw> [pitch] [ms]    turn by degrees (+yaw right, +pitch up); ms>0 = smooth turn
-  aimat <x> <y> [ms]        put pixel (x,y) of the LAST image under the crosshair
-  goto <x> <y> [ms]         go to what's at pixel (x,y) of the LAST image (a doorway, a person, a body):
-                            a local navigator keeps steering at it, around obstacles, opens doors
-                            with E, and stops on arrival, when stuck or hit (default 8000, max
-                            15000 ms). Aim, walk or a new goto take over from it
-  fire [n] [gap_ms]         click attack n times now (default 1, gap 120 ms)
-  click [x y] / rclick [x y] / move x y   click/hover at a pixel of the last image (menus, popups);
-                            without x y: click where the cursor is
-  tap <key> / hold <keys> <ms>   press a key (e, r, q, c, b, f1, ...) / hold for ms (blocks). Esc is
-                            refused: it only opens the main menu; close popups with their X button
-  tap <1-9>                 hold the weapon in that slot (2 pistol, 3 heavy); returns the weapon
-                            list, which shows everything you carry. Check it before picking weapons up
-  down <keys> / up <keys|all>    press and keep / release
-  scroll <n>                mouse wheel
-  wait <ms>                 pause (blocks; max 5000)
-  level                     reset pitch to the horizon
-  snap                      also return a frame from this moment (max 3)
-  scores                    hold Tab: a sharp image of the scoreboard (who is alive, found dead,
-                            missing, spectating, karma, ping); Tab is released right after
-  sweep [n]                 look all around in n steps (default 4) and back; returns a frame per
-                            heading. Only for a Traitor's witness check: others see you spin
-Keys and actions combine; one call can do several things at once, like a player's hands:
-  walk w+a 800 (diagonal), walk w+ctrl 1500 (crouch-walk), walk w+space 1200 (hold jump while
-  walking: onto ledges, and in water it swims up and climbs out onto the shore), attack x y; walk d
-  700; tap space (strafe and jump while fighting). A single jump (tap space) is a crouch jump
-  (legs pulled up), except during a fight, where it's a plain jump.
-Held keys are released if you make no call for 15 s."""
-
-
 class Game:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -208,6 +158,7 @@ class Game:
         self.typing = threading.Event()   # chat is being typed: nothing else may press keys
         self.model_pose = None            # the exact pose behind the model's last image
         self.model_frame_t = 0.0
+        self._orders_seen = 0.0
         self.model_markers: list[dict] = []
         self._cvars: dict[str, str] = {}
         self.fast_switch: bool | None = None   # ttt_weaponswitcher_fast; None = game config unknown
@@ -570,12 +521,20 @@ class Game:
                        "shoot": " ".join(shoot.split())[:200], "t": time.monotonic()}
         self.events.add("note", f"orders: {self.orders['text']}", orders=True)
 
-    def orders_text(self) -> str:
+    def orders_text(self, full: bool | None = None) -> str:
+        """The orders for the pilot: in full when they changed since it last saw them, else one
+        short line (70% of results used to repeat the same orders)."""
         o = self.orders
         if not o["text"]:
-            return "ORDERS: none yet. Play on your own by the rules: roam, stay with people, don't shoot."
+            return "ORDERS: none yet. Play on your own by the rules: go to people, check rooms, don't shoot."
         age = time.monotonic() - o["t"]
         stale = " (stale: keep playing sensibly on your own)" if age > 30 else ""
+        if full is None:
+            full = self._orders_seen != o["t"]
+            self._orders_seen = o["t"]
+        if not full:
+            shoot = o.get("shoot") or "nobody (only someone shooting at you)"
+            return f"ORDERS unchanged ({age:.0f}s old{stale}). YOU MAY SHOOT: {shoot}"
         out = f"ORDERS ({age:.0f}s old{stale}): {o['text']}"
         if o.get("goal"):
             out += f"\nGOAL: {o['goal']}"

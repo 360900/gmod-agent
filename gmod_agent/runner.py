@@ -23,12 +23,35 @@ from pathlib import Path
 
 KNOWLEDGE = Path(__file__).resolve().parent / "knowledge"
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
-PROMPT_FILE = KNOWLEDGE / "play.md"
-ROLES = {  # role -> (MCP path, starting prompt)
-    "solo": ("/mcp", KNOWLEDGE / "play.md"),
-    "pilot": ("/pilot/mcp", KNOWLEDGE / "pilot.md"),
-    "strategist": ("/strategist/mcp", KNOWLEDGE / "strategist.md"),
-    "voice": ("/voice/mcp", KNOWLEDGE / "voice.md"),
+ROLES = {  # role -> MCP path
+    "solo": "/mcp",
+    "pilot": "/pilot/mcp",
+    "strategist": "/strategist/mcp",
+    "voice": "/voice/mcp",
+}
+# Each role's whole brief, the command reference and the TTT guide are its system prompt.
+# Claude Code shows only the first 4096 characters of an MCP server's instructions (the rest of
+# the pilot's rules never arrived), and its default system prompt is written for a coding
+# assistant ("confirm outward-facing actions", "text is shown to the user").
+START = {
+    "solo": "Play now. Call `look` for the first frame (if the game is not focused, `focus_game` once), "
+            "then keep acting.",
+    "pilot": "Play now. Call `look` for the first frame (if the game is not focused, `focus_game` once), "
+             "then keep calling `act`.",
+    "strategist": "The round is running. Call `look`, publish first orders with `set_orders` right away "
+                  "(even just \"Go to the nearest group; don't shoot anyone\"), then keep going.",
+    "voice": "Start listening: call `wait_for` with what=\"voice\".",
+}
+# Claude Code features a game agent doesn't need or that cost time every turn, and nothing of the
+# user's own setup (their CLAUDE.md, memory, git status) may leak into a public voice chat.
+LEAN_ENV = {
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+    "ENABLE_TOOL_SEARCH": "false",            # the game tools load up front
+    "DISABLE_AUTO_COMPACT": "1",              # never stall a round on a summary; the runner restarts
+    "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": "16384",
 }
 
 
@@ -37,9 +60,29 @@ def _get(port: int, path: str) -> dict:
         return json.loads(r.read())
 
 
+def system_prompt(role: str) -> str:
+    """Static per role (no names, notes or rounds), so it stays in the prompt cache."""
+    parts = [(KNOWLEDGE / f"{role}_system.md").read_text().strip()]
+    if role in ("solo", "pilot"):
+        parts.append((KNOWLEDGE / "commands.md").read_text().strip())
+    parts.append("# Guide\n\n" + "\n\n".join((KNOWLEDGE / n).read_text().strip()
+                                              for n in ("ttt.md", "server_rules.md")))
+    return "\n\n".join(parts)
+
+
+def _system_file(role: str) -> Path:
+    """Written to the user's state folder: ~25 kB is too long for a Windows command line."""
+    from .winutil import state_dir
+
+    f = state_dir() / f"system-{role}.md"
+    text = system_prompt(role)
+    if not f.exists() or f.read_text(encoding="utf-8") != text:
+        f.write_text(text, encoding="utf-8")
+    return f
+
+
 def _prompt(port: int, role: str = "solo") -> str:
-    path = ROLES[role][1]
-    base = path.read_text() if path.exists() else "Play Garry's Mod through the gmod tools."
+    base = START[role]
     try:
         b = _get(port, "/api/briefing")
     except (urllib.error.URLError, OSError, ValueError):
@@ -56,12 +99,16 @@ def _prompt(port: int, role: str = "solo") -> str:
 
 
 def _claude_cmd(port: int, model: str | None, prompt: str, path: str = "/mcp",
-                effort: str | None = None) -> list[str]:
+                effort: str | None = None, system_file: Path | None = None) -> list[str]:
     mcp = {"mcpServers": {"gmod": {"type": "http", "url": f"http://127.0.0.1:{port}{path}"}}}
-    # Only the game tools: no shell, files or web for a model that is playing a game.
+    # Only the game tools: no shell, files or web for a model that is playing a game. dontAsk:
+    # the game tools run and anything else is refused without a prompt, whatever the user's
+    # default mode (auto mode adds a safety evaluation that delays every turn).
     cmd = ["claude", "-p", prompt, "--mcp-config", json.dumps(mcp), "--strict-mcp-config", "--tools", "",
-           "--allowedTools", "mcp__gmod__*", "ToolSearch",
+           "--allowedTools", "mcp__gmod__*", "--permission-mode", "dontAsk", "--disable-slash-commands",
            "--output-format", "stream-json", "--verbose"]
+    if system_file is not None:
+        cmd += ["--system-prompt-file", str(system_file)]
     if model:
         cmd += ["--model", model]
     if effort:
@@ -164,7 +211,8 @@ class Runner:
                 while not self.stopping and not self.daemon_up():
                     time.sleep(2)
             prompt = _prompt(self.port, self.role)
-            cmd = (_claude_cmd(self.port, self.model, prompt, ROLES[self.role][0], self.effort)
+            cmd = (_claude_cmd(self.port, self.model, prompt, ROLES[self.role], self.effort,
+                               _system_file(self.role))
                    if self.client == "claude"
                    else _opencode_cmd(self.model, prompt))
             print(f"[gmod-agent play]{self.prefix} starting {self.client} ({self.role}, {self.model or 'default model'}"
@@ -174,6 +222,10 @@ class Runner:
             self.restart_reason = ""
             started = time.monotonic()
             env = dict(os.environ)
+            if self.client == "claude":
+                env.update(LEAN_ENV)
+                if self.effort:   # the variable outranks --effort: a user's own setting would win
+                    env["CLAUDE_CODE_EFFORT_LEVEL"] = self.effort
             if not self.think:
                 env["MAX_THINKING_TOKENS"] = "0"  # answer straight away, no extended thinking
             cmd = [shutil.which(cmd[0]) or cmd[0]] + cmd[1:]  # Windows: claude.exe / claude.cmd

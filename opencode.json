@@ -17,7 +17,7 @@
       "mode": "primary",
       "model": "opencode-go/deepseek-v4.1-flash",
       "steps": 100000,
-      "system": "{file:./gmod_agent/knowledge/play.md}"
+      "system": "{file:./gmod_agent/knowledge/solo_system.md}"
     }
   }
 }
