@@ -1077,6 +1077,20 @@ class PronunciationTest(unittest.TestCase):
         self.assertEqual(v.normalize("hi Claude Sonnet 5.5"), "hi Claude Sonnet five point five")
 
 
+class SpeechQueueTest(unittest.TestCase):
+    def test_lines_wait_their_turn_and_stale_ones_drop(self):
+        import queue as q
+
+        from gmod_agent.speech import SpeechSystem
+
+        sp = SpeechSystem.__new__(SpeechSystem)
+        sp._q, sp.speaking = q.Queue(), False
+        self.assertEqual(sp.say("one"), 0)
+        self.assertEqual(sp.say("two"), 1)
+        sp.say("three")                                  # three waiting: the oldest goes
+        self.assertEqual([sp._q.get()[0] for _ in range(sp._q.qsize())], ["two", "three"])
+
+
 class VoiceChatDigestTest(unittest.TestCase):
     def test_conversation_is_its_own_section(self):
         g = make_game()

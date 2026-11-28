@@ -593,13 +593,27 @@ class SpeechSystem:
     def _heard(self, text: str, seconds: float) -> None:
         self.game.events.add("heard", text, seconds=round(seconds, 1))
 
-    def say(self, text: str, team: bool = False) -> None:
+    GAP = 2.0   # seconds of silence between our own lines: no wall of talk (the server bans spam)
+
+    def say(self, text: str, team: bool = False) -> int:
+        """Queue a line; returns how many lines are ahead of it. Only the newest two wait:
+        older ones are dropped, a stale line is worse than none."""
+        while self._q.qsize() >= 2:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                break
+        ahead = self._q.qsize() + (1 if self.speaking else 0)
         self._q.put((text, team))
+        return ahead
 
     def _speak_loop(self) -> None:
         g = self.game
         while True:
             text, team = self._q.get()
+            pause = self.GAP - (time.monotonic() - getattr(self, "_last_end", 0.0))
+            if pause > 0:
+                time.sleep(pause)
             # Traitor voice: holding Shift (+speed) as a Traitor talks to Traitors only.
             ptt = g.input.code("shift" if team else g.cfg.ptt_key)
             try:
@@ -632,6 +646,7 @@ class SpeechSystem:
                 g.events.add("system", f"Could not speak: {exc}")
             finally:
                 self.speaking = False
+                self._last_end = time.monotonic()
 
     def stop(self) -> None:
         if self.rvc is not None:
