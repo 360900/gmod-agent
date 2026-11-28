@@ -259,8 +259,14 @@ class RouteDriver:
 
         # the legs: the keys only walk 8 directions relative to the view; the brain alternates
         # the two nearest to move_yaw. Both must be safe, else only the safe one is used.
-        if not self._safe(brain, it, ctx, nav, move_yaw, act):
-            return Out()
+        if not self._safe(brain, it, ctx, nav, move_yaw, act, quiet=True):
+            # the shortcut toward the lookahead point grazes danger (narrow ledges beside lava):
+            # the route itself was planned safe, so follow it exactly to its next corner
+            exact = heading(feet, wp["p"])
+            if dist2(feet, wp["p"]) > 4 and self._safe(brain, it, ctx, nav, exact, act, quiet=True):
+                move_yaw = exact
+            elif not self._safe(brain, it, ctx, nav, move_yaw, act):
+                return Out()
         avoid = []
         rel = -wrap(move_yaw - ctx.view_yaw)
         for k in (math.floor(rel / 45.0) * 45.0, math.floor(rel / 45.0) * 45.0 + 45.0):
