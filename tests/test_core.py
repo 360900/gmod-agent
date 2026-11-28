@@ -774,6 +774,33 @@ class WindowsAudioTest(unittest.TestCase):
         self.assertTrue(sp.interrupted)
         self.assertLess(sum(len(p) for p in self.played), 48000 * 3)
 
+    def test_heard_voice_is_cancelled_not_muted(self):
+        """--hear-voice: the speakers' copy starts the listener's echo canceller (instead of
+        muting the capture) and stops with the cable's when the line is cut off."""
+        from gmod_agent import audio_win
+
+        an = type("A", (), {"feed": lambda self, block: None})()
+        ls = audio_win.Listener(an, audio_win.LinkKeeper())
+        started = []
+        ls.echo.start = lambda ref: started.append(len(ref))
+        cut = []
+        ls.echo.truncate = cut.append
+        sp = audio_win.Speaker(audio_win.LinkKeeper(), monitor=True, listener=ls)
+        sp.start()
+        self.assertEqual(sp.play(np.zeros(0, np.float32), 24000), 0.0)    # nothing to say: no division by zero
+        sp.play(np.full(4800, 0.1, np.float32), 48000)
+        self.assertEqual(started, [4800 + 2 * 2400])                     # the line with its padding
+        self.assertEqual(cut, [])
+        self.assertEqual(sum(len(p) for p in self.played), 2 * 9600)      # cable and speakers
+        self.played.clear()
+        talking = [False]
+        threading.Timer(0.25, lambda: talking.__setitem__(0, True)).start()
+        sp.play(np.full(48000 * 2, 0.1, np.float32), 48000, interrupt=lambda: talking[0])
+        self.assertTrue(sp.interrupted)
+        self.assertEqual(len(cut), 1)
+        self.assertLess(cut[0], 48000)                                   # the speakers stopped too
+        self.assertLess(sum(len(p) for p in self.played), 2 * 48000)
+
     def test_listener_feeds_the_analyzer(self):
         from gmod_agent import audio_win
 
