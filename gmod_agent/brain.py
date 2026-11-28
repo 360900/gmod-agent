@@ -343,6 +343,8 @@ class Brain:
             view = g.pose.world_yaw() if ctx.pose is not None else None
             if view is not None:
                 moves = self._dither(-wrap(travel - view), avoid)
+        if moves:
+            moves = self._personal_space(moves, ctx)
         now = ctx.now
         if jump:
             g.input.tap(g.input.code("space"), 0.03)
@@ -387,6 +389,38 @@ class Brain:
             return keys_for(hi_w)
         return keys_for(lo_w)
 
+    SPACE = 80.0        # units: closer than this ahead, another player is in the way
+
+    def _personal_space(self, moves: tuple[str, ...], ctx: Ctx) -> tuple[str, ...]:
+        """Don't walk into people, whoever moves the legs: when the keys would carry us into a
+        player seen in the last second, step around them on the freer side, or stop."""
+        g = self.game
+        pose, view = ctx.pose, ctx.view_yaw
+        if pose is None or view is None:
+            return moves
+        people = [e.pos for e in g.world.players()
+                  if e.pos is not None and ctx.now - e.seen < 1.0 and math.dist(e.pos[:2], pose.feet[:2]) < self.SPACE * 1.6]
+        if not people:
+            return moves
+
+        def blocked(rel_right: float) -> bool:
+            yaw = math.radians(wrap(view - rel_right))
+            dx, dy = math.cos(yaw), math.sin(yaw)
+            for p in people:
+                vx, vy = p[0] - pose.feet[0], p[1] - pose.feet[1]
+                along = vx * dx + vy * dy
+                if 0 < along < self.SPACE and abs(vx * dy - vy * dx) < 36:   # in our path, body width
+                    return True
+            return False
+
+        rel = KEY_ANGLES.get(tuple(sorted(moves)))
+        if rel is None or not blocked(rel):
+            return moves
+        for turn in (45.0, -45.0, 90.0, -90.0):
+            if not blocked(rel + turn):
+                return keys_for(wrap(rel + turn))
+        return ()
+
     MANAGED = ("w", "a", "s", "d", "ctrl", "space", "mouse1")
 
     def _hold(self, want: set[str]) -> None:
@@ -425,6 +459,10 @@ class Brain:
 
 def now_ok(brain: Brain, ctx: Ctx) -> bool:
     return ctx.now >= brain.manual_until
+
+
+KEY_ANGLES = {("w",): 0.0, ("d", "w"): 45.0, ("d",): 90.0, ("d", "s"): 135.0, ("s",): 180.0,
+              ("a", "s"): -135.0, ("a",): -90.0, ("a", "w"): -45.0}
 
 
 def keys_for(rel_right: float) -> tuple[str, ...]:

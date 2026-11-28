@@ -96,7 +96,8 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         digest = game.digest(who=role)
         status = game.status_line()
         evidence = game.evidence.text() if role != "voice" else ""
-        mind = "\n".join(x for x in (evidence, game.brain.text(), game.world.summary()) if x)
+        doing = game.brain.text() if role != "voice" else ""   # the voice narrated it otherwise
+        mind = "\n".join(x for x in (evidence, doing, game.world.summary()) if x)
         orders = game.orders_text() if role == "pilot" else game.voice_brief() if role == "voice" else ""
         parts.append("\n".join(x for x in (orders, text, digest, mind, status) if x))
         if record and game.interact is not None:

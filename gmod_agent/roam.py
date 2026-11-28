@@ -15,6 +15,7 @@ waits. An aim or goto sets the new course. With nobody playing (no model calls),
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 
@@ -147,6 +148,24 @@ class Roamer:
             self.course, self.course_t, self.course_why = yaw, now - 1.5, "where you looked"
         body = g.body
         stuck = now - getattr(body, "last_blocked", 0.0) < 0.3
+        pose = g.pose.current(0.5) if getattr(g, "pose", None) is not None else None
+        nav = g.maps.nav if getattr(g, "maps", None) is not None else None
+        if pose is not None and self.driving and now - self.course_t > 1.2:
+            # pressing on without getting anywhere along the course (sliding along a fence the
+            # depth reading can't see): that course is done
+            if not hasattr(self, "_course_from") or self._course_from[1] != self.course_t:
+                self._course_from = (pose.feet, self.course_t)
+            elif now - self.course_t > 2.0:
+                moved = math.dist(pose.feet[:2], self._course_from[0][:2])
+                if moved < 220 * 0.35 * (now - self.course_t):   # well under a third of walking speed
+                    stuck = True
+        if nav is not None and pose is not None and not stuck and self.course is not None:
+            # with the map: a wall, a fence or a hazard right ahead on the course
+            world_course = g.pose.world_yaw()
+            if world_course is not None:
+                pr = nav.probe(pose.feet, wrap(world_course - wrap(self.course - yaw)), 64.0)
+                if pr.get("reason") in ("wall", "hazard", "void") or (pr.get("reason") == "drop" and pr.get("lethal")):
+                    stuck = True
         if around:
             from .depth import NEAR_M
 
