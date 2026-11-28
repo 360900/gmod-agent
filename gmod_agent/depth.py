@@ -308,6 +308,30 @@ class DepthSense:
             period = 0.0 if nav is not None and nav.active else self.period   # as fast as it goes while navigating
             time.sleep(max(0.0, period - (time.monotonic() - t0)))
 
+    def _update(self, d: np.ndarray, pitch: float, yaw: float, t0: float) -> None:
+        """One depth map: calibrate it on the floor, measure obstacles in metres, remember them."""
+        g = self.game
+        held = getattr(g.input, "held", set())
+        try:
+            crouched = g.input.code("ctrl") in held
+        except ValueError:
+            crouched = False
+        eye = CROUCH_EYE_M if crouched else EYE_M
+        fit = calibrate(d, pitch, g.fov, eye)
+        self.cal_ok = fit is not None
+        if fit is not None:  # smooth a little: single frames can be off
+            self.cal = fit if self.cal == DEFAULT_CAL else tuple(0.6 * f + 0.4 * c for f, c in zip(fit, self.cal))
+        dists, bearings = column_distances(metric(d, *self.cal), pitch, g.fov, eye)
+        self.dists, self.bearings = dists, bearings
+        # five sectors of closeness, as the rest of the code reads them (CLOSENESS_M / metres)
+        self.space = [CLOSENESS_M / max(0.05, float(part.min())) for part in np.array_split(dists, 5)]
+        body = getattr(g, "body", None)
+        keys = set(body.walking()) if body else set()
+        blocked = bool(body and getattr(body, "_still_since", None))
+        self.memory.move(t0, yaw, keys, crouched, blocked)
+        self.memory.add(t0, yaw, dists, bearings)
+        self.t, self.frame_t = time.monotonic(), t0
+
     def columns(self) -> tuple[np.ndarray, np.ndarray, float] | None:
         """For the navigator: closeness (CLOSENESS_M / metres, so NEAR and WALL hold) in the
         columns across the view, each column's yaw, and when the frame was taken."""

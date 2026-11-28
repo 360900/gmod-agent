@@ -479,6 +479,26 @@ class NavigatorTest(unittest.TestCase):
         self.assertFalse(nav.active)
 
 
+class DepthUpdateTest(unittest.TestCase):
+    def test_a_depth_map_becomes_navigator_columns(self):
+        import numpy as np
+
+        from gmod_agent.depth import H, OUT_DS, W, DepthSense
+
+        g = make_game()
+        ds = DepthSense(g)
+        h, w = -(-H // OUT_DS), -(-W // OUT_DS)
+        rows = np.linspace(0.2, 3.0, h)[:, None] * np.ones((1, w))   # a floor receding upward
+        ds._update(rows.astype(np.float32), 0.0, 0.0, time.monotonic())
+        cols = ds.columns()
+        self.assertIsNotNone(cols)
+        closeness, yaws, _ = cols
+        self.assertEqual(len(closeness), len(yaws))
+        self.assertLess(yaws[0], 0)
+        self.assertGreater(yaws[-1], 0)
+        self.assertIn("space:", ds.text())
+
+
 class HazardTest(unittest.TestCase):
     def frame_with_lava(self, x0, x1):
         import numpy as np
