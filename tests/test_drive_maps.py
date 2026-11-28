@@ -81,48 +81,94 @@ class DriveOnRealMapsTest(unittest.TestCase):
         g.pose = sim
         g.maps = types.SimpleNamespace(nav=nav, text=lambda: "",
                                        environment_at=lambda feet, hurting=False: nav.environment_at(feet, hurting))
-        geom = nav.g
         it = g.brain.add("move", T.LEGS, P.MODEL, "model", {"point": tuple(goal)}, {"near": 32.0}, ttl=seconds)
-        codes = {g.input.code(k): k for k in KEY_ANGLE}
         burned = False
-        dt = 1 / 30
-        vz = 0.0
         deadline = self.clock.t + seconds
         while it.live and self.clock.t < deadline:
             g.brain.tick(self.clock.t)
-            keys = [codes[c] for c in g.input.held if c in codes]
-            crouch = g.input.code("ctrl") in g.input.held
-            hull = (np.array([-16.0, -16.0, 0.0]), np.array([16.0, 16.0, 36.0 if crouch else 72.0]))
-            x, y, z = sim.feet
-            vx = vy = 0.0
-            if keys:
-                ax = sum(math.cos(math.radians(sim.world_yaw() - KEY_ANGLE[k])) for k in keys)
-                ay = sum(math.sin(math.radians(sim.world_yaw() - KEY_ANGLE[k])) for k in keys)
-                n = math.hypot(ax, ay) or 1
-                speed = 220 * (0.35 if crouch else 1.0)
-                vx, vy = speed * ax / n, speed * ay / n
-            nx, ny = x + vx * dt, y + vy * dt
-            for cand in ((nx, ny), (nx, y), (x, ny)):           # slide along walls
-                floor = nav.locate((cand[0], cand[1], z + 18))
-                if floor is None:
-                    continue
-                fz = floor.feet[2]
-                if fz > z + 18.5:
-                    continue                                    # a step too high
-                if geom.hull_blocked(np.array([[cand[0], cand[1], max(fz, z) + 1]]), hull)[0]:
-                    continue
-                x, y = cand
-                if fz < z - 1:                                  # off a ledge: fall
-                    vz -= 600 * dt
-                    z = max(fz, z + vz * dt)
-                else:
-                    z, vz = fz, 0.0
-                break
-            sim.vel = ((x - sim.feet[0]) / dt, (y - sim.feet[1]) / dt, 0.0)
-            sim.feet = [x, y, z]
-            burned |= nav.environment_at(sim.feet) == "hazard"
-            self.clock.t += dt
+            burned |= self.physics(g, sim, nav)
         return it, burned, sim.feet
+
+    def physics(self, g, sim, nav, dt=1 / 30) -> bool:
+        """One tick of the simulated player; returns whether it stands in a hazard."""
+        codes = {g.input.code(k): k for k in KEY_ANGLE}
+        geom = nav.g
+        keys = [codes[c] for c in g.input.held if c in codes]
+        crouch = g.input.code("ctrl") in g.input.held
+        hull = (np.array([-16.0, -16.0, 0.0]), np.array([16.0, 16.0, 36.0 if crouch else 72.0]))
+        x, y, z = sim.feet
+        vz = getattr(sim, "vz", 0.0)
+        vx = vy = 0.0
+        if keys:
+            ax = sum(math.cos(math.radians(sim.world_yaw() - KEY_ANGLE[k])) for k in keys)
+            ay = sum(math.sin(math.radians(sim.world_yaw() - KEY_ANGLE[k])) for k in keys)
+            n = math.hypot(ax, ay) or 1
+            speed = 220 * (0.35 if crouch else 1.0)
+            vx, vy = speed * ax / n, speed * ay / n
+        nx, ny = x + vx * dt, y + vy * dt
+        for cand in ((nx, ny), (nx, y), (x, ny)):           # slide along walls
+            floor = nav.locate((cand[0], cand[1], z + 18))
+            if floor is None:
+                continue
+            fz = floor.feet[2]
+            if fz > z + 18.5:
+                continue                                    # a step too high
+            if geom.hull_blocked(np.array([[cand[0], cand[1], max(fz, z) + 1]]), hull)[0]:
+                continue
+            x, y = cand
+            if fz < z - 1:                                  # off a ledge: fall
+                vz -= 600 * dt
+                z = max(fz, z + vz * dt)
+            else:
+                z, vz = fz, 0.0
+            break
+        sim.vz = vz
+        sim.vel = ((x - sim.feet[0]) / dt, (y - sim.feet[1]) / dt, 0.0)
+        sim.feet = [x, y, z]
+        self.clock.t += dt
+        return nav.environment_at(sim.feet) == "hazard"
+
+    def test_roams_from_place_to_place_without_pacing(self):
+        """Roaming with the map: goes to one area after another, looks around at each, never
+        straight back to the area it just left, never into a hazard."""
+        from gmod_agent import roam
+
+        saved = roam.time
+        roam.time = types.SimpleNamespace(monotonic=self.clock.monotonic, sleep=self.clock.sleep)
+        try:
+            import random
+
+            for name, nav in self.navs.items():
+                random.seed(3)
+                g = make_game()
+                g.yaw_total = 0.0
+                start = nav.spawns()[0]
+                sim = SimPose(g, self.clock, tuple(start))
+                g.pose = sim
+                g.maps = types.SimpleNamespace(nav=nav, text=lambda: "",
+                                               environment_at=lambda feet, hurting=False, n=nav: n.environment_at(feet, hurting))
+                g.interact = types.SimpleNamespace(visited={})
+                g.model_playing = lambda: True
+                g.model_playing = lambda: True
+                r = roam.Roamer(g, enabled=True)
+                burned, areas = False, []
+                end = self.clock.t + 90
+                while self.clock.t < end:
+                    g.last_call = self.clock.t
+                    r.tick(self.clock.t)
+                    g.brain.tick(self.clock.t)
+                    burned |= self.physics(g, sim, nav)
+                    here = nav.region_label(sim.feet)
+                    g.interact.visited[here] = self.clock.t
+                    if not areas or areas[-1] != here:
+                        areas.append(here)
+                targets = [lab for _, lab in r.recent]
+                self.assertFalse(burned, name)
+                self.assertGreaterEqual(len(set(targets)), 3, (name, targets))
+                self.assertEqual(len(targets), len(set(targets)), (name, targets))   # never the same place twice
+                self.assertGreaterEqual(len(set(areas)), 4, (name, areas, [(i.id, i.status, round(i.started)) for i in g.brain.intents.values() if i.kind == 'move']))
+        finally:
+            roam.time = saved
 
     def walk_pairs(self, nav, n, rng):
         """Spawn pairs whose route needs only walking (the simulation has no doors, jumps or
