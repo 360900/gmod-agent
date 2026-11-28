@@ -40,6 +40,8 @@ class FocusGuard:
         self.active_class = ""
         self.active_caption = ""
         self.changed_at = time.monotonic()
+        self.changed_at_report = False   # the KWin script has reported at least once
+        self.script_name = SCRIPT_NAME
         self.listeners: list = []
         self.backend = "none"
         # geometry of the game window and of the whole desktop, in compositor pixels
@@ -120,6 +122,29 @@ class FocusGuard:
             # KWin reads the file when the script runs; give it a moment before removing it.
             threading.Timer(2.0, os.unlink, (path,)).start()
 
+    def _unload_stale(self) -> None:
+        """Unload the scripts of daemons that ended without cleaning up (recorded in a state
+        file), and the shared names older versions used."""
+        from .winutil import state_dir
+
+        record = state_dir() / "kwin-scripts.json"
+        try:
+            old = json.loads(record.read_text())
+        except (OSError, ValueError):
+            old = []
+        alive = []
+        for name in old + [SCRIPT_NAME]:
+            pid = name.rsplit("-", 1)[-1]
+            if pid.isdigit() and int(pid) != os.getpid() and os.path.exists(f"/proc/{pid}"):
+                alive.append(name)   # another daemon is running: leave it alone
+                continue
+            for n in (name, name + "-activate"):
+                try:
+                    self._unload_kwin_script(n)
+                except GLib.Error:
+                    pass
+        record.write_text(json.dumps(alive + [self.script_name]))
+
     def _unload_kwin_script(self, name: str) -> None:
         self._bus.call_sync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
                             GLib.Variant("(s)", (name,)), None, Gio.DBusCallFlags.NONE, 2000, None)
@@ -136,6 +161,7 @@ class FocusGuard:
 
         def on_call(_conn, _sender, _path, _iface, method, params, invocation):
             if method == "Active":
+                self.changed_at_report = True
                 cls, caption, _pid, win, desk = params.unpack()
                 # geometry arrives as JSON: KWin's callDBus can't send typed arrays reliably
                 try:
@@ -170,11 +196,19 @@ workspace.windowActivated.connect(onActivated);
 workspace.virtualScreenGeometryChanged.connect(function () {{ report(workspace.activeWindow); }});
 onActivated(workspace.activeWindow);
 """
-        self._run_kwin_script(SCRIPT_NAME, script)
+        # Each daemon has its own script name: a daemon that is still shutting down unloads its
+        # scripts by name, and with a shared name it took the new daemon's script with it.
+        self.script_name = f"{SCRIPT_NAME}-{os.getpid()}"
+        self._unload_stale()
         self.backend = "kwin"
-        deadline = time.monotonic() + 3
-        while not self.active_class and time.monotonic() < deadline:
-            time.sleep(0.05)
+        for attempt in range(2):
+            self._run_kwin_script(self.script_name, script)
+            deadline = time.monotonic() + 3
+            while not self.changed_at_report and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if self.changed_at_report:
+                break
+            log.warning("KWin focus script sent nothing; loading it again")
         log.info("Focus guard: KWin (active window: %s)", self.active_class or "unknown")
 
     def _start_x11(self) -> None:
@@ -215,7 +249,7 @@ onActivated(workspace.activeWindow);
         """Bring the game window to the front. Only KWin and X11 can do this."""
         if self.backend == "kwin":
             pat = self.pattern.pattern.replace("\\", "\\\\").replace('"', '\\"')
-            self._run_kwin_script(SCRIPT_NAME + "-activate", f"""
+            self._run_kwin_script(self.script_name + "-activate", f"""
 const re = new RegExp("{pat}", "i");
 for (const w of workspace.windowList()) {{
     if (w.normalWindow && re.test(String(w.resourceClass))) {{ workspace.activeWindow = w; break; }}
@@ -230,7 +264,7 @@ for (const w of workspace.windowList()) {{
 
     def stop(self) -> None:
         if self.backend == "kwin":
-            for name in (SCRIPT_NAME, SCRIPT_NAME + "-activate"):
+            for name in (self.script_name, self.script_name + "-activate"):
                 try:
                     self._bus.call_sync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
                                         GLib.Variant("(s)", (name,)), None, Gio.DBusCallFlags.NONE, 2000, None)
