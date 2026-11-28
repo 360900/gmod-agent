@@ -147,6 +147,8 @@ background after the call returns, until you change them, so you never stand sti
   wait <ms>                 pause (blocks; max 5000)
   level                     reset pitch to the horizon
   snap                      also return a frame from this moment (max 3)
+  scores                    hold Tab: a sharp image of the scoreboard (who is alive, found dead,
+                            missing, spectating, karma, ping); Tab is released right after
   sweep [n]                 look all around in n steps (default 4) and back; returns a frame per
                             heading. Only for a Traitor's witness check: others see you spin
 Keys and actions combine; one call can do several things at once, like a player's hands:
@@ -163,6 +165,7 @@ class Game:
         self.events = EventLog()
         self.act_lock = threading.Lock()
         self.paused = False
+        self.overlay_open = False   # the Steam overlay covers the game (see steam_overlay.py)
         self.cursors: dict[str, int] = {}   # per agent role: last event each one has seen
         self.orders = {"text": "", "situation": "", "goal": "", "t": 0.0}
         self.last_call = time.monotonic()
@@ -328,9 +331,41 @@ class Game:
         else:
             self.events.add("system", "Game focused again")
 
+    OVERLAY_MSG = ("The Steam overlay is open over the game (the user is in Steam): input and frames are "
+                   "paused until it closes. Call wait_for_focus.")
+
+    def check_overlay_now(self) -> None:
+        """A fresh look for the Steam overlay, right before typing or clicking: keys would land in
+        Steam (a friend's chat) otherwise. The vision loop also checks ten times a second."""
+        from .steam_overlay import is_open
+
+        try:
+            if is_open(self.capture.frame(after=time.monotonic(), timeout=0.15)):
+                self.set_overlay(True)
+        except Exception:
+            pass
+        if self.overlay_open:
+            raise InputBlocked(self.OVERLAY_MSG)
+
+    def set_overlay(self, open_: bool) -> None:
+        if open_ == self.overlay_open:
+            return
+        self.overlay_open = open_
+        if open_:
+            if hasattr(self, "body"):
+                self.body.stop_all()
+            if getattr(self, "tracker", None):
+                self.tracker.stop()
+            self.input.release_all()
+            self.events.add("system", "Steam overlay opened: input and frames paused, keys released")
+        else:
+            self.events.add("system", "Steam overlay closed")
+
     def check_input(self) -> None:
         if self.paused:
             raise InputBlocked("Paused from the web UI. Wait; do not try to resume yourself.")
+        if self.overlay_open:
+            raise InputBlocked(self.OVERLAY_MSG)
         if not self.focus.focused:
             raise InputBlocked(
                 f"The game window is not focused (active: {self.focus.active_class or 'unknown'}). The user "
@@ -364,7 +399,7 @@ class Game:
         threading.Thread(target=compact.run, args=(self,), daemon=True, name="compact").start()
 
     def input_allowed(self) -> bool:
-        return not self.paused and self.focus.focused
+        return not self.paused and self.focus.focused and not self.overlay_open
 
     def model_playing(self) -> bool:
         """A model made a call recently. Instincts act only then: with no model connected the
@@ -382,7 +417,7 @@ class Game:
         while True:
             time.sleep(0.1)
             try:
-                if self.input.held and (self.paused or not self.focus.focused):
+                if self.input.held and (self.paused or not self.focus.focused or self.overlay_open):
                     self.input.release_all()
                 elif (self.input.held and not self.act_lock.locked()
                       and time.monotonic() - self.last_call > self.cfg.hold_timeout):
@@ -458,6 +493,8 @@ class Game:
 
     # observation --------------------------------------------------------------------
     def snapshot(self, after: float | None = None, record: bool = True) -> tuple[bytes, view.Projection]:
+        if self.overlay_open:   # the user's Steam (chats, friends) is on screen: never send it
+            raise InputBlocked(self.OVERLAY_MSG)
         frame = self.capture.frame(after=after, timeout=0.25)
         depth = getattr(self, "depth", None)
         space = depth.fresh() if depth else None
@@ -475,6 +512,8 @@ class Game:
 
     def status_line(self) -> str:
         foc = "focused" if self.focus.focused else "NOT FOCUSED"
+        if self.overlay_open:
+            foc = "STEAM OVERLAY OPEN (paused, no frames)"
         if self.paused:
             foc = "PAUSED"
         parts = [foc]
@@ -721,6 +760,7 @@ class Game:
                     time.sleep(max(0.0, gap / 1000 - 0.03))
             return f"fire {n}"
         if op in ("click", "rclick", "move"):
+            self.check_overlay_now()
             if len(a) >= 2:  # a position on the last image: menus, votes, popups
                 if self.model_proj is None:
                     raise ValueError("no image yet; call look first")
@@ -789,6 +829,22 @@ class Game:
             self.turn(step, 0.0, natural_turn_ms(step))  # back to the starting heading
             self.body.last_model_aim = time.monotonic()
             return f"sweep: {n - 1} frames at {', '.join(f'+{round(step * k)}°' for k in range(1, n))} (view is back where it was)"
+        if op in ("scores", "scoreboard"):
+            # hold Tab just long enough for one sharp frame of the scoreboard, then let go
+            tab = self.input.code("tab")
+            self.input.press(tab)
+            try:
+                self._sleep_checked(0.35)
+                frame = self.capture.frame(after=time.monotonic(), timeout=0.3)
+            finally:
+                self.input.release(tab)
+            data, _ = view.render_for_model(frame, max(self.cfg.image_width, 1280), self.fov,
+                                            rulers=False, quality=85)
+            snaps.append(data)
+            return ("scoreboard (image): Terrorists = alive as far as everyone knows; Missing In Action "
+                    "only shows if YOU are a Traitor (or dead): never mention who is missing or dead "
+                    "before their body is found; Confirmed Dead = bodies found; Spectators = not in "
+                    "this round. See guide('scoreboard').")
         if op == "snap":
             if len(snaps) < 6:
                 data, _ = self.snapshot(after=time.monotonic(), record=False)

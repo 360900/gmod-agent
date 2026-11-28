@@ -27,6 +27,12 @@ them gets you slain or banned. Edit this file for another server.
 - Don't kill someone you saw kill or KOS another player for a valid reason.
 - Crossfire is not RDM.
 
+## Shooting back
+
+Someone shooting at you is a valid reason to shoot back, and on this server damaging a player who
+damaged you first costs no karma. Shooting the WRONG person (someone near the shooter, or a guess)
+still costs karma and counts as RDM: shoot back only at the player you know shot you.
+
 ## KOS rules
 - A KOS needs a valid reason. Accessories or weapons alone are not one.
 - You can't KOS someone who warned a player at least 3 times for blocking before killing them,

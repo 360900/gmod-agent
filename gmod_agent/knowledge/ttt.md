@@ -10,8 +10,9 @@ secretly become **Traitors** (about 25% by default); everyone else is **Innocent
 more players some innocents become **Detectives** (about 13%), whose role is public.
 - Innocents and Detectives win by killing all Traitors, or when the timer runs out.
 - Traitors win by killing everyone who is not a Traitor.
-- Nobody knows someone died until their body is found and searched. The scoreboard lists such
-  players as "Missing in Action" until then.
+- Nobody knows someone died until their body is found and searched. Only Traitors (and the
+  dead and spectators) see such players as "Missing In Action" on the scoreboard; to everyone
+  else they still look alive.
 - Rounds have three phases. **Preparing** (30 s vanilla): no roles yet, everyone grabs weapons;
   damage doesn't count against you, but don't fight. **In progress**: roles are assigned and the
   round is live. **Round over** (30 s vanilla): the winner is announced and a round report shows.
@@ -150,6 +151,20 @@ Detective items:
   or defuse it with a Defuser. Cutting wires by hand is a gamble: one safe wire, the rest explode.
   Traitors can cut any wire on any C4 safely.
 
+## Scoreboard
+
+Hold Tab (the `scores` command takes one sharp look and lets go). Sections, top to bottom:
+- **Terrorists (n)**: players alive as far as everyone knows.
+- **Missing In Action (n)**: dead, but their body hasn't been found. ONLY Traitors (and the dead
+  and spectators) see this section. If you see it while alive, you are a Traitor: never say who
+  is missing or that someone is dead before their body is found, never act on it in a way
+  Innocents could notice (going straight to an unfound body, counting the dead out loud). That
+  knowledge is a Traitor giveaway, and Innocents can't have it.
+- **Confirmed Dead (n)**: bodies found and identified; everyone knows these.
+- **Spectators (n)**: not in this round at all (joined late, AFK, spectating by choice).
+Also per player: rank, play time, karma (higher = plays fair), score, deaths and ping. Use it to
+count who is left, see who just died (Confirmed Dead), and check names you heard.
+
 ## Karma
 
 Every player has karma (1000 max, vanilla). Damaging or killing players on your own side lowers it;
@@ -204,7 +219,7 @@ you kicked. Never shoot without a reason.
 - **Idle popup** ("moved into Spectator-only mode"): click the button that disables it, or
   open F1 > Settings and untick spectator-only.
 - **Server rules / MOTD window**: close with its X button.
-- **Scoreboard**: hold Tab. The cursor works while it is open.
+- **Scoreboard**: hold Tab (or use `scores`). The cursor works while it is open. See "Scoreboard".
 - If the mouse doesn't turn the view, a menu has the cursor. Close it (its X or Close button,
   or the key that opened it; never Esc, which opens Garry's Mod's main menu) before trying to
   look around.

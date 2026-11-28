@@ -631,6 +631,7 @@ class SpeechSystem:
 
             def before():
                 g.check_input()
+                g.check_overlay_now()   # push-to-talk into an open Steam overlay would type there
                 g.input.press(ptt)
                 time.sleep(0.2)  # the voice channel opens a moment after the key goes down
 

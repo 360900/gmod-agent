@@ -1164,6 +1164,77 @@ class RoamTest(unittest.TestCase):
         self.assertFalse(r.driving)                              # never while dead
 
 
+class ScoreboardTest(unittest.TestCase):
+    def test_scores_holds_tab_for_one_look(self):
+        g = make_game()
+        g.capture = FakeCapture()
+        out, snaps = g.run_commands("scores")
+        self.assertEqual(len(snaps), 1)
+        self.assertIn("Missing In Action", out[0])
+        self.assertNotIn(g.input.code("tab"), g.input.held)            # let go again
+
+
+def steam_overlay_frame(w=1920, h=1080, button=True):
+    """A game frame with Steam's overlay drawn the way it looks: dimmed game, and a "Back to
+    Game" close button (white X on a dark square) in the top-right corner."""
+    from PIL import ImageDraw, ImageFont
+    rng = np.random.default_rng(3)
+    im = Image.fromarray(rng.integers(20, 70, (h, w, 3), dtype=np.uint8))
+    d = ImageDraw.Draw(im)
+    s, m = round(h * 0.047), round(h * 0.018)
+    bx1, by0 = w - m, m
+    bx0, by1 = bx1 - s, by0 + s
+    try:
+        font = ImageFont.truetype("arialbd.ttf", round(h * 0.022))
+    except OSError:
+        font = ImageFont.load_default()
+    d.text((bx0 - round(h * 0.17), by0 + round(s * 0.05)), "Back to Game", font=font, fill=(255, 255, 255))
+    if button:
+        d.rectangle((bx0, by0, bx1, by1), fill=(48, 50, 54))
+        k = s * 0.3
+        for a, b in (((bx0 + k, by0 + k), (bx1 - k, by1 - k)), ((bx0 + k, by1 - k), (bx1 - k, by0 + k))):
+            d.line([a, b], fill=(235, 235, 235), width=max(2, s // 12))
+    else:   # kill-feed style text in the same corner: a lowercase x among other letters
+        d.rectangle((w - 500, 10, w - 10, 40), fill=(30, 30, 30))
+        d.text((w - 490, 12), "Rex found the body of Max", font=font, fill=(255, 255, 255))
+    return im
+
+
+class SteamOverlayTest(unittest.TestCase):
+    def test_finds_the_close_button(self):
+        from gmod_agent.steam_overlay import is_open
+        for w, h in ((1920, 1080), (1280, 720), (2560, 1440)):
+            self.assertTrue(is_open(steam_overlay_frame(w, h)), (w, h))
+        self.assertFalse(is_open(steam_overlay_frame(button=False)))   # kill feed text is no button
+        self.assertFalse(is_open(Image.new("RGB", (1920, 1080), (90, 90, 90))))
+
+    def test_everything_pauses_while_open(self):
+        g = make_game()
+        g.snapshot()
+        g.input.press(g.input.code("w"))
+        g.set_overlay(True)
+        self.assertFalse(g.input.held)                     # keys let go at once
+        self.assertFalse(g.input_allowed())
+        self.assertIn("STEAM OVERLAY", g.status_line())
+        with self.assertRaises(InputBlocked):
+            g.run_commands("walk w")
+        with self.assertRaises(InputBlocked):
+            g.snapshot()                                   # no frames of the user's Steam
+        g.set_overlay(False)
+        g.run_commands("walk w")
+        self.assertIn(g.input.code("w"), g.input.held)
+
+    def test_resumes_after_two_clear_frames(self):
+        g = make_game()
+        g.body._overlay_tick(steam_overlay_frame())
+        self.assertTrue(g.overlay_open)
+        clear = Image.new("RGB", (1920, 1080), (90, 90, 90))
+        g.body._overlay_tick(clear)
+        self.assertTrue(g.overlay_open)                    # one clear frame could be a flicker
+        g.body._overlay_tick(clear)
+        self.assertFalse(g.overlay_open)
+
+
 class KnowledgeTest(unittest.TestCase):
     def test_topics(self):
         from gmod_agent.server import knowledge

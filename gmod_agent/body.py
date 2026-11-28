@@ -236,6 +236,7 @@ class Body:
     def _vision_tick(self) -> None:
         g = self.game
         frame = g.capture.frame(timeout=0.2)
+        self._overlay_tick(frame)
         hud = read_hud(frame)
         prev = self.hud
         self.hud = hud
@@ -260,6 +261,19 @@ class Body:
                 g.events.add("instinct", "clip empty: stopped shooting and reloaded")
         self._check_blocked(frame, now)
         self._walk_assist(now)
+
+    def _overlay_tick(self, frame) -> None:
+        """The Steam overlay over the game: pause at once; resume after two clear frames."""
+        from .steam_overlay import is_open
+
+        g = self.game
+        if is_open(frame):
+            self._overlay_clear = 0
+            g.set_overlay(True)
+        elif g.overlay_open:
+            self._overlay_clear = getattr(self, "_overlay_clear", 0) + 1
+            if self._overlay_clear >= 2:
+                g.set_overlay(False)
 
     def _walk_assist(self, now: float) -> None:
         """Walking forward into a wall: steer toward the more open side in small steps, or stop

@@ -293,7 +293,10 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         return fn
 
     def snapshot(after=None):
-        data, proj = game.snapshot(after, record=record)
+        try:
+            data, proj = game.snapshot(after, record=record)
+        except InputBlocked:
+            return None, None   # the Steam overlay is open: no picture of it goes out
         if not record:
             own_frame["frame"] = game.capture.frame(timeout=0.1)
             own_frame["proj"] = proj
@@ -446,6 +449,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
 
         def run():
             game.check_input()
+            game.check_overlay_now()   # typing into an open Steam overlay would message a friend
             with game.act_lock:
                 game.input.release_all()
                 game.input.tap(game.input.code("u" if team else "y"), 0.04)
@@ -509,7 +513,8 @@ def build(game: Game, role: str = "solo") -> MCPServer:
 
         def wait():
             while time.monotonic() < deadline:
-                if game.focus.wait_focused(min(1.0, deadline - time.monotonic())) and not game.paused:
+                if (game.focus.wait_focused(min(1.0, deadline - time.monotonic())) and not game.paused
+                        and not game.overlay_open):
                     return True
                 time.sleep(0.2)
             return False
