@@ -24,7 +24,22 @@ from .audio import RATE, HOP, Analyzer  # noqa: F401  (re-exported for game.py)
 
 log = logging.getLogger(__name__)
 
-CABLE_PATTERN = r"CABLE Input|^Line \d+ \(Virtual Audio Cable\)|VoiceMeeter Input"
+# soundcard initializes COM when imported and treats "already initialized" as an error, so it
+# must be imported here, on the main thread, before any thread of ours calls CoInitializeEx.
+try:
+    import soundcard  # noqa: F401
+    _SC_ERROR: Exception | None = None
+except Exception as _exc:  # no audio stack: listening and voice report it when started
+    _SC_ERROR = _exc
+
+
+def _sc():
+    """The soundcard module (looked up each time, so tests can swap in a fake), or None."""
+    import sys
+
+    return sys.modules.get("soundcard")
+
+CABLE_PATTERN = r"Dummy Output \(Voicemod\)|CABLE Input|^Line \d+ \(Virtual Audio Cable\)|VoiceMeeter Input"
 
 
 def _com_init() -> None:
@@ -73,8 +88,6 @@ class Listener:
         _com_init()
         import warnings
 
-        import soundcard as sc
-
         try:  # a loopback stream warns about a "data discontinuity" on every lost block
             from soundcard.mediafoundation import SoundcardRuntimeWarning
 
@@ -84,6 +97,9 @@ class Listener:
 
         while not self._stop.is_set():
             try:
+                sc = _sc()
+                if sc is None:
+                    raise RuntimeError(f"soundcard unavailable: {_SC_ERROR}")
                 spk = sc.get_speaker(self.device) if self.device else sc.default_speaker()
                 mic = sc.get_microphone(spk.id, include_loopback=True)  # its loopback shares the id
                 log.info("Listening to %s (loopback)", spk.name)
@@ -110,11 +126,26 @@ class Listener:
         self._stop.set()
 
 
-def find_cable(pattern: str = CABLE_PATTERN):
-    import soundcard as sc
+def _family(name: str) -> str:
+    """The driver part of a device name: "Microphone (Voicemod)" -> "voicemod"."""
+    m = re.search(r"\(([^()]*)\)\s*$", name)
+    return (m.group(1) if m else name).strip().lower()
 
+
+def find_cable(pattern: str = CABLE_PATTERN):
+    """The playback device that feeds the default microphone (so the game, Discord and the
+    user's own voice all share it), else the first virtual cable found."""
+    sc = _sc()
     rx = re.compile(pattern, re.I)
-    return next((s for s in sc.all_speakers() if rx.search(s.name)), None)
+    candidates = [s for s in sc.all_speakers() if rx.search(s.name)]
+    try:
+        fam = _family(sc.default_microphone().name)
+        same = [s for s in candidates if _family(s.name) == fam]
+        if same:
+            return same[0]
+    except Exception:
+        pass
+    return candidates[0] if candidates else None
 
 
 def _play_out(device, data: np.ndarray, rate: int) -> None:
@@ -142,9 +173,9 @@ class Speaker:
         self._lock = threading.Lock()
 
     def start(self) -> None:
-        _com_init()
-        import soundcard as sc
-
+        sc = _sc()
+        if sc is None:
+            raise RuntimeError(f"soundcard unavailable: {_SC_ERROR}")
         self.cable = sc.get_speaker(self.device) if self.device else find_cable()
         if self.cable is None:
             raise RuntimeError("no virtual audio cable found (install VB-CABLE, or pass --voice-device)")
@@ -157,8 +188,6 @@ class Speaker:
     def play(self, samples: np.ndarray, rate: int, before: Callable[[], None] | None = None,
              after: Callable[[], None] | None = None) -> float:
         _com_init()
-        import soundcard as sc
-
         if rate != self.rate:
             n = int(len(samples) * self.rate / rate)
             samples = np.interp(np.linspace(0, len(samples) - 1, n), np.arange(len(samples)), samples)
@@ -173,7 +202,7 @@ class Speaker:
                 self.listener.muted_until = time.monotonic() + dur + 0.3
             threads = []
             if self.monitor:
-                spk = sc.default_speaker()
+                spk = _sc().default_speaker()
                 threads.append(threading.Thread(target=_play_out, args=(spk, data, self.rate), daemon=True))
             for t in threads:
                 t.start()

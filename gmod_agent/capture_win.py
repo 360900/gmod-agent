@@ -127,9 +127,14 @@ class WindowCapture:
             self.width, self.height = rect[2], rect[3]
         log.info("Game window: %s %r, %dx%d", winutil.identity(hwnd), winutil.caption(hwnd),
                  self.width, self.height)
-        self._grabber = self._make_grabber()
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="capture")
+        # The grabber is made on the capture thread: dxcam's COM setup (single-threaded) must not
+        # meet the multithreaded COM that the audio library already set up on the main thread.
+        ready = threading.Event()
+        self._thread = threading.Thread(target=self._loop, args=(ready,), daemon=True, name="capture")
         self._thread.start()
+        ready.wait(15)
+        if getattr(self, "_grabber", None) is None:
+            raise PortalError("no screen capture backend works (install dxcam or mss)")
         try:
             self.frame(timeout=3.0)
             seq, t0 = self._seq, time.monotonic()
@@ -149,7 +154,14 @@ class WindowCapture:
                 log.info("%s capture unavailable: %s", cls.name, exc)
         raise PortalError("no screen capture backend works (install dxcam or mss)")
 
-    def _loop(self) -> None:
+    def _loop(self, ready: threading.Event) -> None:
+        try:
+            self._grabber = self._make_grabber()
+        except PortalError:
+            self._grabber = None
+            return
+        finally:
+            ready.set()
         period = 1.0 / self.MAX_FPS
         fails = 0
         while not self._stop.is_set():

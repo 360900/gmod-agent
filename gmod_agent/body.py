@@ -238,7 +238,10 @@ class Body:
             time.sleep(0.1)
             try:
                 self._vision_tick()
-            except Exception:
+            except Exception as exc:
+                if type(exc).__name__ == "PortalError":  # no frame (game not in front): nothing to see
+                    time.sleep(0.4)
+                    continue
                 log.exception("vision tick")
 
     def _vision_tick(self) -> None:

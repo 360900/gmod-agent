@@ -332,6 +332,7 @@ class SpeechSystem:
     def __init__(self, game):
         self.game = game
         self.tagger = self.transcriber = self.voice = None
+        self.rvc = None  # optional voice conversion (Applio), see rvc.py
         self.library = None
         self.model = None
         self.speaking = False
@@ -365,6 +366,14 @@ class SpeechSystem:
                 log.exception("transcriber unavailable")
                 g.events.add("system", f"Voice chat transcription unavailable: {exc}")
         if g.speaker is not None:
+            if getattr(g.cfg, "rvc_model", None):
+                try:
+                    from .rvc import Converter
+
+                    self.rvc = Converter(g.cfg.rvc_model, g.cfg.rvc_pitch)
+                except Exception as exc:
+                    log.warning("voice conversion unavailable: %s", exc)
+                    g.events.add("system", f"Voice conversion unavailable: {exc}")
             try:
                 self.voice = Voice(g.cfg.voice)
                 self.voice.synth("Ready.")  # warm up (the GPU's first run takes most of a second)
@@ -437,6 +446,11 @@ class SpeechSystem:
             except Exception:
                 log.exception("TTS failed")
                 continue
+            if self.rvc is not None and self.rvc.ready:
+                try:
+                    samples, rate = self.rvc.convert(samples, rate)
+                except Exception as exc:
+                    log.warning("voice conversion failed, speaking unconverted: %s", exc)
 
             def before():
                 g.check_input()
@@ -457,7 +471,8 @@ class SpeechSystem:
                 self.speaking = False
 
     def stop(self) -> None:
-        pass
+        if self.rvc is not None:
+            self.rvc.stop()
 
 
 def attach(game) -> None:

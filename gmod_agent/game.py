@@ -46,6 +46,8 @@ class Config:
     ptt_key: str = "x"
     keyboard_layout: str | None = None  # e.g. "de" or "fr(azerty)"; detected when None
     voice_device: str | None = None     # Windows: playback device for the voice (a virtual cable)
+    rvc_model: str | None = None        # Applio voice model name or .pth: converts the TTS voice
+    rvc_pitch: int = 0                  # semitones for the voice conversion
     focus_guard: bool = True
     listen: bool = True
     speak: bool = True

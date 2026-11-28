@@ -19,8 +19,13 @@ python -m venv .venv
 ```
 
 - Sound is captured from the default output device, so other apps playing on it are heard too.
-- Talking needs a virtual audio cable (VB-CABLE or Virtual Audio Cable) with its recording side
-  set as the default microphone; `--voice-device` picks another playback device.
+- Talking plays into the virtual device that feeds your default microphone: Voicemod ("Dummy
+  Output (Voicemod)"), VB-CABLE or Virtual Audio Cable. With Voicemod you and the model share
+  the mic. `--voice-device` picks another playback device.
+- `--rvc-model <name>` converts the voice with an [Applio](https://github.com/IAHispano/Applio)
+  model (a name under Applio's `logs` folder, or a `.pth`; `--rvc-pitch` shifts it, `none` turns
+  it off). It runs in Applio's own Python on the GPU, under a second per line after a ~1 min
+  warm-up; set `APPLIO_DIR` if Applio isn't in `%LOCALAPPDATA%\Applio`.
 - The floating overlay is Linux-only; use the web UI.
 
 ## Linux requirements
