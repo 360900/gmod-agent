@@ -364,6 +364,11 @@ class MapNav:
                     return {"safe_dist": safe, "reason": "hazard", "drop": None, "lethal": True}
                 if colstart[c + 1] > colstart[c] or bool(self.V.solid(edge).any()):
                     return {"safe_dist": safe, "reason": "wall", "drop": None, "lethal": False}
+                # floor right under it, just no room for the whole box (a corridor one grid cell
+                # wide, the foot of a wall): too tight, not open air
+                under = np.array([[qx, qy, cur_z - d] for d in (4.0, 12.0, 20.0)])
+                if bool(self.V.solid(under).any()):
+                    return {"safe_dist": safe, "reason": "wall", "drop": None, "lethal": False}
                 return {"safe_dist": safe, "reason": "void", "drop": None, "lethal": True}
             if cur_z - bz > NG.STEP + 0.5:
                 h = cur_z - bz
