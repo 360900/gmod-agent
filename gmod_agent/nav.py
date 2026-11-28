@@ -252,6 +252,13 @@ class Navigator:
         goal["tries"] += 1
         if goal["tries"] > MAX_TRIES:
             return self.stop("stuck, gave up; look and pick another way")
+        if goal["tries"] == 1 and not g.fighting():
+            # Often it's a ledge, a crate or a fence: first try jumping over it, still walking.
+            g.body.walk(["w"], 700)
+            g.body.crouch_jump(500)
+            goal["walk_t"] = time.monotonic()
+            g.events.add("instinct", "goto: stuck, jumped forward")
+            return
         depth = getattr(g, "depth", None)
         space = depth.fresh() if depth else None
         side = 1.0 if not space or space[3] + space[4] < space[0] + space[1] else -1.0

@@ -475,6 +475,12 @@ class NavigatorTest(unittest.TestCase):
         self.assertFalse(nav.active)
         self.assertNotIn(w, g.input.held)
         nav.goal = None
+        g.run_commands(f"goto {x} {g.model_proj.height / 2}; tap space")   # jumping keeps the drive
+        self.assertTrue(nav.active)
+        nav._unstick(nav.goal)                                             # stuck: first a jump
+        self.assertIn(g.input.code("space"), g.input.taps)
+        self.assertTrue(any("jumped forward" in e.text for e in g.events.since(0)))
+        nav.goal = None
         g.run_commands(f"goto {x} {g.model_proj.height / 2}; aim 10")   # aiming by hand takes over
         self.assertFalse(nav.active)
 

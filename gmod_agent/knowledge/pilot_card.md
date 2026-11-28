@@ -26,6 +26,8 @@ only for a Traitor's witness check.
   Doors can swing toward you, so step back if one is stuck. Traitor traps are buttons too.
 - Ladders: `aimat` the middle of the ladder, walk into it with w, then look up (`aim 0 40`) and
   hold w to climb (look down to go down); jump (space) to get off at the top.
+- Jumping is your call during a goto: add `tap space` (crouch jump) when a ledge, fence, crate
+  or gap is ahead; the drive goes on.
 - Stairs and ramps: just walk; ledges, crates, fences and windows: `walk w+space 900` (every jump
   is a crouch jump that lifts your legs; in a fight it's a plain jump, as the server requires).
   Vents and low gaps: hold ctrl while walking (`walk w+ctrl 1500`).

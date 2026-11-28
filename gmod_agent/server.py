@@ -136,6 +136,9 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
   weapon): a local navigator drives there continuously, steering around obstacles and opening
   doors, and stops on arrival, when stuck or hit (see the events). A new goto re-targets it
   without stopping: give goto again every turn on the best target in the new frame.
+- Jumping is your call: the navigator can't see ledges, fences, crates or gaps, you can. Add
+  `tap space` (a crouch jump) to the same call when the way ahead needs it, e.g. `goto 400 230;
+  tap space`; it jumps without stopping the drive. Stuck, the navigator tries one jump itself.
 - E (`tap e`, aimed at it) uses things: doors, buttons and switches, elevators, bodies (search),
   health stations. Look for what can be used; traitor traps are buttons too, careful.
 - Be active and do things yourself: explore, go into buildings and houses, open doors (aim at
