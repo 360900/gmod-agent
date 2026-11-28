@@ -116,6 +116,8 @@ class Body:
         self._assist_turned = 0.0      # how far walk assist turned during the current walk
         self._assist_logged = 0.0
         self.in_round = False          # a role was shown since the last round boundary
+        self.dead = False              # died this round: out until the next one
+        self._no_hp_since: float | None = None
         self.last_round_boundary = 0.0
 
     # background actions -------------------------------------------------------------
@@ -260,6 +262,7 @@ class Body:
             self._on_hit()
         if hud.hp == 0 and prev.hp:
             self.stop_all()
+        self._dead_tick(hud, prev, now)
         # clip ran dry while shooting: stop and reload, like anyone would
         if (self.instincts and self.shooting and g.model_playing()
                 and hud.ammo is not None and hud.ammo <= 0.01):
@@ -308,6 +311,20 @@ class Body:
             side = "left" if step < 0 else "right"
             g.events.add("instinct", f"wall ahead: steering {side} toward open space"
                          + ("" if min(left_open, right_open) < NEAR else " (tight)"))
+
+    def _dead_tick(self, hud: Hud, prev: Hud, now: float) -> None:
+        """Dead: the health bar hits 0, or stays gone during a round (spectators have none), or
+        the world turns grey (ghost deathmatch). Alive again once a real health bar shows up."""
+        self._no_hp_since = (self._no_hp_since or now) if hud.hp is None else None
+        gone = self._no_hp_since is not None and now - self._no_hp_since > 4 and self.in_round
+        if not self.dead and (hud.hp == 0 or hud.role == "ghost" or gone):
+            self.dead = True
+            self.stop_all()
+            self.game.events.add("status", "You died: you're out until the next round. Wait quietly; "
+                                           "don't talk about the round (the living can't hear you, and ghosting is banned).")
+        elif self.dead and hud.hp and hud.role not in ("ghost", None):
+            self.dead = False
+            self.game.events.add("status", "You're alive again (new round).")
 
     def _round_tick(self, role: str | None, now: float) -> None:
         """Round boundary: the grey "no active round" box (round over, then preparing) after a

@@ -39,4 +39,6 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
    block mouse look: read them, then `click x y` or close them.
 13. Save anything worth knowing in later rounds with `remember` (who plays fair, who RDMs, what
    worked). Your context is compacted when each round ends; notes survive it.
-14. If a tool says BLOCKED, call `wait_for_focus`, and keep calling it until it says you can continue. Never stop playing.
+14. When the status line says DEAD you're out of this round: only call `wait_for` (timeout 15)
+   until the next round. Don't talk about the round; the living can't hear you.
+15. If a tool says BLOCKED, call `wait_for_focus`, and keep calling it until it says you can continue. Never stop playing.

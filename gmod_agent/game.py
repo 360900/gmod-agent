@@ -333,6 +333,7 @@ class Game:
         """Called by the HUD loop when a round ends: compact the model's context so every round
         starts lean; notes carry over."""
         self.round_no += 1
+        self.body.dead = False
         self.events.add("status", "Round over: next round starts soon. Context will be compacted; "
                                   "anything worth keeping should be saved with remember().")
         from . import compact
@@ -424,6 +425,8 @@ class Game:
         if self.paused:
             foc = "PAUSED"
         parts = [foc]
+        if hasattr(self, "body") and self.body.dead:
+            parts.append("DEAD: out until the next round, just wait_for")
         hud = self.body.hud.text() if hasattr(self, "body") else ""
         if hud:
             parts.append(hud)

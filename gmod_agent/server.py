@@ -93,6 +93,10 @@ or close it (its X button, Esc, or the key that opened it). See guide('menus').
 If a tool says the game is not focused or paused, the user is taking a break: stop acting and
 call wait_for_focus.
 
+When the status line says DEAD you are out of this round: just call `wait_for` (timeout 15)
+until the next round starts. No orders beyond "wait", no talk about the round, no questions about
+who killed whom: the living can't hear you, and ghosting is banned.
+
 {ACTIONS_HELP}
 """
 
@@ -133,6 +137,8 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
 - A local fast loop faces the shooter when you're hit and reloads; it never turns toward
   sounds, you decide that from the digest. Trust the newest frame. Menus or popups block mouse look: close them (`tap esc` or `click x y`).
 - If a tool says BLOCKED, call wait_for_focus and keep calling it. `guide(topic)` has details.
+- When the status line says DEAD, you're out of this round: only call `wait_for` (timeout 15)
+  until it's gone. Ignore orders until then.
 
 {{PILOT_CARD}}
 
@@ -169,6 +175,10 @@ filled (after a number key, the weapon list at the bottom right shows what it ca
 next room) or a person to go to, never "wait" or "look around" for long. Have the pilot do things
 itself instead of asking others: ID every body you see (go to it, look at it, E), check buildings
 and rooms, investigate gunshots and screams.
+
+When the status line says DEAD you are out of this round: just call `wait_for` (timeout 15)
+until the next round starts. No orders beyond "wait", no talk about the round, no questions about
+who killed whom: the living can't hear you, and ghosting is banned.
 
 You do the talking: `say` (voice, team=true for Traitors only) and `chat`. Be a social, friendly
 regular who uses voice a lot. Conversation comes first: the VOICE CHAT section of each result is
@@ -322,6 +332,12 @@ def build(game: Game, role: str = "solo") -> MCPServer:
 
     spoke = {"say": 0.0, "chat": 0.0}
 
+    def dead_silence() -> str | None:
+        """Dead players only reach other dead players, and talking about the round is ghosting."""
+        if game.body.dead:
+            return "Not sent: you're dead. Wait quietly with wait_for until the next round starts."
+        return None
+
     def too_soon(kind: str) -> str | None:
         """The server bans chat and mic spam: one voice line per 15 s, one chat line per 20 s."""
         gap = SAY_GAP if kind == "say" else CHAT_GAP
@@ -343,7 +359,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             game.check_input()
         except InputBlocked as exc:
             return blocked(exc)
-        if refusal := too_soon("say"):
+        if refusal := dead_silence() or too_soon("say"):
             return [refusal]
         game.speech.say(text, team)
         return result([f"speaking{' to Traitors' if team else ''}: {text}"], None)
@@ -352,7 +368,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
     async def chat(text: str, team: bool = False) -> list:
         """Type a message in text chat (team=true for team/traitor chat). At most one per 20 s."""
         text = text.replace("\n", " ")[:200]
-        if refusal := too_soon("chat"):
+        if refusal := dead_silence() or too_soon("chat"):
             return [refusal]
 
         def run():

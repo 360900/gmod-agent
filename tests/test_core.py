@@ -903,6 +903,41 @@ class VoiceChatDigestTest(unittest.TestCase):
         self.assertNotIn("VOICE CHAT", g.digest(who="pilot"))
 
 
+class DeadTest(unittest.TestCase):
+    def test_dead_until_the_next_round(self):
+        from gmod_agent.body import Hud
+
+        g = make_game()
+        b = g.body
+        b.in_round = True
+        alive = Hud(role="innocent", hp=80, ammo=1.0, t=1)
+        b._dead_tick(Hud(role="innocent", hp=0, t=2), alive, 10.0)
+        self.assertTrue(b.dead)
+        self.assertIn("DEAD", g.status_line())
+        b._dead_tick(Hud(role="ghost", hp=100, t=3), alive, 11.0)   # ghost deathmatch is still dead
+        self.assertTrue(b.dead)
+        b._dead_tick(Hud(role="innocent", hp=100, t=4), alive, 12.0)  # a real health bar again
+        self.assertFalse(b.dead)
+        for t in (20.0, 22.0, 25.0):   # no health bar for a while during a round: spectating
+            b._dead_tick(Hud(t=t), alive, t)
+        self.assertTrue(b.dead)
+
+    def test_no_talking_while_dead(self):
+        import anyio
+        from mcp import Client
+
+        from gmod_agent.server import build
+
+        g = make_game()
+        g.body.dead = True
+
+        async def run():
+            async with Client(build(g, "strategist")) as c:
+                return (await c.call_tool("chat", {"text": "who killed Bob?"})).content[0].text
+
+        self.assertIn("you're dead", anyio.run(run))
+
+
 class TurnTakingTest(unittest.TestCase):
     def test_waits_for_others_to_finish(self):
         from gmod_agent.speech import SpeechSystem
