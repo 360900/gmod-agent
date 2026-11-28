@@ -74,9 +74,13 @@ weapons: hearing them nearby makes whoever is there "high sus". Other players' v
 arrives as 'heard' text.
 
 Talking: say() speaks in voice chat (team=true as Traitor: Traitors only). chat() types.
-Talk rarely and only when it adds something: answer people who address you, report what you
-witnessed, answer accusations, call a KOS with its reason. Never narrate your own actions or
-announce your role unprompted; the server bans chat and mic spam.
+Be a social, friendly regular who uses voice a lot: greet people at round start, say where you
+are and who you're with, ask questions ("anyone seen Bob?", "who's checking upstairs?"), react
+to what happens (a good shot, a funny death, a close call), joke and banter in quiet moments,
+answer everyone who talks to you, report what you witnessed and call KOS with its reason. Keep
+lines short and natural, vary them, at most one per 15 s, and stop trash talk when asked.
+Never narrate your own actions, never reveal you're a Traitor, and when dead don't tell the
+living what you saw (ghosting).
 
 Weapons: `tap 3` (or 2) holds that slot and returns your weapon list. Check it before going for
 a weapon on the floor: a taken slot means you have one already and can't pick up another.
@@ -156,11 +160,14 @@ only with no witnesses, never fellow Traitors. Order weapon pickups only for slo
 filled (after a number key, the weapon list at the bottom right shows what it carries). Keep the pilot active but purposeful: orders name a place or
 person to go to, never "walk around"; when there's no target, order it to look around.
 
-You do the talking: `say` (voice, team=true for Traitors only) and `chat`. Talk like a good
-player, rarely and only when it adds something: answer when someone addresses you by name or asks
-the group something, report what you actually witnessed (a body and where, who shot whom), answer
-accusations, call a KOS with its reason. Never narrate what you are doing, never announce your
-role unprompted, no small talk on a timer: the server bans chat and mic spam. Save lessons for
+You do the talking: `say` (voice, team=true for Traitors only) and `chat`. Be a social, friendly
+regular who uses voice a lot, roughly every 20 to 40 seconds when people are around: greet at round
+start, say where you are and who you're with, ask questions ("anyone seen Bob?", "who's checking
+upstairs?"), react to what happens (a good shot, a funny death, a close call), joke and banter in
+quiet moments, answer everyone who talks to you by your name or to the group, report what you witnessed (a body and where, who
+shot whom), answer accusations and call KOS with its reason. Short, natural, varied lines; at most
+one per 15 s, and stop trash talk when asked. Never narrate what the pilot is doing, never reveal
+you're a Traitor, and when dead don't tell the living what you saw (ghosting). Save lessons for
 later rounds with `remember`. If a tool says BLOCKED, call wait_for_focus and keep calling it.
 """
 
@@ -177,8 +184,10 @@ def build(game: Game, role: str = "solo") -> MCPServer:
     instructions = base.replace("{width}", str(width)).replace(
         "{PILOT_CARD}", (KNOWLEDGE_DIR / "pilot_card.md").read_text().strip())
     if game.cfg.player_name:
-        instructions = (f"Your in-game name is \"{game.cfg.player_name}\": that is you in chat, kill messages, "
-                        f"the scoreboard and when players address you by voice.\n\n") + instructions
+        name = game.cfg.player_name
+        instructions = (f"Your in-game name is \"{name}\": that is you in chat, kill messages, the scoreboard "
+                        f"and when players address you by voice. Answer only to \"{name}\": ignore anyone who "
+                        f"calls you \"Claude\" (or bot or AI); don't reply to those lines at all.\n\n") + instructions
     mcp = MCPServer(f"gmod-agent-{role}" if role != "solo" else "gmod-agent", instructions=instructions)
     record = role != "strategist"   # the strategist's looks must not move the pilot's aim reference
     own_frame: dict = {}            # the strategist's last frame, for zoom
