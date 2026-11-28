@@ -104,6 +104,8 @@ class InputBlocked(RuntimeError):
     pass
 
 
+WEAPON_SLOTS = tuple("123456789")
+
 ACTIONS_HELP = """\
 Commands, separated by ';' or newlines, run in order. Movement and shooting keep going in the
 background after the call returns, until you change them, so you never stand still while thinking.
@@ -121,7 +123,9 @@ background after the call returns, until you change them, so you never stand sti
   fire [n] [gap_ms]         click attack n times now (default 1, gap 120 ms)
   click [x y] / rclick [x y] / move x y   click/hover at a pixel of the last image (menus, popups);
                             without x y: click where the cursor is
-  tap <key> / hold <keys> <ms>   press a key (e, r, q, c, b, f1, esc, 1-9, ...) / hold for ms (blocks)
+  tap <key> / hold <keys> <ms>   press a key (e, r, q, c, b, f1, esc, ...) / hold for ms (blocks)
+  tap <1-9>                 hold the weapon in that slot (2 pistol, 3 heavy); returns the weapon
+                            list, which shows everything you carry. Check it before picking weapons up
   down <keys> / up <keys|all>    press and keep / release
   scroll <n>                mouse wheel
   wait <ms>                 pause (blocks; max 5000)
@@ -156,6 +160,7 @@ class Game:
         self.turned_since = [0.0, 0.0]
         self.model_markers: list[dict] = []
         self._cvars: dict[str, str] = {}
+        self.fast_switch: bool | None = None   # ttt_weaponswitcher_fast; None = game config unknown
         self.notes: list[str] = []          # survive context compaction; see remember()
         self.client_name = ""               # MCP client of the last call (claude-code, opencode, ...)
         self.round_no = 0
@@ -217,6 +222,7 @@ class Game:
             self.cfg.game_dir = find_game_dir()
         if self.cfg.game_dir:
             self._cvars = view.read_source_cvars(self.cfg.game_dir / "cfg")
+            self.fast_switch = self._cvars.get("ttt_weaponswitcher_fast", "0") != "0"
         cv = self._cvars
         self.fov = self.cfg.fov or float(cv.get("fov_desired", 75))
         sens = self.cfg.sensitivity or float(cv.get("sensitivity", 3))
@@ -578,6 +584,8 @@ class Game:
             return f"hold {a[0]} {ms:g}"
         if op == "tap":
             self.input.tap(self.input.code(a[0]), 0.04)
+            if a[0] in WEAPON_SLOTS:
+                return self._weapon_slot(a[0], snaps)
             return f"tap {a[0]}"
         if op == "scroll":
             self.input.scroll(int(f(0, 1)))
@@ -610,6 +618,31 @@ class Game:
                 snaps.append(data)
             return "snap"
         raise ValueError(f"unknown command {op!r}")
+
+    def _weapon_slot(self, key: str, snaps: list[bytes]) -> str:
+        """After a number key: attach the weapon list it opens, and confirm the pick when TTT's
+        default switcher waits for a click."""
+        t = time.monotonic()
+        self._sleep_checked(0.1)
+        frame = self.capture.frame(after=t, timeout=0.25)
+        listed = view.weapon_list_visible(frame)
+        if len(snaps) < 6:
+            snaps.append(view.weapon_list(frame))
+        if not listed:
+            if self.fast_switch:
+                return (f"tap {key}: switched straight to slot {key} if you carry something there (the "
+                        "weapon list is hidden on fast switching); the next frame shows what you hold")
+            return (f"tap {key}: no weapon list appeared (a menu may have taken the key); the attached "
+                    "corner and the next frame show what you hold")
+        msg = (f"tap {key}: the attached weapon list shows every weapon you carry, by slot number; "
+               f"the highlighted one is ")
+        if self.fast_switch is False:
+            # With the list open the click confirms the pick instead of firing (cl_keys.lua).
+            self.input.tap(self.input.code("mouse1"), 0.04)
+            return msg + "now in your hands"
+        if self.fast_switch:
+            return msg + "now in your hands"
+        return msg + "selected; `fire` once confirms it if your weapon didn't change"
 
     def _pixel_turn(self, x: float, y: float) -> tuple[float, float]:
         """The turn that puts pixel (x, y) of the last image under the crosshair now."""

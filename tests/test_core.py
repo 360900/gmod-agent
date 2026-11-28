@@ -229,6 +229,35 @@ class CommandTest(unittest.TestCase):
         self.assertIn("error", lines[0])
         self.assertEqual(g.input.turns, [])
 
+    def test_number_keys_show_the_weapon_list(self):
+        from PIL import ImageDraw
+
+        def scene(listed: bool):
+            img = Image.new("RGB", (2560, 1440), (200, 190, 170))
+            if listed:  # two bars as cl_wepswitch.lua draws them, the bottom one highlighted
+                d = ImageDraw.Draw(img)
+                for k, y in enumerate((1440 - 60, 1440 - 30)):
+                    d.rectangle((2560 - 300, y - 18, 2560 - 15, y + 10), fill=(20, 20, 20))
+                    d.rectangle((2560 - 316, y - 18, 2560 - 301, y + 10), fill=(55, 170, 50))
+                    d.text((2560 - 316, y - 11), str(k + 2), fill=(255, 255, 255), font_size=22)
+                    d.text((2560 - 270, y - 11), "Pistol", fill=(255, 255, 255), font_size=22)
+            return img
+
+        self.assertTrue(view.weapon_list_visible(scene(True)))
+        self.assertFalse(view.weapon_list_visible(scene(False)))
+        self.assertFalse(view.weapon_list_visible(Image.new("RGB", (2560, 1440), (15, 15, 15))))
+        mouse1 = FakeInput().code("mouse1")
+        for fast, listed, clicks in ((False, True, 1), (True, True, 0), (False, False, 0), (None, True, 0)):
+            g = make_game()
+            g.fast_switch = fast
+            g.capture.frame = lambda after=None, timeout=1.0, img=scene(listed): img
+            lines, snaps = g.run_commands("tap 3")
+            self.assertEqual(g.input.taps.count(mouse1), clicks, (fast, listed))
+            self.assertEqual(len(snaps), 1)
+            self.assertIn("weapon list" if listed else "no weapon list", lines[0])
+        lines, snaps = make_game().run_commands("tap e")
+        self.assertEqual((lines, snaps), (["tap e"], []))
+
     def test_unfocused_blocks(self):
         g = make_game()
         g.focus = type("F", (), {"focused": False, "active_class": "konsole", "backend": "fake"})()

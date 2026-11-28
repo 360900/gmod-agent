@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -62,9 +63,9 @@ class Projection:
 
 
 def read_source_cvars(cfg_dir: Path) -> dict[str, str]:
-    """Read cvars from config.cfg and autoexec.cfg (later files win)."""
+    """Read cvars from client.vdf (Lua convars), config.cfg and autoexec.cfg (later files win)."""
     cvars: dict[str, str] = {}
-    for name in ("config.cfg", "autoexec.cfg"):
+    for name in ("client.vdf", "config.cfg", "autoexec.cfg"):
         path = cfg_dir / name
         if not path.exists():
             continue
@@ -151,6 +152,36 @@ def crop_zoom(frame: Image.Image, cx: float, cy: float, factor: float, out_width
     top = min(max(0, fy - h / 2), frame.height - h)
     img = frame.crop((round(left), round(top), round(left + w), round(top + h)))
     img = img.resize((out_width, round(out_width * h / w)), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
+
+
+# TTT's weapon switcher (cl_wepswitch.lua): one 28 px bar per weapon, 30 px apart, stacked up
+# from 20 px above the bottom edge, x from 324 to 15 px left of the right edge. A role-coloured
+# tip on the left, the rest near-black.
+WEAPON_LIST_W, WEAPON_LIST_H = 340, 300
+
+
+def weapon_list_visible(frame: Image.Image) -> bool:
+    """Whether TTT's weapon list is on screen: the bottom bar's dark body and coloured tip."""
+    w, h = frame.size
+    if w < 400 or h < 200:
+        return False
+    px = np.asarray(frame.crop((w - 324, h - 48, w - 15, h - 20)), np.int16)
+    top = px[1:4]                   # the bar's top padding: above the slot number and name
+    body = top[:, 34:284]
+    dark = (body.max(-1) < 80) & ((body.max(-1) - body.min(-1)) < 20)
+    tip = top[:, 10:22].reshape(-1, 3).mean(0)
+    return dark.mean() > 0.9 and tip.max() - tip.min() > 40
+
+
+def weapon_list(frame: Image.Image, scale: float = 1.5, quality: int = 85) -> bytes:
+    """The bottom-right corner where TTT lists the weapons you carry, enlarged to be readable."""
+    w, h = frame.size
+    box = (max(0, w - WEAPON_LIST_W), max(0, h - WEAPON_LIST_H), w, h)
+    img = frame.crop(box)
+    img = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=quality)
     return buf.getvalue()

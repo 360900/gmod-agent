@@ -52,7 +52,7 @@ Traitors. Detectives gain credits whenever a Traitor dies.
 | R | reload |
 | E | use: open doors, press map buttons (traitor traps), search bodies, pick up some items |
 | Alt + E | search a body covertly, without confirming the death (useful for Traitors) |
-| 1-9 / mouse wheel | weapon slots / cycle weapons (wheel shows a selector; Mouse1 confirms) |
+| 1-9 / mouse wheel | weapon slots / cycle weapons; both open the weapon list (by default Mouse1 confirms the pick; `tap 1-9` does that for you) |
 | Q | drop the current weapon (to swap for another one on the floor) |
 | Z | drop ammo for the current weapon |
 | V | switch between equipment items |
@@ -70,7 +70,8 @@ Traitors. Detectives gain credits whenever a Traitor dies.
 - Bottom left: role box (Innocent green / Traitor red / Detective blue / grey while Preparing or
   when the round is over), round timer with HASTE MODE or OVERTIME above it, health bar (red)
   and ammo bar (yellow, clip + reserve).
-- Bottom right: weapon list by slot; the highlighted entry is in your hands.
+- Bottom right: weapon list by slot, shown for a few seconds after a number key or the mouse wheel;
+  the highlighted entry is in your hands.
 - Top right: game messages (body found and their role, round events). Red messages are for
   Traitors or Detectives and are important.
 - Looking at a player shows their name, health (Healthy/Hurt/Wounded/Badly Wounded/Near Death),
@@ -81,7 +82,9 @@ Traitors. Detectives gain credits whenever a Traitor dies.
 
 Slots: 1 crowbar (melee; its secondary fire pushes players), 2 pistols, 3 heavy weapons,
 4 grenades, 5 Magneto-stick (carry props and bodies), 6-8 equipment. You can hold one weapon
-per slot; walk over a weapon to pick it up, or press Q to drop yours first.
+per slot; walking over a weapon picks it up only if that slot is free (press Q to drop yours
+first). Before going for a weapon, check what you carry: `tap 3` (or 2) holds that slot and shows
+your weapon list. Already have one there? Leave the floor weapon alone.
 
 | Weapon | Slot | Damage | Clip | Notes |
 |---|---|---|---|---|
@@ -164,7 +167,8 @@ you kicked. Never shoot without a reason.
 
 ## What to do
 
-- **Preparing**: get a primary (slot 3) and a pistol, plus ammo if you see some. Don't shoot anyone.
+- **Preparing**: get a primary (slot 3) and a pistol, plus ammo if you see some; `tap 3` and `tap 2`
+  first to see whether you already have them. Don't shoot anyone.
   Note who is near you.
 - **Round start**: check the role box. As Traitor, read the teammate list in the popup and plan.
   As Detective, buy items (C).

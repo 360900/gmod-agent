@@ -28,6 +28,8 @@ only for a Traitor's witness check.
 - Blocked or the view barely changes: stop, turn, and try another way.
 When something doesn't work, assume YOU did it wrong (aim, angle, timing, wrong key), not that the
 game is broken. Try a different approach; don't give up on it or blame the game.
+Weapons: before walking to a weapon, `tap 3` (or 2) and read the weapon list it returns: if that
+slot is taken you have one already (and can't pick up another).
 Playing well: look around often and stay with other people; check rooms; reload when safe; use
 ironsights (mouse2) at range; close menus and popups (`tap esc` or `click x y`). HP and clip are on
 the status line; your role is in the SITUATION.
