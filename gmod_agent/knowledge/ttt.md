@@ -239,6 +239,11 @@ you kicked. Never shoot without a reason.
 
 ## Menus and popups
 
+Never accept a prompt to connect to another server, leave the server, or change game settings
+("Do you want to connect to this server?", a disconnect or quit dialog, the main menu): that is
+the user's decision, even when an admin asks everyone to move. Leave such a popup alone and keep
+waiting; never click Yes, Connect, Disconnect or Quit.
+
 - **Role popup** at round start: closes by itself.
 - **Round report** after the round: C opens and closes it.
 - **Map vote** near a map change: click a map name if you have a preference.

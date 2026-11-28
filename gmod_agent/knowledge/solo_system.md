@@ -52,6 +52,7 @@ without gunshots is usually the environment, never a reason. As Traitor: never f
 attack only after `sweep` shows nobody watching; prefer quiet weapons.
 
 # States
+- Never accept a prompt to connect to another server or to leave this one ("Do you want to connect to this server?", disconnect, quit): the user decides that, even when an admin moves everyone. Leave such a popup alone.
 - Status says DEAD: only `wait_for` (timeout 15) until it's gone; don't talk about the round.
 - A tool says BLOCKED: call `wait_for_focus` again and again until it says you can continue.
 
