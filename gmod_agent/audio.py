@@ -428,8 +428,11 @@ class Speaker:
         )
 
     def play(self, samples: np.ndarray, rate: int, before: Callable[[], None] | None = None,
-             after: Callable[[], None] | None = None) -> float:
-        """Play samples (float32 mono) and block until done. Returns seconds played."""
+             after: Callable[[], None] | None = None, interrupt: Callable[[], bool] | None = None) -> float:
+        """Play samples (float32 mono) and block until done, or until `interrupt` says someone
+        else started talking (checked every 0.1 s after the first 0.4 s). Returns seconds played;
+        `interrupted` says whether it was cut off."""
+        self.interrupted = False
         if rate != self.rate:
             n = int(len(samples) * self.rate / rate)
             samples = np.interp(np.linspace(0, len(samples) - 1, n), np.arange(len(samples)), samples)
@@ -444,13 +447,18 @@ class Speaker:
             pad = np.zeros(int(self.rate * 0.05), np.float32)
             data = np.concatenate([pad, samples, pad]).tobytes()
             step = self.rate // 10 * 4
+            written = 0
             for k in range(0, len(data), step):
+                if interrupt is not None and time.monotonic() - t0 > 0.4 and interrupt():
+                    self.interrupted = True   # someone talks over us: stop, like a person would
+                    break
                 self.proc.stdin.write(data[k:k + step])
+                written = k + step
                 # pace roughly at real time so push-to-talk timing is right
                 ahead = (k + step) / 4 / self.rate - (time.monotonic() - t0)
                 if ahead > 0.25:
                     time.sleep(ahead - 0.25)
-            dur = len(data) / 4 / self.rate
+            dur = min(len(data), written) / 4 / self.rate
             left = dur - (time.monotonic() - t0) + 0.15
             if left > 0:
                 time.sleep(left)

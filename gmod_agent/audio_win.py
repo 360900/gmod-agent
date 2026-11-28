@@ -148,15 +148,22 @@ def find_cable(pattern: str = CABLE_PATTERN):
     return candidates[0] if candidates else None
 
 
-def _play_out(device, data: np.ndarray, rate: int) -> None:
-    """Play and block until the device has played it all. soundcard's own play() returns once
-    the last block is queued and then stops the stream, which cuts off the end of a sentence."""
+def _play_out(device, data: np.ndarray, rate: int, interrupt=None) -> bool:
+    """Play and block until the device has played it all (soundcard's own play() returns once
+    the last block is queued and then stops the stream, which cuts off the end of a sentence),
+    or until `interrupt` says someone else started talking. Returns whether it was cut off."""
     _com_init()
     with device.player(samplerate=rate) as player:
-        player.play(data)
+        step, t0, cut = rate // 10, time.monotonic(), False
+        for k in range(0, len(data), step):
+            if interrupt is not None and time.monotonic() - t0 > 0.4 and interrupt():
+                cut = True   # stop feeding; the last chunk (0.1 s) still plays out, no click
+                break
+            player.play(data[k:k + step])
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline and getattr(player, "currentpadding", 0) > 0:
             time.sleep(0.01)
+    return cut
 
 
 class Speaker:
@@ -186,7 +193,7 @@ class Speaker:
             self.links.status["voice"] = 1
 
     def play(self, samples: np.ndarray, rate: int, before: Callable[[], None] | None = None,
-             after: Callable[[], None] | None = None) -> float:
+             after: Callable[[], None] | None = None, interrupt: Callable[[], bool] | None = None) -> float:
         _com_init()
         if rate != self.rate:
             n = int(len(samples) * self.rate / rate)
@@ -207,7 +214,7 @@ class Speaker:
             for t in threads:
                 t.start()
             try:
-                _play_out(self.cable, data, self.rate)
+                self.interrupted = _play_out(self.cable, data, self.rate, interrupt)
             finally:
                 for t in threads:
                     t.join(timeout=dur + 1)

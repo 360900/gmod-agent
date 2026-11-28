@@ -696,6 +696,7 @@ class WindowsAudioTest(unittest.TestCase):
 
             def play(self, data):
                 played.append(np.asarray(data))
+                time.sleep(len(data) / 48000)   # a real device takes the samples at playback speed
                 self.left = 3
 
             @property
@@ -753,7 +754,22 @@ class WindowsAudioTest(unittest.TestCase):
                       lambda: order.append("ptt up"))
         self.assertEqual(order, ["ptt down", "ptt up"])
         self.assertAlmostEqual(dur, 0.2, delta=0.01)
-        self.assertEqual(len(self.played), 1)
+        self.assertEqual(sum(len(p) for p in self.played), int(48000 * 0.2))   # every sample, in chunks
+
+    def test_voice_stops_when_someone_talks(self):
+        from gmod_agent import audio_win
+
+        sp = audio_win.Speaker(audio_win.LinkKeeper(), monitor=False)
+        sp.start()
+        talking = [False]
+        sp.play(np.zeros(48000 // 2, np.float32), 48000, interrupt=lambda: talking[0])
+        self.assertFalse(sp.interrupted)
+        self.played.clear()
+        talking[0] = True
+        t0 = time.monotonic()
+        sp.play(np.zeros(48000 * 3, np.float32), 48000, interrupt=lambda: talking[0])
+        self.assertTrue(sp.interrupted)
+        self.assertLess(sum(len(p) for p in self.played), 48000 * 3)
 
     def test_listener_feeds_the_analyzer(self):
         from gmod_agent import audio_win
@@ -1200,6 +1216,24 @@ class PronunciationTest(unittest.TestCase):
         v = Voice.__new__(Voice)
         v.lex, v.words, v.learned, v.engine = {}, {"claude", "sonnet", "point", "hi"}, None, "kokoro"
         self.assertEqual(v.normalize("hi Claude Sonnet 5.5"), "hi Claude Sonnet five point five")
+
+
+class BargeInTest(unittest.TestCase):
+    def test_linux_voice_stops_when_someone_talks(self):
+        import io
+
+        sp = audio.Speaker.__new__(audio.Speaker)
+        sp.rate, sp.NODE = 48000, "gmod-agent-voice"
+        sp._lock = threading.Lock()
+        sp.links = type("L", (), {"link_now": lambda self, *a, **k: True})()
+        sp.proc = type("P", (), {"stdin": io.BytesIO()})()
+        talking = [False]
+        threading.Timer(0.6, lambda: talking.__setitem__(0, True)).start()
+        t0 = time.monotonic()
+        dur = sp.play(np.zeros(48000 * 4, np.float32), 48000, interrupt=lambda: talking[0])
+        self.assertTrue(sp.interrupted)
+        self.assertLess(time.monotonic() - t0, 2.0)      # stopped well before the 4 s line ended
+        self.assertLess(dur, 2.0)
 
 
 class SpeechQueueTest(unittest.TestCase):

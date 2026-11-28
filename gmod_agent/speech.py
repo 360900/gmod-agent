@@ -639,8 +639,11 @@ class SpeechSystem:
 
             self.speaking = True
             try:
-                g.speaker.play(samples, rate, before, after)
-                g.events.add("said", ("(to Traitors) " if team else "") + text)
+                tr = self.transcriber
+                g.speaker.play(samples, rate, before, after,
+                               interrupt=(lambda: tr.active) if tr is not None else None)
+                cut = " (cut off: someone started talking, so you stopped)" if getattr(g.speaker, "interrupted", False) else ""
+                g.events.add("said", ("(to Traitors) " if team else "") + text + cut)
             except Exception as exc:
                 g.input.release(ptt)
                 g.events.add("system", f"Could not speak: {exc}")
