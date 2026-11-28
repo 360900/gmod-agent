@@ -28,6 +28,15 @@ python -m venv .venv
   warm-up; set `APPLIO_DIR` if Applio isn't in `%LOCALAPPDATA%\Applio`.
 - The floating overlay is Linux-only; use the web UI.
 
+## Map, position and chat (all platforms)
+
+Add `-condebug` to Garry's Mod's launch options (Steam: Properties, Launch Options). The game
+then writes its console to `garrysmod/console.log`, which gives the bot its exact position
+(F9 is bound to `getpos` through `cfg/gmod-agent.cfg`, set up on first start; restart the game
+once), the map, its role, the round state and every chat line, last words included. With the
+map's `.bsp` on disk (maps you've played are), it plans routes through the map: `where`, `go
+<place>`, `map`, `ladder`. Without `-condebug` all of that is off and the rest still works.
+
 ## Linux requirements
 
 - Linux with PipeWire and xdg-desktop-portal

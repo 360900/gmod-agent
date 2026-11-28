@@ -592,6 +592,9 @@ class SpeechSystem:
 
     def _heard(self, text: str, seconds: float) -> None:
         self.game.events.add("heard", text, seconds=round(seconds, 1))
+        ev = getattr(self.game, "evidence", None)
+        if ev is not None:
+            ev.heard(text)
 
     GAP = 4.0   # seconds of silence between our own lines: no wall of talk (the server bans spam)
 

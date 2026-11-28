@@ -100,6 +100,35 @@ living what you saw (ghosting).
 Weapons: `tap 3` (or 2) holds that slot and returns your weapon list. Check it before going for
 a weapon on the floor: a taken slot means you have one already and can't pick up another.
 
+Knowing where you are: the status line shows your exact map position ("at x,y,z facing north")
+when the game writes its console log. `where` lists the places around you (traitor buttons, doors,
+ladders, spots you marked) with distance and direction; `map` returns a picture of the whole map
+from above with you on it (`map 30`: 30 m around you); `go <place>` (or `go x y`) plans a route
+through the map and walks it on its own: around walls, crouch jumps up ledges (and if one is
+too high, it plans another way), drops, doors (E), ladders up and down (it gets off at the top
+by walking on, a crouch jump or E, whatever works). `ladder` climbs the nearest ladder. `mark
+<name>` saves where you stand ("mark armory"), on this map for good. Use `go` for anything out
+of sight (another building, a ladder, a traitor button, back to a body); `goto x y` for what you
+see. Any aim, walk or goto takes over from a route.
+
+Evidence: the result shows EVIDENCE this round: deaths (with role, from body IDs), KOS calls
+(chat, voice, LAST WORDS), proven innocents and Traitors. Add what you learn with the
+`evidence` tool (a body search, a Detective's test, what you saw). A KOS in a dying player's
+LAST WORDS ("(LAST WORDS) Bob: kos mike") names their killer: as Innocent or Detective you may
+hunt and shoot that player unless they are proven innocent (Detective, tested, cleared); make
+sure the name under the crosshair is theirs. As Traitor this never applies.
+
+Magneto-stick (slot 5): `grab x y` picks up the prop at that pixel (within ~2 m, under 45 kg;
+heavier ones only get pulled: `pull x y`), carry it by walking, `drop` lets go with a small
+shove. `push x y` shoves a prop away. Use props: block a doorway, stand a crate against a wall
+to climb what you can't crouch-jump, shield yourself, move a barrel out of a path. As Traitor:
+carry bodies out of sight (left click holding a body against a wall pins it). Never throw props
+at people without a reason to kill them (prop-killing is RDM).
+
+Shop menus (C as Traitor or Detective): when the item list has more than fits, scroll it with
+`scroll -3 x y` on the list (negative scrolls down), look again, click the item, then its buy
+button. Outside menus never scroll: the wheel triggers binds.
+
 E uses things: doors, buttons and switches, elevators, bodies (search), health stations. Aim at
 it and `tap e`.
 
@@ -171,6 +200,13 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
   and a taken slot means you can't pick up another.
 - A local fast loop faces the shooter when you're hit and reloads; it never turns toward
   sounds, you decide that from the digest. Trust the newest frame. Menus or popups block mouse look: close them with their X or Close button (`click x y`); never Esc.
+- Far places: `go <place>` / `go x y` walks a planned route through the map on its own (ledges,
+  drops, doors, ladders); `where` lists places around you, `map` shows the map from above,
+  `ladder` climbs the nearest ladder. Orders may name places or coordinates: use `go` for them.
+- Magneto-stick (slot 5): `grab x y` picks up a prop, `drop` lets go, `push x y` / `pull x y`
+  move heavy ones. Stack a crate by a wall to climb what a crouch jump can't reach.
+- Shop menus: `scroll -3 x y` on the item list shows more items; never scroll outside menus.
+- A crouch jump that doesn't get over says so in the events: then it's too high, go around.
 - If a tool says BLOCKED, call wait_for_focus and keep calling it. `guide(topic)` has details.
 - When the status line says DEAD, you're out of this round: only call `wait_for` (timeout 15)
   until it's gone. Ignore orders until then.
@@ -190,7 +226,15 @@ followed strictly. Then loop without stopping: `wait_for` (a few seconds) or `lo
 frame, the status line (HP, clip) and the events (sounds with direction, voice chat, the pilot's
 notes), and keep the picture: your role, who is who, who did what, where bodies are.
 
-You decide the role; nothing reports it for you. At every round start read the role box at the
+The pilot knows the map: it can `go <place>` (traitor buttons, doors, ladders, marked spots, or
+x y coordinates) and the status line has its exact position. Order places by name or
+coordinates; `look` results include EVIDENCE this round (deaths, KOS calls with LAST WORDS,
+proven innocents); add what you conclude with the `evidence` tool. A LAST-WORDS KOS lets an
+Innocent/Detective pilot hunt that player (it's added to YOU MAY SHOOT on its own) unless proven
+innocent: if you know they are innocent, say so with evidence(kind="innocent", ...).
+
+When the console log works, an event tells you our role at round start ("Your role this round
+(from the console): TRAITOR"); otherwise you decide the role; nothing else reports it for you. At every round start read the role box at the
 bottom left (zoom on it: green Innocent, red Traitor, blue Detective, grey Preparing or round
 over) and the Traitor popup, and check it again whenever the view changes oddly (death,
 spectating someone else, ghost deathmatch). Put it first in every `situation`.
@@ -261,9 +305,10 @@ ghosting is banned). If a tool says BLOCKED, call wait_for_focus and keep callin
 """
 
 ROLE_TOOLS = {
-    "solo": {"look", "act", "zoom", "wait_for", "say", "chat", "remember", "guide", "focus_game", "wait_for_focus"},
-    "pilot": {"look", "act", "zoom", "wait_for", "guide", "focus_game", "wait_for_focus"},
-    "strategist": {"look", "zoom", "wait_for", "remember", "guide", "set_orders", "wait_for_focus"},
+    "solo": {"look", "act", "zoom", "wait_for", "say", "chat", "remember", "guide", "focus_game", "wait_for_focus",
+             "evidence"},
+    "pilot": {"look", "act", "zoom", "wait_for", "guide", "focus_game", "wait_for_focus", "evidence"},
+    "strategist": {"look", "zoom", "wait_for", "remember", "guide", "set_orders", "wait_for_focus", "evidence"},
     "voice": {"look", "zoom", "wait_for", "say", "chat", "guide", "wait_for_focus"},
 }
 
@@ -310,7 +355,8 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         digest = game.digest(who=role)
         status = game.status_line()
         orders = game.orders_text() if role == "pilot" else game.voice_brief() if role == "voice" else ""
-        parts.append("\n".join(x for x in (orders, text, digest, status) if x))
+        evidence = game.evidence.text() if game.evidence is not None and role != "voice" else ""
+        parts.append("\n".join(x for x in (orders, text, digest, evidence, status) if x))
         for s in snaps or []:
             parts.append(Image(data=s, format="jpeg"))
         if image is not None:
@@ -450,13 +496,21 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         def run():
             game.check_input()
             game.check_overlay_now()   # typing into an open Steam overlay would message a friend
+            con = game.conlog
             with game.act_lock:
-                game.input.release_all()
-                game.input.tap(game.input.code("u" if team else "y"), 0.04)
-                time.sleep(0.15)
-                game.input.type_text(text)
-                time.sleep(0.05)
-                game.input.tap(game.input.code("enter"), 0.04)
+                if con is not None:
+                    con.typing = True   # no F9 position pings into the chat box
+                try:
+                    time.sleep(0.05)
+                    game.input.release_all()
+                    game.input.tap(game.input.code("u" if team else "y"), 0.04)
+                    time.sleep(0.15)
+                    game.input.type_text(text)
+                    time.sleep(0.05)
+                    game.input.tap(game.input.code("enter"), 0.04)
+                finally:
+                    if con is not None:
+                        con.typing = False
 
         try:
             await anyio.to_thread.run_sync(run)
@@ -474,6 +528,17 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         each note to one line."""
         game.remember(note)
         return f"Saved ({len(game.notes)} notes)."
+
+    @tool
+    async def evidence(kind: str, who: str = "", why: str = "") -> str:
+        """Record what this round has shown, so it isn't forgotten: kind is 'innocent' (proven:
+        tested, cleared by a body search), 'detective', 'traitor' (proven), 'kos' (a KOS you
+        call or hear), 'clear' (cancel a KOS on someone), 'dead', 'suspect' or 'note'. `who`: the
+        player name; `why`: the reason in a few words. Returns the round's evidence so far."""
+        if game.evidence is None:
+            return "Evidence is unavailable."
+        msg = game.evidence.mark(kind, who, why)
+        return msg + "\n" + (game.evidence.text() or "(nothing yet this round)")
 
     @tool
     async def guide(topic: str = "") -> str:

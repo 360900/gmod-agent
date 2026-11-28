@@ -256,6 +256,8 @@ class Navigator:
             # Often it's a ledge, a crate or a fence: first try jumping over it, still walking.
             g.body.walk(["w"], 700)
             g.body.crouch_jump(500)
+            if hasattr(g, "_verify_jump"):
+                g._verify_jump()   # says so when it's too high to crouch-jump
             goal["walk_t"] = time.monotonic()
             g.events.add("instinct", "goto: stuck, jumped forward")
             return

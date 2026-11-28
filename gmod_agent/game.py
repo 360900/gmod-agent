@@ -143,7 +143,8 @@ background after the call returns, until you change them, so you never stand sti
   tap <1-9>                 hold the weapon in that slot (2 pistol, 3 heavy); returns the weapon
                             list, which shows everything you carry. Check it before picking weapons up
   down <keys> / up <keys|all>    press and keep / release
-  scroll <n>                mouse wheel
+  scroll <n> <x> <y>        mouse wheel over a menu list at pixel (x,y) (n<0 down): more shop items.
+                            Only in menus: outside them the wheel triggers binds
   wait <ms>                 pause (blocks; max 5000)
   level                     reset pitch to the horizon
   snap                      also return a frame from this moment (max 3)
@@ -151,6 +152,16 @@ background after the call returns, until you change them, so you never stand sti
                             missing, spectating, karma, ping); Tab is released right after
   sweep [n]                 look all around in n steps (default 4) and back; returns a frame per
                             heading. Only for a Traitor's witness check: others see you spin
+  where                     your map position, facing, and the places around you with distance and
+                            direction (traitor buttons, doors, ladders, your marks)
+  go <place> | go <x> <y> [z]   walk a planned route there through the map, on its own: around
+                            walls, crouch jumps up ledges (replans if one is too high), drops, doors,
+                            ladders. Status line: "ROUTE to ...". Aim, walk or goto take over
+  ladder                    climb the nearest ladder (up or down) and get off at the other end
+  mark <name>               save where you stand as a named place (kept for this map)
+  map [metres]              a picture of the map from above with you, the route and the places
+  grab [x y]                Magneto-stick (slot 5): pick up the prop at (x,y) (<2 m, <45 kg); carry it
+                            by walking; drop lets go. pull [x y] drags a heavy one, push [x y] shoves
 Keys and actions combine; one call can do several things at once, like a player's hands:
   walk w+a 800 (diagonal), walk w+ctrl 1500 (crouch-walk), walk w+space 1200 (hold jump while
   walking: onto ledges, and in water it swims up and climbs out onto the shore), attack x y; walk d
@@ -195,6 +206,9 @@ class Game:
         self.calls = 0                      # model tool calls so far
         self.notes_pending = False          # repeat notes in the next digest (after compaction)
         self.runner_seen = 0.0              # last heartbeat from a `gmod-agent play` runner
+        self.conlog = None                  # the console log: position, map, role, chat (conlog.py)
+        self.evidence = None                # who died, KOS calls, proven innocents (evidence.py)
+        self.world = None                   # the map's walk graph and routes (world.py)
 
     # setup --------------------------------------------------------------------------
     def start(self) -> None:
@@ -251,6 +265,15 @@ class Game:
 
         self.navigator = Navigator(self)
         self.navigator.start()
+        from .conlog import ConsoleLog
+        from .evidence import Evidence
+        from .world import World
+
+        self.evidence = Evidence(self)
+        self.world = World(self)
+        self.conlog = ConsoleLog(self)
+        self.conlog.listeners.append(self._on_console)
+        self.conlog.start()
         speech.attach(self)
         threading.Thread(target=self._watchdog, daemon=True, name="watchdog").start()
         self.events.add("system", f"Started: {self.capture.width}x{self.capture.height}, "
@@ -298,6 +321,8 @@ class Game:
         self.overlay_proc = overlay.launch(url, self.focus)
 
     def stop(self) -> None:
+        if self.conlog:
+            self.conlog.stop()
         if getattr(self, "depth", None):
             self.depth.stop()
         if self.tracker:
@@ -384,6 +409,25 @@ class Game:
             return ""
         return "Your notes from earlier rounds:\n" + "\n".join(f"- {n}" for n in self.notes)
 
+    def _on_console(self, kind: str, data) -> None:
+        """Map, role and round changes read from the console log."""
+        if kind == "map":
+            self.world.load(str(data))
+            self.events.add("system", f"Map: {data}")
+        elif kind == "role":
+            self.events.add("status", f"Your role this round (from the console): {str(data).upper()}")
+        elif kind == "round":
+            st = int(data)
+            if st == 2:
+                self.evidence.new_round()
+                self.events.add("status", "Round preparing: a new round starts soon (evidence cleared)")
+            elif st == 3:
+                self.events.add("status", "Round started")
+            elif st == 4:
+                self.events.add("status", "Round over")
+                if self.world:
+                    self.world.router.stop()
+
     def runner_attached(self) -> bool:
         return time.monotonic() - self.runner_seen < 10
 
@@ -392,6 +436,8 @@ class Game:
         starts lean; notes carry over."""
         self.round_no += 1
         self.body.dead = False
+        if self.evidence:
+            self.evidence.new_round()
         self.events.add("status", "Round over: next round starts soon. Context will be compacted; "
                                   "anything worth keeping should be saved with remember().")
         from . import compact
@@ -475,7 +521,37 @@ class Game:
             self.input.tap(self.input.code("space"), 0.04)
             return f"{op} {'+'.join(keys)}: jumped (no crouch in a fight)"
         self.body.crouch_jump(min(max(ms or 700.0, 400.0), 2000.0))
+        self._verify_jump()
         return f"{op} {'+'.join(keys)}: crouch jump"
+
+    def _verify_jump(self) -> None:
+        """After a crouch jump while walking forward: did it get over the obstacle? If we didn't
+        rise and didn't get past, it's too high to crouch-jump: say so, so the model goes around
+        (or builds a step with the Magneto-stick) instead of jumping at it again."""
+        if self.input.code("w") not in self.input.held:
+            return
+        con = self.conlog
+        t0 = time.monotonic()
+        start = con.feet() if con is not None and con.live else None
+        blocked0 = self.body.last_blocked
+
+        def check():
+            time.sleep(1.0)
+            if start is not None and con.live:
+                rise = con.z_change_since(t0)
+                now = con.feet()
+                moved = ((now[0] - start[0]) ** 2 + (now[1] - start[1]) ** 2) ** 0.5 if now else 0.0
+                if (rise is None or rise < 10) and moved < 24:
+                    self.events.add("instinct", f"crouch jump didn't get over (rose {rise or 0:.0f} units, moved "
+                                    f"{moved:.0f}): too high to crouch-jump. Go around, use a ladder, or stack a "
+                                    "prop with the Magneto-stick to climb on")
+                elif rise is not None and rise >= 10:
+                    self.events.add("instinct", f"crouch jump: got up {rise:.0f} units")
+            elif self.body.last_blocked > blocked0:
+                self.events.add("instinct", "crouch jump: still blocked right after it, probably too high to "
+                                            "crouch-jump. Go around or find another way up")
+
+        threading.Thread(target=check, daemon=True, name="jump-check").start()
 
     def _engage(self, a: list[str], fire: bool) -> str:
         """attack/track: hand the player at pixel (x, y) of the last image to the tracker."""
@@ -532,6 +608,10 @@ class Game:
             parts.append(tracking)
         if getattr(self, "roam", None) and (roaming := self.roam.text()):
             parts.append(roaming)
+        if self.world is not None:
+            where = self.world.text() or (self.conlog.problem() if self.conlog else "")
+            if where:
+                parts.append(where)
         parts.append(f"pitch {self.input.pitch:+.0f}°")
         if getattr(self, "depth", None) and (space := self.depth.text()):
             parts.append(space)
@@ -557,8 +637,14 @@ class Game:
             out += f"\nGOAL: {o['goal']}"
         if o.get("situation"):
             out += f"\nSITUATION: {o['situation']}"
-        out += (f"\nYOU MAY SHOOT: {o['shoot']}" if o.get("shoot") else
-                "\nYOU MAY SHOOT: nobody (only someone you hear AND see shooting at you)")
+        hunts = self.evidence.hunts() if self.evidence is not None else []
+        hunt = ("LAST-WORDS KOS: " + ", ".join(f"{k.target} ({k.reason})" for k in hunts)
+                + " (only them: check the name under the crosshair)") if hunts else ""
+        if o.get("shoot"):
+            out += f"\nYOU MAY SHOOT: {o['shoot']}" + (f" + {hunt}" if hunt else "")
+        else:
+            out += f"\nYOU MAY SHOOT: {hunt}" if hunt else \
+                "\nYOU MAY SHOOT: nobody (only someone you hear AND see shooting at you)"
         return out
 
     def voice_brief(self) -> str:
@@ -579,6 +665,8 @@ class Game:
             return None
         if self.body.under_fire():
             return None
+        if self.evidence is not None and self.evidence.hunts():
+            return None   # a last-words KOS: that player may be shot (the model must aim at them only)
         return ("refused: the orders allow shooting nobody, and nobody is shooting at you (no gunshot "
                 "right before your last hit: damage without gunshots is the environment, like a cactus, "
                 "fire or a fall). Step away from the danger instead")
@@ -703,7 +791,8 @@ class Game:
             return f"walking {a[0]}" + (f" for {ms:g} ms" if ms else "")
         if op == "cjump":
             self.body.crouch_jump(min(f(0, 1000.0), 2000))
-            return "crouch jump"
+            self._verify_jump()
+            return "crouch jump (an event says if it didn't get over)"
         if op == "stopmove":
             self.body.stop_move()
             return "stopped moving"
@@ -719,6 +808,10 @@ class Game:
         if (op in ("aim", "aimat", "sweep", "level", "stop", "stopmove", "walk", "attack", "cjump")
                 and self.navigator and self.navigator.active):
             self.navigator.stop()   # the model moves by hand now (a new goto just re-targets)
+        router = self.world.router if self.world is not None else None
+        if (router is not None and router.active
+                and op in ("aim", "aimat", "sweep", "level", "stop", "stopmove", "walk", "attack", "cjump", "goto")):
+            router.stop()           # the model moves by hand now (a new go re-plans)
         if op in ("aim", "aimat", "goto", "sweep", "level", "stop") and self.tracker and self.tracker.active:
             self.tracker.stop()   # the model aims by hand now
         if op == "stopshoot" and self.tracker and self.tracker.active:
@@ -805,8 +898,28 @@ class Game:
                 return self._weapon_slot(a[0], snaps)
             return f"tap {a[0]}"
         if op == "scroll":
-            self.input.scroll(int(f(0, 1)))
-            return f"scroll {a[0] if a else 1}"
+            # Outside menus the wheel runs the player's binds (here: wheel up = the traitor radio
+            # callout, wheel down = jump), so scrolling needs a spot on a menu to scroll.
+            if len(a) < 3:
+                raise ValueError("scroll <n> <x> <y>: give the spot on the menu list to scroll (n<0 scrolls "
+                                 "down, n>0 up). Outside menus the wheel triggers binds")
+            self.check_overlay_now()
+            if self.model_proj is None:
+                raise ValueError("no image yet; call look first")
+            x, y = f(1), f(2)
+            fx, fy = x / self.model_proj.width, y / self.model_proj.height
+            if not (0 <= fx <= 1 and 0 <= fy <= 1):
+                raise ValueError(f"({x:g},{y:g}) is outside the image")
+            try:
+                nx, ny = self.focus.to_desktop(fx, fy)
+            except RuntimeError as exc:
+                raise ValueError(str(exc)) from None
+            self.input.point(nx, ny)
+            time.sleep(0.05)
+            n = int(f(0, -3))
+            self.input.scroll(max(-20, min(20, n)))
+            self.model_markers.append({"x": x, "y": y})
+            return f"scrolled {'down' if n < 0 else 'up'} {abs(n)} at {x:g},{y:g} (look again to see the list)"
         if op == "wait":
             ms = min(f(0, 100.0), 5000)
             self._sleep_checked(ms / 1000)
@@ -845,12 +958,65 @@ class Game:
                     "only shows if YOU are a Traitor (or dead): never mention who is missing or dead "
                     "before their body is found; Confirmed Dead = bodies found; Spectators = not in "
                     "this round. See guide('scoreboard').")
+        if op in ("go", "where", "mark", "map", "ladder"):
+            return self._world_cmd(op, a, snaps)
+        if op in ("grab", "push", "drop", "pull"):
+            return self._magneto(op, a, snaps)
         if op == "snap":
             if len(snaps) < 6:
                 data, _ = self.snapshot(after=time.monotonic(), record=False)
                 snaps.append(data)
             return "snap"
         raise ValueError(f"unknown command {op!r}")
+
+    def _world_cmd(self, op: str, a: list[str], snaps: list[bytes]) -> str:
+        from .world import go_command
+
+        w = self.world
+        if w is None:
+            raise ValueError("map features unavailable")
+        if op == "where":
+            return w.where()
+        if op == "mark":
+            return w.mark(" ".join(a))
+        if op in ("go", "ladder"):
+            if self.navigator and self.navigator.active:
+                self.navigator.stop()
+            if self.tracker and self.tracker.active:
+                self.tracker.stop()
+            if getattr(self, "roam", None) is not None and self.roam.enabled:
+                self.roam.hold(2.0)
+            return go_command(self, a) if op == "go" else w.router.climb_nearest()
+        # map: a picture from above (whole map, or "map 30" for 30 m around you)
+        around = float(a[0]) / 0.01905 if a else None
+        snaps.append(w.render(900, around))
+        return ("map (image): you are the white arrow; north is up. Places are named on it; where lists them "
+                "with distances, go <place> walks there")
+
+    def _magneto(self, op: str, a: list[str], snaps: list[bytes]) -> str:
+        """The Magneto-stick (slot 5): right click picks up a prop within ~2 m and under 45 kg
+        (heavier ones get pulled toward you), left click pushes one away; holding something,
+        either button drops it with a small shove (left click pins a body to a wall, as Traitor)."""
+        f = lambda i, d=None: float(a[i]) if len(a) > i else d  # noqa: E731
+        if op in ("grab", "push", "pull"):
+            self.input.tap(self.input.code("5"), 0.04)
+            msg = self._weapon_slot("5", snaps)
+            time.sleep(0.25)
+            if len(a) >= 2:
+                ty, tp = self._pixel_turn(f(0), f(1))
+                self.body.last_model_aim = time.monotonic()
+                self.turn(ty, tp, 120)
+                time.sleep(0.15)
+            button = self.input.code("mouse1" if op == "push" else "mouse2")
+            for _ in range(1 if op == "grab" else 4):
+                self.input.tap(button, 0.05)
+                time.sleep(0.12)
+            what = {"grab": "picked it up if it's light enough (it floats in front of you now; walk to carry "
+                            "it, drop lets go). A heavy one only got pulled a little: pull drags it",
+                    "push": "pushed it away from you", "pull": "pulled it toward you"}[op]
+            return f"{op}: Magneto-stick out ({msg.split(':')[0]}); {what}"
+        self.input.tap(self.input.code("mouse2"), 0.05)
+        return "drop: let go of what the Magneto-stick held (with a small shove where you look)"
 
     def _weapon_slot(self, key: str, snaps: list[bytes]) -> str:
         """After a number key: attach the weapon list it opens, and confirm the pick when TTT's

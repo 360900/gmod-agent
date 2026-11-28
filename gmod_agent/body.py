@@ -282,6 +282,9 @@ class Body:
         nav = getattr(g, "navigator", None)
         if nav is not None and nav.active:
             return   # the navigator steers (toward its goal, around what's in the way)
+        world = getattr(g, "world", None)
+        if world is not None and world.router.active:
+            return   # a route is being driven: it steers
         depth = getattr(g, "depth", None)
         space = depth.fresh() if depth else None
         roam = getattr(g, "roam", None)
