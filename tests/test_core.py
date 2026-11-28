@@ -906,6 +906,9 @@ class VoiceChatDigestTest(unittest.TestCase):
         self.assertIn("player: anyone else think this map is huge", d)
         self.assertIn("YOU: yeah, I got lost twice already", d)
         self.assertNotIn("YOU: chat: gg", d)
+        g.cfg.player_name = "Claude Sonnet 5.5"
+        g.events.add("heard", "Sonnet, what did you say?")
+        self.assertIn("player, TO YOU: Sonnet, what did you say?", g.digest(who="strategist"))
         g.events.add("heard", "where is everyone")
         self.assertNotIn("VOICE CHAT", g.digest(who="pilot"))
 

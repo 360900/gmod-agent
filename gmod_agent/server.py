@@ -26,7 +26,7 @@ from .game import ACTIONS_HELP, Config, Game, InputBlocked
 log = logging.getLogger("gmod_agent")
 WEB_DIR = Path(__file__).parent / "web"
 SHUTDOWN = threading.Event()
-SAY_GAP, CHAT_GAP = 15.0, 20.0  # seconds between voice lines / chat messages (no spam)  # ends the never-ending web streams so shutdown is quick
+SAY_GAP, CHAT_GAP = 6.0, 10.0  # seconds between voice lines / chat messages (no spam)  # ends the never-ending web streams so shutdown is quick
 
 INSTRUCTIONS = f"""\
 You are playing Garry's Mod, Trouble in Terrorist Town, on a live server with real people.
@@ -83,7 +83,10 @@ ask a follow-up. Bring up your own things mostly when nobody is talking or it ma
 people at round start, react to what happens (a good shot, a funny death, a close call), joke
 and banter in quiet moments,
 answer everyone who talks to you, report what you witnessed and call KOS with its reason. Keep
-lines short and natural, vary them, at most one per 15 s, and stop trash talk when asked.
+lines short and natural, vary them, at most one per 6 s, and stop trash talk when asked. Lines
+marked TO YOU are people talking to you: answer them in your very next call, before anything
+else (if they ask you to do something, like "crouch jump" or "come here", do it and say so; if
+they ask what you said, say it again).
 Never narrate your own actions, never reveal you're a Traitor, and when dead don't tell the
 living what you saw (ghosting).
 
@@ -196,7 +199,10 @@ mostly when nobody is talking or it matters for the round. Greet at round start,
 happens (a good shot, a funny death, a close call), joke and banter in quiet moments, answer everyone who talks to you by your name or to the group, report what you witnessed (a body and where, who
 shot whom), answer accusations and call KOS with its reason. Talk about what you do; don't ask
 others to do what you can do yourself (ID a body, check a room). Short, natural, varied lines; at most
-one per 15 s, and stop trash talk when asked. Never narrate what the pilot is doing, never reveal
+one per 6 s, and stop trash talk when asked. Lines marked TO YOU are people talking to you:
+answer them in your very next call, before anything else (if they ask you to do something in the
+game, like "crouch jump" or "come here", set_orders for the pilot and tell them you're on it; if
+they ask what you said, say it again). Never narrate what the pilot is doing, never reveal
 you're a Traitor, and when dead don't tell the living what you saw (ghosting). Save lessons for
 later rounds with `remember`. If a tool says BLOCKED, call wait_for_focus and keep calling it.
 """
@@ -349,7 +355,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         return None
 
     def too_soon(kind: str) -> str | None:
-        """The server bans chat and mic spam: one voice line per 15 s, one chat line per 20 s."""
+        """The server bans chat and mic spam: one voice line per 6 s, one chat line per 10 s."""
         gap = SAY_GAP if kind == "say" else CHAT_GAP
         left = gap - (time.monotonic() - spoke[kind])
         if left > 0:
@@ -362,7 +368,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
     async def say(text: str, team: bool = False) -> list:
         """Speak in voice chat (text-to-speech, push-to-talk handled). team=true as Traitor
         talks to Traitors only. Returns immediately; you can keep acting while it talks.
-        At most one line per 15 s."""
+        At most one line per 6 s."""
         if game.speech is None or not game.speech.can_speak:
             return ["Voice is unavailable: " + (game.speech.why_not if game.speech else "not started")]
         try:
@@ -376,7 +382,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
 
     @tool
     async def chat(text: str, team: bool = False) -> list:
-        """Type a message in text chat (team=true for team/traitor chat). At most one per 20 s."""
+        """Type a message in text chat (team=true for team/traitor chat). At most one per 10 s."""
         text = text.replace("\n", " ")[:200]
         if refusal := dead_silence() or too_soon("chat"):
             return [refusal]

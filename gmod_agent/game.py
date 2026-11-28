@@ -469,6 +469,11 @@ class Game:
             out += f"\nSITUATION: {o['situation']}"
         return out
 
+    def addressed(self, text: str) -> bool:
+        """Whether a voice line uses our in-game name (or a part of it, like "Sonnet")."""
+        parts = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", self.cfg.player_name)}
+        return bool(parts & {w.lower() for w in re.findall(r"[A-Za-z]+", text)})
+
     def digest(self, mark: bool = True, who: str = "solo") -> str:
         """Everything that happened since the model's previous call, compressed."""
         evs = [e for e in self.events.since(self.cursors.get(who, 0)) if e.kind != "action"]
@@ -488,7 +493,8 @@ class Game:
         groups: dict[tuple, list[Event]] = {}
         for e in evs:
             if who != "pilot" and (e.kind == "heard" or (e.kind == "said" and not e.text.startswith(("chat:", "team chat:")))):
-                talk.append(f"- {now - e.t:.0f}s ago {'player' if e.kind == 'heard' else 'YOU'}: {e.text}")
+                speaker = "YOU" if e.kind == "said" else "player, TO YOU" if self.addressed(e.text) else "player"
+                talk.append(f"- {now - e.t:.0f}s ago {speaker}: {e.text}")
                 continue
             if e.kind == "sound" and (e.data.get("level_db", -99) < self.cfg.digest_min_db
                                       or (e.data.get("label") == "unknown" and e.data.get("level_db", -99) < -30)):
@@ -512,7 +518,8 @@ class Game:
             out.insert(0, f"- ({len(lines) - 14} older events omitted)")
         text = "Since your last call:\n" + "\n".join(out) if out else ""
         if talk:
-            text = ("VOICE CHAT since your last call (reply to it: join the conversation):\n"
+            text = ("VOICE CHAT since your last call (reply to it: join the conversation; answer anything "
+                    "marked TO YOU first):\n"
                     + "\n".join(talk[-10:]) + ("\n" + text if text else ""))
         return "\n".join(x for x in (header, text) if x)
 
