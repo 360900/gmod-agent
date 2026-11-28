@@ -615,7 +615,16 @@ def combined_app(game: Game, solo: MCPServer):
 def lan_addresses() -> list[tuple[str, str]]:
     """(interface, IPv4) of real network interfaces (no Docker bridges or loopback)."""
     import subprocess
+    import sys
 
+    if sys.platform == "win32":
+        import socket
+
+        try:
+            ips = {i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+        except OSError:
+            ips = set()
+        return [("lan", ip) for ip in sorted(ips) if not ip.startswith("127.")]
     out = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True).stdout
     res = []
     for line in out.splitlines():
@@ -708,6 +717,8 @@ def main() -> None:
                    help="speak with the GPU (faster; off by default, see README)")
     p.add_argument("--voice", help="TTS voice, e.g. kokoro:am_michael, kokoro:bm_george, piper:0 (remembered)")
     p.add_argument("--name", help="your in-game name, so the model recognizes itself (remembered)")
+    p.add_argument("--voice-device", help="Windows: playback device for the voice, a virtual cable "
+                                          "(default: the first VB-CABLE / Virtual Audio Cable found)")
     p.add_argument("--keyboard-layout", help="XKB layout for typing chat, e.g. de or fr(azerty) (default: detected)")
     p.add_argument("--no-focus-guard", action="store_true", help="send input even if the game is not focused")
     p.add_argument("--no-instincts", action="store_true", help="disable the fast local reactions")
@@ -724,7 +735,7 @@ def main() -> None:
         os.environ["GMOD_AGENT_GPU_VOICE"] = "1"
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    from .capture import state_dir
+    from .winutil import state_dir
 
     settings_file = state_dir() / "settings.json"
     try:
@@ -749,7 +760,7 @@ def main() -> None:
     cfg = Config(game_dir=args.game_dir, player_name=settings.get("name", ""),
                  voice=settings.get("voice", Config.voice), window_class=args.window_class, fov=args.fov,
                  sensitivity=args.sensitivity, image_width=args.image_width, ptt_key=args.ptt_key,
-                 keyboard_layout=args.keyboard_layout, instincts=not args.no_instincts,
+                 keyboard_layout=args.keyboard_layout, voice_device=args.voice_device, instincts=not args.no_instincts,
                  compact=args.compact, hear_voice=not args.no_hear_voice,
                  focus_guard=not args.no_focus_guard, listen=not args.no_listen, speak=not args.no_speak)
     game = Game(cfg)

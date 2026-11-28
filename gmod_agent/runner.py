@@ -145,7 +145,10 @@ class Runner:
         self.restart_reason = reason
         p = self.proc
         if p and p.poll() is None:
-            p.send_signal(signal.SIGINT)
+            if sys.platform == "win32":
+                p.terminate()
+            else:
+                p.send_signal(signal.SIGINT)
             try:
                 p.wait(5)
             except subprocess.TimeoutExpired:
@@ -172,7 +175,8 @@ class Runner:
             env = dict(os.environ)
             if not self.think:
                 env["MAX_THINKING_TOKENS"] = "0"  # answer straight away, no extended thinking
-            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            cmd = [shutil.which(cmd[0]) or cmd[0]] + cmd[1:]  # Windows: claude.exe / claude.cmd
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                                          cwd=Path(__file__).resolve().parent.parent, env=env)
             for line in self.proc.stdout:
                 if self.client == "claude":

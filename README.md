@@ -5,14 +5,32 @@ hears sounds with direction, listens and talks in voice chat, and moves, aims an
 virtual input. A local loop handles fast reactions (walking around walls, reloading); picking
 targets is always the model's call. Speech and sound recognition run locally.
 
-## Requirements
+Runs on Linux and Windows.
+
+## Windows
+
+Needs Python 3.11+; ffmpeg comes with the `imageio-ffmpeg` dependency. Run the game in a window
+or borderless.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -e .
+.venv\Scripts\gmod-agent --name <in-game name>
+```
+
+- Sound is captured from the default output device, so other apps playing on it are heard too.
+- Talking needs a virtual audio cable (VB-CABLE or Virtual Audio Cable) with its recording side
+  set as the default microphone; `--voice-device` picks another playback device.
+- The floating overlay is Linux-only; use the web UI.
+
+## Linux requirements
 
 - Linux with PipeWire and xdg-desktop-portal
 - KDE Plasma 6 or any X11 session for the focus guard (`--no-focus-guard` elsewhere)
 - Write access to `/dev/uinput`
 - Python 3.11+, PyGObject, GStreamer with the PipeWire plugin, ffmpeg
 
-## Install
+## Linux install
 
 ```sh
 python -m venv --system-site-packages .venv

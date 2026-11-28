@@ -17,7 +17,7 @@ import time
 import numpy as np
 from PIL import Image
 
-from .capture import state_dir
+from .winutil import state_dir
 from .view import Projection
 
 CAL_FILE = "calibration.json"

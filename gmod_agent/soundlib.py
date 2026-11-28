@@ -194,8 +194,22 @@ def _read_at(path, offset, size) -> bytes:
         return fh.read(size)
 
 
+def _ffmpeg() -> str:
+    import shutil
+
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except ImportError:
+        return "ffmpeg"
+
+
 def decode(data: bytes, seconds: float = 1.2) -> np.ndarray:
-    out = subprocess.run(["ffmpeg", "-v", "quiet", "-i", "pipe:0", "-t", str(seconds), "-f", "f32le",
+    out = subprocess.run([_ffmpeg(), "-v", "quiet", "-i", "pipe:0", "-t", str(seconds), "-f", "f32le",
                           "-ac", "1", "-ar", str(RATE), "pipe:1"], input=data, capture_output=True, timeout=20).stdout
     return np.frombuffer(out, np.float32)
 
@@ -275,10 +289,9 @@ def fingerprint(wave: np.ndarray) -> np.ndarray | None:
 
 # --- the library ---------------------------------------------------------------------------
 def data_dir() -> Path:
-    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    d = Path(base) / "gmod-agent"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    from .winutil import data_dir as _data_dir
+
+    return _data_dir()
 
 
 def _sources_signature(root: Path) -> str:

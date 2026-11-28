@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import time
 
-from .capture import state_dir
+from .winutil import state_dir
 
 log = logging.getLogger(__name__)
 

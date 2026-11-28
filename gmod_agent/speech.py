@@ -32,8 +32,9 @@ MODELS = {
 
 
 def models_dir() -> Path:
-    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    path = Path(base) / "gmod-agent" / "models"
+    from .winutil import data_dir
+
+    path = data_dir() / "models"
     path.mkdir(parents=True, exist_ok=True)
     return path
 

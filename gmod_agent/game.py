@@ -11,12 +11,21 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from gi.repository import GLib
-
 from . import audio, view
-from .capture import WindowCapture
-from .focus import FocusGuard
-from .inputdev import VirtualInput
+from .winutil import IS_WINDOWS
+
+if IS_WINDOWS:
+    from . import audio_win as audio_io
+    from .capture_win import WindowCapture
+    from .focus_win import FocusGuard
+    from .inputdev_win import VirtualInput
+else:
+    from gi.repository import GLib
+
+    audio_io = audio
+    from .capture import WindowCapture
+    from .focus import FocusGuard
+    from .inputdev import VirtualInput
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +45,7 @@ class Config:
     digest_min_db: float = -38.0     # quieter sounds are not reported to the model
     ptt_key: str = "x"
     keyboard_layout: str | None = None  # e.g. "de" or "fr(azerty)"; detected when None
+    voice_device: str | None = None     # Windows: playback device for the voice (a virtual cable)
     focus_guard: bool = True
     listen: bool = True
     speak: bool = True
@@ -154,25 +164,35 @@ class Game:
 
     # setup --------------------------------------------------------------------------
     def start(self) -> None:
-        self._loop = GLib.MainLoop()
-        threading.Thread(target=self._loop.run, daemon=True, name="glib").start()
+        self._loop = None
+        if not IS_WINDOWS:
+            self._loop = GLib.MainLoop()
+            threading.Thread(target=self._loop.run, daemon=True, name="glib").start()
         self._load_settings()
         self.focus = FocusGuard(self.cfg.window_class)
         if self.cfg.focus_guard:
             self.focus.start()
         self.focus.listeners.append(self._on_focus)
-        self.capture = WindowCapture()
+        self.capture = WindowCapture(self.cfg.window_class) if IS_WINDOWS else WindowCapture()
         self.capture.start()
         self.input = VirtualInput(self.yaw_per_count, self.pitch_per_count, layout=self.cfg.keyboard_layout)
         if self.cfg.listen or self.cfg.speak:
-            self.links = audio.LinkKeeper(self.cfg.audio_app)
+            self.links = audio_io.LinkKeeper(self.cfg.audio_app)
             if self.cfg.listen:
                 self.analyzer = audio.Analyzer(self._on_sound)
-                self.listener = audio.Listener(self.analyzer, self.links)
+                self.listener = audio_io.Listener(self.analyzer, self.links)
                 self.listener.start()
             if self.cfg.speak:
-                self.speaker = audio.Speaker(self.links, monitor=self.cfg.hear_voice)
-                self.speaker.start()
+                if IS_WINDOWS:
+                    self.speaker = audio_io.Speaker(self.links, monitor=self.cfg.hear_voice,
+                                                    device=self.cfg.voice_device, listener=self.listener)
+                else:
+                    self.speaker = audio_io.Speaker(self.links, monitor=self.cfg.hear_voice)
+                try:
+                    self.speaker.start()
+                except RuntimeError as exc:
+                    log.warning("Voice output unavailable: %s", exc)
+                    self.speaker = None
             time.sleep(0.3)
             self.links.sync()
             self.links.start()
@@ -223,6 +243,8 @@ class Game:
                                       f"pitch x{cal.get('pitch_scale', 1):.4f}")
 
     def open_overlay(self, url: str) -> None:
+        if IS_WINDOWS:
+            raise RuntimeError(f"the floating overlay is Linux-only; open {url} in a browser instead")
         from . import overlay
 
         overlay.close(getattr(self, "overlay_proc", None), self.focus)
@@ -246,7 +268,8 @@ class Game:
             pass
         self.capture.stop()
         self.focus.stop()
-        self._loop.quit()
+        if self._loop is not None:
+            self._loop.quit()
 
     # guards -------------------------------------------------------------------------
     def _on_focus(self, focused: bool) -> None:
@@ -323,6 +346,10 @@ class Game:
                 log.exception("watchdog")
 
     def held_names(self) -> str:
+        if IS_WINDOWS:
+            from .inputdev_win import name_of
+
+            return "+".join(name_of(c) for c in sorted(self.input.held)) or "none"
         from evdev import ecodes as e
         names = []
         for c in sorted(self.input.held):
@@ -635,6 +662,15 @@ def find_game_dir() -> Path | None:
     home = Path.home()
     roots = [home / ".local/share/Steam", home / ".steam/steam", home / ".steam/root",
              home / ".var/app/com.valvesoftware.Steam/.local/share/Steam"]
+    if IS_WINDOWS:
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+                roots.insert(0, Path(winreg.QueryValueEx(k, "SteamPath")[0]))
+        except OSError:
+            pass
+        roots.append(Path(r"C:\Program Files (x86)\Steam"))
     libs: list[Path] = []
     for root in roots:
         vdf = root / "steamapps/libraryfolders.vdf"

@@ -120,7 +120,11 @@ class FakeInput:
         pass
 
     def code(self, name):
-        from gmod_agent.inputdev import key_code
+        from gmod_agent.winutil import IS_WINDOWS
+        if IS_WINDOWS:
+            from gmod_agent.inputdev_win import key_code
+        else:
+            from gmod_agent.inputdev import key_code
         return key_code(name)
 
     def point(self, nx, ny):
@@ -139,7 +143,7 @@ class FakeFocus:
     backend = "fake"
     window_rect = (68.0, 0.0, 2560.0, 1440.0)   # like the real setup: shifted right by a panel
     desktop_rect = (0.0, 0.0, 2560.0, 1440.0)
-    from gmod_agent.focus import FocusGuard
+    from gmod_agent.game import FocusGuard
     to_desktop = FocusGuard.to_desktop
 
 
@@ -589,6 +593,7 @@ class KnowledgeTest(unittest.TestCase):
 
 
 class KeymapTest(unittest.TestCase):
+    @unittest.skipIf(__import__("sys").platform == "win32", "XKB layouts are Linux-only")
     def test_layouts(self):
         from evdev import ecodes as e
 
