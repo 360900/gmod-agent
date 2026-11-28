@@ -48,7 +48,7 @@ The first start downloads about 650 MB of speech and sound models.
 
 ```sh
 .venv/bin/gmod-agent --name <in-game name>   # start the game first, pick its window once
-.venv/bin/gmod-agent play --duo              # Opus strategist + Sonnet pilot
+.venv/bin/gmod-agent play --duo              # Opus strategist, Sonnet pilot and Sonnet voice
 ```
 
 `play` without `--duo` runs one model (`--model haiku`, or `--client opencode`). Interactive

@@ -522,6 +522,14 @@ class Game:
                 "\nYOU MAY SHOOT: nobody (only someone you hear AND see shooting at you)")
         return out
 
+    def voice_brief(self) -> str:
+        """What the voice agent needs of the strategist's picture: the situation and goal."""
+        o = self.orders
+        parts = [f"SITUATION: {o['situation']}" if o.get("situation") else "SITUATION: not published yet"]
+        if o.get("goal"):
+            parts.append(f"GOAL: {o['goal']}")
+        return "\n".join(parts)
+
     def may_shoot(self) -> str | None:
         """None when shooting is allowed, else why not. With a strategist (duo), the pilot shoots
         only whom the orders name, or in self-defense: a gunshot heard right before a hit. Damage
@@ -545,7 +553,7 @@ class Game:
         """Everything that happened since the model's previous call, compressed."""
         evs = [e for e in self.events.since(self.cursors.get(who, 0)) if e.kind != "action"]
         if who == "pilot":  # the pilot gets its orders separately, and needs little else
-            evs = [e for e in evs if not e.data.get("orders")]
+            evs = [e for e in evs if not e.data.get("orders") and e.kind != "callout"]
         if mark:
             self.cursors[who] = self.events.next_id - 1
         header = ""
@@ -559,6 +567,9 @@ class Game:
         talk = []   # the conversation in voice chat, shown on its own so it is never buried
         groups: dict[tuple, list[Event]] = {}
         for e in evs:
+            if who == "voice" and e.kind == "callout":
+                talk.append(f"- CALLOUT from the strategist, say it now: {e.text}")
+                continue
             if who != "pilot" and (e.kind == "heard" or (e.kind == "said" and not e.text.startswith(("chat:", "team chat:")))):
                 speaker = "YOU" if e.kind == "said" else "player, TO YOU" if self.addressed(e.text) else "player"
                 talk.append(f"- {now - e.t:.0f}s ago {speaker}: {e.text}")

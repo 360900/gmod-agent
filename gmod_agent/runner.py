@@ -28,6 +28,7 @@ ROLES = {  # role -> (MCP path, starting prompt)
     "solo": ("/mcp", KNOWLEDGE / "play.md"),
     "pilot": ("/pilot/mcp", KNOWLEDGE / "pilot.md"),
     "strategist": ("/strategist/mcp", KNOWLEDGE / "strategist.md"),
+    "voice": ("/voice/mcp", KNOWLEDGE / "voice.md"),
 }
 
 
@@ -97,7 +98,7 @@ class Runner:
                  think: bool = True):
         self.client, self.port, self.model, self.role, self.effort = client, port, model, role, effort
         self.think = think
-        self.prefix = {"solo": "", "pilot": "[P]", "strategist": "[S]"}[role]
+        self.prefix = {"solo": "", "pilot": "[P]", "strategist": "[S]", "voice": "[V]"}[role]
         self.proc: subprocess.Popen | None = None
         self.restart_reason = ""
         self.stopping = False
@@ -204,6 +205,7 @@ def main(argv: list[str]) -> None:
     p.add_argument("--strategist-effort", choices=EFFORTS, default="high")
     p.add_argument("--pilot-model", default="sonnet")
     p.add_argument("--pilot-thinking", action="store_true", help="let the pilot think before acting (slower)")
+    p.add_argument("--voice-model", default="sonnet", help="the agent that does the talking (duo)")
     p.add_argument("--pilot-effort", choices=EFFORTS, default="low", help="low keeps the pilot quick")
     p.add_argument("--port", type=int, default=8765)
     args = p.parse_args(argv)
@@ -218,7 +220,8 @@ def main(argv: list[str]) -> None:
         raise SystemExit(f"The daemon isn't running on port {args.port} ({exc}). Start `gmod-agent` first.")
     runners = ([Runner("claude", args.port, args.strategist_model, "strategist", args.strategist_effort),
                 Runner("claude", args.port, args.pilot_model, "pilot", args.pilot_effort,
-                       think=args.pilot_thinking)] if args.duo
+                       think=args.pilot_thinking),
+                Runner("claude", args.port, args.voice_model, "voice", "low", think=False)] if args.duo
                else [Runner(args.client, args.port, args.model, effort=args.effort)])
     threads = [threading.Thread(target=r.run, daemon=True, name=f"runner-{r.role}") for r in runners]
     for t in threads:

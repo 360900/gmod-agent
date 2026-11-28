@@ -644,6 +644,28 @@ class DuoTest(unittest.TestCase):
         self.assertNotIn("act", ROLE_TOOLS["strategist"])     # the strategist can't move or shoot
         self.assertNotIn("say", ROLE_TOOLS["pilot"])          # the pilot doesn't talk
         self.assertIn("set_orders", ROLE_TOOLS["strategist"])
+        self.assertNotIn("say", ROLE_TOOLS["strategist"])     # the voice agent talks
+        self.assertIn("say", ROLE_TOOLS["voice"])
+        self.assertNotIn("act", ROLE_TOOLS["voice"])
+
+    def test_callouts_reach_the_voice_only(self):
+        import anyio
+        from mcp import Client
+
+        from gmod_agent.server import build
+
+        g = make_game()
+
+        async def run():
+            async with Client(build(g, "strategist")) as c:
+                await c.call_tool("set_orders", {"orders": "Stay put.", "situation": "Innocent; Tim KOS",
+                                                 "callout": "KOS Tim, green jacket, he killed Sarah"})
+
+        anyio.run(run)
+        voice = g.digest(who="voice")
+        self.assertIn("CALLOUT from the strategist, say it now: KOS Tim", voice)
+        self.assertNotIn("CALLOUT", g.digest(who="pilot"))
+        self.assertIn("SITUATION: Innocent; Tim KOS", g.voice_brief())
 
     def test_duo_commands(self):
         from gmod_agent.runner import ROLES, _claude_cmd
@@ -1331,7 +1353,7 @@ class DeadTest(unittest.TestCase):
         g.body.dead = True
 
         async def run():
-            async with Client(build(g, "strategist")) as c:
+            async with Client(build(g, "voice")) as c:
                 return (await c.call_tool("chat", {"text": "who killed Bob?"})).content[0].text
 
         self.assertIn("you're dead", anyio.run(run))

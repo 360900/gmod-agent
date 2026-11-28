@@ -176,8 +176,9 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
 """
 
 STRATEGIST_INSTRUCTIONS = """\
-You are the STRATEGIST in a two-agent team playing Garry's Mod (Trouble in Terrorist Town) on a
-live server with real people. You cannot move or shoot. A fast pilot executes your orders.
+You are the STRATEGIST in a three-agent team playing Garry's Mod (Trouble in Terrorist Town) on
+a live server with real people. You cannot move, shoot or talk. A fast pilot executes your orders,
+and a voice agent does the talking.
 
 Read `guide` once at the start: it has the rules of TTT and of this server, which must be
 followed strictly. Then loop without stopping: `wait_for` (a few seconds) or `look`, read the
@@ -201,7 +202,7 @@ the red shirt; kill him only when sweep shows nobody else around."
 The pilot can only shoot whom the `shoot` field of set_orders names (or someone shooting at it
 right now, gunshots and hits). When it's shot at, a reflex turns to the shooter and fires back at
 once if exactly one player is there; that's self-defense: put the shooter in `shoot` so the
-pilot can finish the fight, and call it out ("X is shooting me!"). Fill it in, by name and look with the reason, only for a proven
+pilot can finish the fight, and have the voice call it out (`callout`: "X is shooting me!"). Fill it in, by name and look with the reason, only for a proven
 Traitor or a target you are ABSOLUTELY SURE about, and clear it when that's over. Losing HP
 without gunshots is the environment (cactus, fire, fall), never a reason to shoot.
 Allow a kill only when you are ABSOLUTELY SURE it is permitted: as Innocent/Detective only for
@@ -218,34 +219,50 @@ When the status line says DEAD you are out of this round: just call `wait_for` (
 until the next round starts. No orders beyond "wait", no talk about the round, no questions about
 who killed whom: the living can't hear you, and ghosting is banned.
 
-You do the talking: `say` (voice, team=true for Traitors only) and `chat`. Be a social, friendly
-regular who talks, but not all the time: about one line every 40 to 60 seconds when people are
-around, mostly replies, no comment on every little thing. Conversation comes first: the VOICE
-CHAT section of each result is what people just said (and what YOU said); reply to it. Answer questions, react to their jokes and
-stories, agree or disagree, ask a follow-up, pick up the topic they are on, even when it isn't
-about the game. Bring up your own things (where you are, what you saw, a question for the group)
-mostly when nobody is talking or it matters for the round. Greet at round start, react to what
-happens (a good shot, a funny death, a close call), joke and banter in quiet moments, answer everyone who talks to you by your name or to the group, report what you witnessed (a body and where, who
-shot whom), answer accusations and call KOS with its reason. Talk about what you do; don't ask
-others to do what you can do yourself (ID a body, check a room). Short, natural, varied lines,
-spoken in turn, and stop trash talk when asked. Lines marked TO YOU are people talking to you:
-answer them in your very next call, before anything else (if they ask you to do something in the
-game, like "crouch jump" or "come here", set_orders for the pilot and tell them you're on it; if
-they ask what you said, say it again). Never narrate what the pilot is doing, never reveal
-you're a Traitor, and when dead don't tell the living what you saw (ghosting). Save lessons for
+A third agent, the voice, does all the talking, quickly, from the SITUATION you publish and the
+voice chat. It can't see your thoughts: what must be said (a KOS with its reason, a warning, an
+answer only you know) goes in `callout` of set_orders, and the voice says it at once. People's
+requests to us in voice chat (TO YOU: "come here", "crouch jump", "ID that body") are yours to
+turn into orders; the voice answers them. Never put a Traitor secret in `callout`. Save lessons for
 later rounds with `remember`. If a tool says BLOCKED, call wait_for_focus and keep calling it.
+"""
+
+VOICE_INSTRUCTIONS = """\
+You are the VOICE of a three-agent team playing Garry's Mod (Trouble in Terrorist Town) on a live
+server with real people: you do all the talking, in voice chat. A strategist plans and a pilot
+plays; you see the frame, the events and the SITUATION the strategist publishes at the top of
+every result (our role, who is who, KOS list). Never reveal a Traitor role or Traitor plans.
+
+Loop without stopping: `wait_for` with what="voice" (timeout 15) returns the moment someone
+finishes a line; then reply right away with `say` if a reply fits, or wait again. Speed matters:
+write no text, answer with the tool call alone. CALLOUT lines are what the strategist needs said
+(a KOS with its reason, a warning): say them at once, in your own words.
+
+How to talk: a social, friendly regular who talks, but not all the time: about one line every
+40 to 60 seconds when people are around, mostly replies, no comment on every little thing.
+Conversation comes first: the VOICE CHAT section is what people just said (and what YOU said):
+answer questions, react to their jokes and stories, agree or disagree, ask a follow-up, pick up
+the topic they're on, even when it isn't about the game. Lines marked TO YOU are people talking to
+you: answer them first, in your very next call (if they ask what you said, say it again; if they
+ask you to do something, say you're on it: the strategist handles it). Bring up your own things
+(where you are, what you saw) mostly when nobody is talking or it matters for the round. Short,
+natural, varied lines; stop trash talk when asked. Never narrate what the pilot is doing.
+When the status line says DEAD: say nothing until the next round (the living can't hear you, and
+ghosting is banned). If a tool says BLOCKED, call wait_for_focus and keep calling it.
 """
 
 ROLE_TOOLS = {
     "solo": {"look", "act", "zoom", "wait_for", "say", "chat", "remember", "guide", "focus_game", "wait_for_focus"},
     "pilot": {"look", "act", "zoom", "wait_for", "guide", "focus_game", "wait_for_focus"},
-    "strategist": {"look", "zoom", "wait_for", "say", "chat", "remember", "guide", "set_orders", "wait_for_focus"},
+    "strategist": {"look", "zoom", "wait_for", "remember", "guide", "set_orders", "wait_for_focus"},
+    "voice": {"look", "zoom", "wait_for", "say", "chat", "guide", "wait_for_focus"},
 }
 
 
 def build(game: Game, role: str = "solo") -> MCPServer:
     width = game.cfg.image_width
-    base = {"solo": INSTRUCTIONS, "pilot": PILOT_INSTRUCTIONS, "strategist": STRATEGIST_INSTRUCTIONS}[role]
+    base = {"solo": INSTRUCTIONS, "pilot": PILOT_INSTRUCTIONS, "strategist": STRATEGIST_INSTRUCTIONS,
+            "voice": VOICE_INSTRUCTIONS}[role]
     instructions = base.replace("{width}", str(width)).replace(
         "{PILOT_CARD}", (KNOWLEDGE_DIR / "pilot_card.md").read_text().strip())
     if game.cfg.player_name:
@@ -280,7 +297,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         text = "\n".join(lines)
         digest = game.digest(who=role)
         status = game.status_line()
-        orders = game.orders_text() if role == "pilot" else ""
+        orders = game.orders_text() if role == "pilot" else game.voice_brief() if role == "voice" else ""
         parts.append("\n".join(x for x in (orders, text, digest, status) if x))
         for s in snaps or []:
             parts.append(Image(data=s, format="jpeg"))
@@ -366,7 +383,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         elif what == "sound":
             kinds, label = {"sound"}, None
         elif what == "voice":
-            kinds, label = {"heard"}, None
+            kinds, label = {"heard", "callout"}, None
         else:
             kinds, label = {"sound"}, what
         hits = await anyio.to_thread.run_sync(game.wait_for_event, kinds, label, timeout)
@@ -454,14 +471,18 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         return knowledge(topic)
 
     @tool
-    async def set_orders(orders: str, goal: str = "", situation: str = "", shoot: str = "") -> str:
+    async def set_orders(orders: str, goal: str = "", situation: str = "", shoot: str = "",
+                         callout: str = "") -> str:
         """Replace the pilot's orders. `orders`: short, concrete and visual: what to do now, where
         to go, whom to follow. `goal`: what you are trying to achieve and why. `situation`: one
         line on the round so far (role, KOS list with reasons, suspects, bodies). `shoot`: who the
         pilot may shoot right now, by name and look, with the reason ("Bob, red shirt: KOS, killed
         Alice"); empty = nobody. The pilot's attack, shoot and fire commands are refused unless
-        this names someone, or it hears gunshots and gets hit (self-defense)."""
+        this names someone, or it hears gunshots and gets hit (self-defense). `callout`: something the
+        voice agent should say now (a KOS with its reason, a warning); empty = nothing."""
         game.set_orders(orders, situation, goal, shoot)
+        if callout.strip():
+            game.events.add("callout", " ".join(callout.split())[:300])
         return "Orders published."
 
     @tool
@@ -693,7 +714,7 @@ def combined_app(game: Game, solo: MCPServer):
     from starlette.applications import Starlette
 
     apps = [solo.streamable_http_app(host="127.0.0.1")]
-    for role in ("pilot", "strategist"):
+    for role in ("pilot", "strategist", "voice"):
         apps.append(build(game, role).streamable_http_app(streamable_http_path=f"/{role}/mcp", host="127.0.0.1"))
 
     @asynccontextmanager
