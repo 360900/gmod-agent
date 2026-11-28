@@ -528,3 +528,27 @@ def _models():
     from gmod_agent.winutil import data_dir
 
     return data_dir() / "models" / "pp-ocrv6-small-rec"
+
+
+class ShowposTextTest(unittest.TestCase):
+    def test_reads_position_and_angles_without_templates(self):
+        from PIL import Image, ImageDraw, ImageFont
+
+        from gmod_agent.showpos import OcrShowpos
+
+        if not (_models() / "inference.onnx").exists():
+            self.skipTest("text reader model not downloaded")
+        try:
+            font = ImageFont.truetype("DejaVuSansMono.ttf", 11)
+        except OSError:
+            self.skipTest("no DejaVu font")
+        img = Image.new("RGB", (2560, 1440), (70, 60, 50))
+        d = ImageDraw.Draw(img)
+        x, y = 2113, 6
+        for k, line in enumerate(("pos:  -1880.19 220.75 129.82", "ang:  -1.30 -105.29 0.00", "vel:  220.00")):
+            d.text((x, y + 13 * k), line, fill=(255, 255, 255), font=font, stroke_width=1, stroke_fill=(0, 0, 0))
+        r = OcrShowpos()
+        s = r.read(img, want_ang=True)
+        self.assertEqual(s.pos, (-1880.19, 220.75, 129.82))
+        self.assertEqual(s.ang, (-1.30, -105.29, 0.00))
+        self.assertIsNone(r.read(Image.new("RGB", (2560, 1440), (70, 60, 50))).pos)

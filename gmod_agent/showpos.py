@@ -483,3 +483,73 @@ def save_font(font: dict, path: Path = FONT_FILE) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(font, indent=1))
     _FONT = None
+
+
+# --- reading with the text reader: no learned templates needed ---------------------------------
+_NUM = r"(-?\d{1,6}\.\d\d)"
+
+
+class OcrShowpos:
+    """Reads the cl_showpos lines with the general text reader (ocr.py): slower than the glyph
+    templates (~5 ms a line) but needs no calibration, so the exact position works from the
+    first frame. The lines sit at a fixed place near the top right; where exactly is found once
+    per window size by trying a grid of places (about a second, off the control loop)."""
+
+    LINE_H, PITCH, WIDTH = 12, 13, 200   # pixels: the font doesn't scale with the window
+
+    def __init__(self, reader=None):
+        from .ocr import TextReader
+
+        self.reader = reader or TextReader()
+        self._anchor: dict[tuple[int, int], tuple[int, int]] = {}   # size -> (x, y) of the pos line
+
+    def _line(self, frame, x: int, y: int) -> str:
+        text, conf = self.reader.read(frame.crop((x, y, x + self.WIDTH, y + self.LINE_H)))
+        return text if conf >= 0.75 else ""
+
+    def _triple(self, text: str):
+        import re
+
+        m = re.search(_NUM + r"\s*" + _NUM + r"\s*" + _NUM, text.replace(" ", " "))
+        return tuple(float(v) for v in m.groups()) if m else None
+
+    def _find(self, frame) -> tuple[int, int] | None:
+        import re
+
+        W, _ = frame.size
+        best = None
+        for y in range(0, 26, 2):
+            for x in range(W - 600, W - 300, 10):
+                text = self._line(frame, x, y)
+                # scanning from the left, the first place that holds the label and all three
+                # numbers is the tightest: least room for the kill feed on the right
+                if re.match(r"\W*[pf][o0]s", text) and self._triple(text):
+                    return x, y
+        return best
+
+    def read(self, frame, want_ang: bool | None = None) -> Showpos:
+        """pos every time; ang every 4th read unless asked (the yaw between readings comes
+        from our own turns anyway)."""
+        self._n = getattr(self, "_n", 0) + 1
+        if want_ang is None:
+            want_ang = self._n % 4 == 1
+        res = Showpos()
+        size = frame.size
+        a = self._anchor.get(size)
+        if a is None:
+            a = self._find(frame)
+            if a is None:
+                res.detail["reason"] = "no pos line found"
+                return res
+            self._anchor[size] = a
+        x, y = a
+        vals = self._triple(self._line(frame, x, y))
+        if vals is not None and all(abs(v) <= 65536 for v in vals):
+            res.pos = vals
+        else:
+            res.detail["pos"] = "unreadable (covered by a message, or moved)"
+        if want_ang:
+            ang = self._triple(self._line(frame, x, y + self.PITCH))
+            if ang is not None and -90.01 <= ang[0] <= 90.01 and -360.01 <= ang[1] <= 360.01:
+                res.ang = ang
+        return res

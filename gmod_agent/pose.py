@@ -13,6 +13,11 @@ captured frame and keeps our own bookkeeping honest:
 - position: exact, so the navigator can plan on the map, stuck detection is "the position
   doesn't change", and falls, water and hazards are known by where we are.
 
+Reading: with glyph templates learned from captures (showpos.py, ~1 ms a frame) when they
+exist, else with the general text reader (showpos.OcrShowpos, ~25 ms a reading, so about 15
+readings a second), which needs no calibration. Between readings the position is extrapolated
+from the velocity.
+
 Conventions (Source): units are inches, z up, yaw in degrees counter-clockwise from +x, pitch
 positive DOWN. The daemon's input.pitch is positive up; it's converted here.
 """
@@ -72,6 +77,7 @@ class PoseTracker:
     def __init__(self, game):
         self.game = game
         self.reader = showpos.ShowposTracker() if showpos.font_available() else None
+        self.mode = "templates" if self.reader is not None else "text reader"
         self.pose: Pose | None = None
         self.yaw_offset: float | None = None   # world yaw = offset - yaw_total
         self._offset_cand: tuple[float, int] | None = None
@@ -86,16 +92,31 @@ class PoseTracker:
         return self.reader is not None
 
     def start(self) -> None:
-        if self.reader is None:
-            log.info("cl_showpos glyph templates are missing: exact position unavailable "
-                     "(run `gmod-agent showpos learn`); navigation uses the depth-only fallback")
-            return
         threading.Thread(target=self._loop, daemon=True, name="pose").start()
+
+    def _ensure_reader(self) -> bool:
+        if self.reader is not None:
+            return True
+        try:
+            self.reader = showpos.ShowposTracker(showpos.OcrShowpos())
+            return True
+        except Exception as exc:
+            log.warning("exact position unavailable (no text reader: %s); `move` steers by depth only", exc)
+            self.reader = False
+            return False
 
     # queries ------------------------------------------------------------------------------
     def current(self, max_age: float = STALE_S) -> Pose | None:
+        """The newest pose, moved on by its velocity to now (at most 0.25 s of it)."""
         p = self.pose
-        return p if p is not None and p.age() <= max_age else None
+        if p is None or p.age() > max_age:
+            return None
+        dt = min(0.25, p.age())
+        if dt < 0.01:
+            return p
+        vx, vy, vz = p.vel
+        eye = (p.eye[0] + vx * dt, p.eye[1] + vy * dt, p.eye[2])
+        return Pose(p.t, eye, p.yaw, p.pitch, p.speed, p.vel, p.crouched)
 
     def at(self, t: float, within: float = 0.12) -> Pose | None:
         """The reading from the frame that arrived closest to t (the frame the model saw)."""
@@ -132,9 +153,11 @@ class PoseTracker:
         last = 0.0
         while True:
             try:
-                if not self.game.model_playing():
+                if not self.game.model_playing() or not self.game.input_allowed():
                     time.sleep(0.25)
                     continue
+                if not self._ensure_reader():
+                    return
                 frame = self.game.capture.frame(after=last, timeout=0.2)
                 arrived = time.monotonic() - min(0.2, self.game.capture.frame_age)
                 if arrived <= last:
