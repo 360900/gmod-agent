@@ -1,0 +1,166 @@
+"""Which map we're on, and its navigation data.
+
+The client has every map it can play on disk (workshop GMAs, download/maps), but nothing says
+which one is loaded. The exact eye positions from cl_showpos say it: an eye position must be in
+open space inside the world, with a floor under the feet, and a trail of them fits only one map.
+So this collects positions while playing, asks world.mapid which map they fit, and loads that
+map's navigation (world.mapnav: built in a background thread on first sight, then cached).
+
+Until a map is identified with confidence, `nav` is None and navigation falls back to the
+depth-only navigator: an uncertain match never becomes hard collision truth. After that every
+position is checked against the map; if positions stop fitting (map change, wrong match) it
+lets go of the map and identifies again.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+import time
+
+log = logging.getLogger(__name__)
+
+SAMPLE_SPACING = 48.0     # units between position samples kept for identification
+MIN_SAMPLES = 6
+MAX_SAMPLES = 60
+MISFIT_LIMIT = 8          # positions in a row that don't fit the loaded map: identify again
+
+
+class MapManager:
+    def __init__(self, game):
+        self.game = game
+        self.name: str | None = None
+        self.nav = None                 # world.mapnav.MapNav once loaded
+        self.state = "unknown"          # unknown | identifying | loading | ready | failed
+        self.detail = ""
+        self.samples: list[tuple[float, float, float]] = []
+        self._misfits = 0
+        self._busy = threading.Lock()
+        self._last_check = 0.0
+        self._rejected: set[str] = set()
+
+    # status -------------------------------------------------------------------------------------
+    def text(self) -> str:
+        if self.state == "ready":
+            return f"map {self.name}"
+        if self.state == "loading":
+            return f"learning map {self.name}{' ' + self.detail if self.detail else ''}"
+        if self.state == "identifying":
+            return "identifying the map"
+        return ""
+
+    # input ---------------------------------------------------------------------------------------
+    def on_pose(self, pose) -> None:
+        """Called by the pose tracker for every new position."""
+        eye = pose.eye
+        if not self.samples or math.dist(eye, self.samples[-1]) >= SAMPLE_SPACING:
+            self.samples.append(eye)
+            del self.samples[:-MAX_SAMPLES]
+        now = time.monotonic()
+        if self.state == "ready":
+            if now - self._last_check > 0.5:
+                self._last_check = now
+                self._check_fit(pose)
+            return
+        if self.state in ("unknown", "failed") and len(self.samples) >= MIN_SAMPLES and not self._busy.locked():
+            threading.Thread(target=self._identify, daemon=True, name="map-identify").start()
+
+    def forget(self, why: str) -> None:
+        """Map change or a match that stopped fitting: identify again from fresh samples."""
+        if self.nav is not None:
+            log.info("letting go of map %s: %s", self.name, why)
+            self.game.events.add("system", f"Map knowledge dropped ({why}); identifying the map again")
+            if self.name:
+                self._rejected.add(self.name)
+        self.nav, self.name, self.state, self.detail = None, None, "unknown", ""
+        self.samples = self.samples[-2:]
+        self._misfits = 0
+        mapnav = getattr(self.game, "mapnav", None)
+        if mapnav is not None and mapnav.active:
+            mapnav.stop("map knowledge dropped")
+
+    def _check_fit(self, pose) -> None:
+        nav = self.nav
+        if nav is None:
+            return
+        if nav.fits(pose.eye):
+            self._misfits = 0
+            self._rejected.clear()
+            return
+        self._misfits += 1
+        if self._misfits >= MISFIT_LIMIT:
+            self.forget("positions no longer fit the map")
+
+    # identification and loading --------------------------------------------------------------------
+    def _identify(self) -> None:
+        if not self._busy.acquire(blocking=False):
+            return
+        try:
+            from .world import mapid
+
+            self.state = "identifying"
+            name, confidence, why = mapid.identify(list(self.samples), game_dir=self.game.cfg.game_dir,
+                                                   prefer=self._last_known(), exclude=self._rejected)
+            if name is None or confidence < 0.9:
+                self.state, self.detail = "unknown", why
+                log.info("map not identified yet: %s", why)
+                return
+            self._load(name)
+        except Exception as exc:
+            log.exception("map identification")
+            self.state, self.detail = "failed", str(exc)
+        finally:
+            self._busy.release()
+
+    def _load(self, name: str) -> None:
+        from .world.mapnav import MapNav
+
+        self.state, self.name, self.detail = "loading", name, ""
+        self.game.events.add("system", f"Map identified: {name}; loading its walkable areas")
+        t0 = time.monotonic()
+
+        def progress(text: str) -> None:
+            self.detail = text
+
+        nav = MapNav.load(name, progress=progress)
+        if self.name != name:   # forgotten while loading
+            return
+        self.nav, self.state, self.detail = nav, "ready", ""
+        self._remember(name)
+        self.game.events.add("system", f"Map {name} ready ({time.monotonic() - t0:.1f} s): goto plans paths "
+                                       "on the map, around walls, lava and deadly drops")
+
+    def _last_known(self) -> str | None:
+        return self._state().get("last_map")
+
+    def _remember(self, name: str) -> None:
+        st = self._state()
+        st["last_map"] = name
+        try:
+            from .winutil import state_dir
+            import json
+
+            (state_dir() / "maps.json").write_text(json.dumps(st))
+        except OSError:
+            pass
+
+    @staticmethod
+    def _state() -> dict:
+        try:
+            from .winutil import state_dir
+            import json
+
+            return json.loads((state_dir() / "maps.json").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    # questions for the reflexes ------------------------------------------------------------------
+    def environment_at(self, feet, hurting: bool = False) -> str:
+        """'hazard' inside a hurt volume, 'water' under water, else ''. Traitor traps (hurt
+        volumes that start off) count only while they're hurting us: knowing where hidden
+        traps are would be an advantage no player has."""
+        nav = self.nav
+        if nav is None:
+            return ""
+        return nav.environment_at(feet, hurting=hurting)

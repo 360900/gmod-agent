@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import shlex
 import threading
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import audio, view
+from .executive import Ch, Prio
 from .winutil import IS_WINDOWS
 
 if IS_WINDOWS:
@@ -92,6 +94,12 @@ class EventLog:
         with self.cond:
             return [e for e in self.items if e.id > after_id]
 
+    def since_with_last(self, after_id: int) -> tuple[list[Event], int]:
+        """Events after after_id and the id of the newest one, read under one lock, so an event
+        added meanwhile is neither lost nor shown twice."""
+        with self.cond:
+            return [e for e in self.items if e.id > after_id], self.next_id - 1
+
 
 MODEL_ACTIVE_S = 30.0
 
@@ -160,6 +168,10 @@ Held keys are released if you make no call for 15 s."""
 
 
 class Game:
+    # commands with which the model takes over the body by hand: they end a running goto
+    HANDS_ON = ("aim", "aimat", "sweep", "level", "stop", "stopmove", "walk", "attack", "cjump", "hold",
+                "down", "track")
+
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.events = EventLog()
@@ -184,7 +196,17 @@ class Game:
         self.turned_since = [0.0, 0.0]
         self.turn_log: deque = deque(maxlen=400)   # (time, yaw, pitch) of every turn, for the tracker
         self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
-        self.navigator = None
+        self.navigator = None   # depth-only fallback (nav.py)
+        self.mapnav = None      # map navigation (navigator.py), used when position and map are known
+        self.maps = None
+        self.pose = None
+        from .executive import Executive
+
+        self.exe = Executive(self)        # the only way to the view, legs, trigger and hands
+        self.typing = threading.Event()   # chat is being typed: nothing else may press keys
+        self.model_pose = None            # the exact pose behind the model's last image
+        self.interact = None
+        self.survival = None
         self.tracker = None
         self.model_markers: list[dict] = []
         self._cvars: dict[str, str] = {}
@@ -232,7 +254,7 @@ class Game:
             self.links.start()
         from . import speech
         from .body import Body
-
+        threading.Thread(target=self._exe_loop, daemon=True, name="executive").start()
         self.body = Body(self, instincts=self.cfg.instincts)
         self.body.start()
         from .depth import DepthSense
@@ -251,6 +273,21 @@ class Game:
 
         self.navigator = Navigator(self)
         self.navigator.start()
+        from .maps import MapManager
+        from .navigator import MapNavigator
+        from .pose import PoseTracker
+        from .survival import SurvivalGuard
+
+        self.pose = PoseTracker(self)
+        self.maps = MapManager(self)
+        self.mapnav = MapNavigator(self)
+        self.survival = SurvivalGuard(self)
+        from .interact import Interactions
+
+        self.interact = Interactions(self)
+        self.pose.listeners += [self.maps.on_pose, self.survival.on_pose, self.interact.on_pose]
+        self.pose.start()
+        self.mapnav.start()
         speech.attach(self)
         threading.Thread(target=self._watchdog, daemon=True, name="watchdog").start()
         self.events.add("system", f"Started: {self.capture.width}x{self.capture.height}, "
@@ -325,6 +362,7 @@ class Game:
         if not hasattr(self, "body"):
             return  # still starting up: nothing is held yet
         if not focused:
+            self.stop_driving("focus lost")
             self.body.stop_all()
             self.input.release_all()
             self.events.add("system", "Game lost focus: input paused, keys released")
@@ -392,6 +430,9 @@ class Game:
         starts lean; notes carry over."""
         self.round_no += 1
         self.body.dead = False
+        if self.orders.get("t"):
+            # keep t non-zero (duo mode stays duo: may_shoot must not fall back to solo rules)
+            self.orders = {"text": "", "situation": "", "goal": "", "shoot": "", "t": self.orders["t"]}
         self.events.add("status", "Round over: next round starts soon. Context will be compacted; "
                                   "anything worth keeping should be saved with remember().")
         from . import compact
@@ -409,9 +450,47 @@ class Game:
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
         if paused:
+            self.stop_driving("paused")
             self.body.stop_all()
             self.input.release_all()
         self.events.add("system", "Paused from the web UI" if paused else "Resumed from the web UI")
+
+    def _exe_loop(self) -> None:
+        """Expired leases let go, and owners waiting for a channel hear it's free."""
+        while True:
+            time.sleep(0.05)
+            try:
+                self.exe.tick()
+            except Exception:
+                log.exception("executive")
+
+    def stop_driving(self, why: str) -> None:
+        """Everything that moves us by itself lets go: navigators, tracker, leases."""
+        for nav in (self.mapnav, self.navigator):
+            if nav is not None and nav.active:
+                nav.stop(why)
+        if self.tracker is not None and self.tracker.active:
+            self.tracker.stop()
+        if self.exe is not None:
+            self.exe.revoke_all(why)
+
+    def on_death(self) -> None:
+        self.stop_driving("died")
+
+    def on_respawn(self) -> None:
+        """A new life: the game set our view to the spawn's, so the old pitch estimate and the
+        remembered surroundings are wrong (the pose tracker re-anchors both when it can read
+        cl_showpos; without it, level the view)."""
+        if self.pose is None or self.pose.current(1.0) is None:
+            try:
+                self.input.pitch = 0.0
+            except AttributeError:
+                pass
+        depth = getattr(self, "depth", None)
+        if depth is not None:
+            from .depth import Surroundings
+
+            depth.memory = Surroundings()
 
     def _watchdog(self) -> None:
         while True:
@@ -456,26 +535,74 @@ class Game:
 
     def _jump(self, op: str, keys: list[str], ms: float | None) -> str:
         """Every jump is a crouch jump (jump, then crouch at once: the legs come up and you clear
-        more), except in a fight, where this server counts crouch-jumping as an exploit."""
+        more), except in a fight, where this server counts crouch-jumping as an exploit. It runs
+        alongside a goto without stopping it."""
         others = [k for k in keys if k != "space"]
-        if op in ("walk", "hold") and (ms or 0) >= 500:
+        moves = [k for k in others if k in ("w", "a", "s", "d")]
+        held = op in ("walk", "hold") and (ms or 0) >= 500
+        mask = Ch.HANDS | (Ch.LEGS if moves else 0)
+        lease = self.exe.acquire("model-jump", Prio.MODEL, mask, ttl=(ms or 800.0) / 1000 + 0.2, commit=0.0)
+        if lease is None:
+            return f"{op} {'+'.join(keys)}: refused, busy ({self.exe.text()})"
+        if held:
             # Held jump: swims up and climbs out of water, hops up ledges. Only a short crouch at
             # the start (legs up for a ledge): crouching longer sinks you in water.
-            self.body.walk(others + ["space"], ms)
+            if moves:
+                lease.walk(moves, ms)
+            lease.press("space", ms)
             if not self.fighting():
                 time.sleep(0.05)
-                ctrl = self.input.code("ctrl")
-                with self.body._lock:
-                    self.input.press(ctrl)
-                    self.body._releases[ctrl] = time.monotonic() + 0.3
+                lease.press("ctrl", 300)
             return f"{op} {'+'.join(keys)} {ms:g}: holding jump (swims up, climbs out of water, hops onto ledges)"
-        if others:   # e.g. tap w+space: keep walking while jumping
-            self.body.walk(others, None)
+        if moves:   # e.g. tap w+space: keep walking while jumping
+            lease.walk(moves, 700)
         if self.fighting():
-            self.input.tap(self.input.code("space"), 0.04)
+            lease.jump()
             return f"{op} {'+'.join(keys)}: jumped (no crouch in a fight)"
-        self.body.crouch_jump(min(max(ms or 700.0, 400.0), 2000.0))
+        lease.crouch_jump(min(max(ms or 700.0, 400.0), 2000.0))
         return f"{op} {'+'.join(keys)}: crouch jump"
+
+    def _goto(self, op: str, x: float, y: float, ms: float | None) -> str:
+        """goto/use/id/follow on pixel (x, y) of the model's last image. With the exact position
+        and the map: a planned route to that point; otherwise the depth-only navigator (goto)."""
+        ms = max(500.0, min(ms or 12000.0, 20000.0))
+        if self.mapnav is not None and self.mapnav.usable() and self.model_pose is not None:
+            it = self.interact
+            if op == "follow":
+                return it.follow(x, y)
+            hit = it.world_point(x, y, on_person=(op == "goto"))
+            if hit is None:
+                raise ValueError(f"({x:g},{y:g}) doesn't hit anything walkable; pick a point on the floor, "
+                                 "a doorway, a person or a body")
+            target, _ = hit
+            self.model_markers.append({"x": x, "y": y})
+            pose = self.pose.current(1.0)
+            far = f"{math.dist(pose.feet, target) * 0.0254:.0f} m" if pose else "?"
+            if op in ("id", "use"):
+                it.start(op, target, hit[1])
+                return (f"{op} {x:g},{y:g}: walking there ({far}), then " +
+                        ("searching the body; the search window comes back as an image" if op == "id"
+                         else "pressing E on it") + " (check the events)")
+            self.mapnav.go(target, ms, why="goto")
+            return (f"goto {x:g},{y:g}: {far} away, driving there on a planned route (around walls, lava and "
+                    "deadly drops; opens doors, jumps, climbs ladders); stops on arrival or when stuck")
+        if op != "goto":
+            why = (self.maps.text() or "map not identified yet") if self.maps else "unavailable"
+            raise ValueError(f"{op} needs the exact position (cl_showpos 1) and a known map: {why}")
+        ty, tp = self._pixel_turn(x, y)
+        if self.navigator is None:
+            raise ValueError("navigation is unavailable")
+        w, h = self.capture.width or 1920, self.capture.height or 1080
+        proj = view.Projection(self.fov, w, h)
+        self.navigator.go(self.capture.frame(timeout=0.2), proj.yaw_to_x(ty), proj.pitch_to_y(tp), ty, ms)
+        return (f"goto {x:g},{y:g}: navigating there for up to {ms:g} ms without a map (steers around "
+                "obstacles it sees, opens doors with E, stops on arrival, when stuck or hit; check the events)")
+
+    def _cover(self) -> str:
+        return self.interact.cover()
+
+    def _explore(self) -> str:
+        return self.interact.explore()
 
     def _engage(self, a: list[str], fire: bool) -> str:
         """attack/track: hand the player at pixel (x, y) of the last image to the tracker."""
@@ -496,6 +623,7 @@ class Game:
         if self.overlay_open:   # the user's Steam (chats, friends) is on screen: never send it
             raise InputBlocked(self.OVERLAY_MSG)
         frame = self.capture.frame(after=after, timeout=0.25)
+        frame_t = time.monotonic() - min(0.25, getattr(self.capture, "frame_age", 0.0))
         depth = getattr(self, "depth", None)
         space = depth.fresh() if depth else None
         around = depth.around() if depth is not None and hasattr(depth, "around") else None
@@ -506,7 +634,11 @@ class Game:
             self.model_frame = frame
             self.model_proj = proj
             self.model_pitch = self.input.pitch
-            self.turned_since = [0.0, 0.0]
+            # turns made since the frame arrived are still to be corrected for
+            self.turned_since = [sum(y for t, y, _ in list(self.turn_log) if t > frame_t),
+                                 sum(p for t, _, p in list(self.turn_log) if t > frame_t)]
+            self.model_pitch -= self.turned_since[1]
+            self.model_pose = self.pose.at(frame_t) if self.pose is not None else None
             self.model_markers = []
         return data, proj
 
@@ -526,6 +658,8 @@ class Game:
         parts.append(f"walking {'+'.join(walking)}" if walking else "standing")
         if hasattr(self, "body") and self.body.shooting:
             parts.append("SHOOTING")
+        if self.mapnav and (mnav := self.mapnav.text()):
+            parts.append(mnav)
         if self.navigator and (nav := self.navigator.text()):
             parts.append(nav)
         if self.tracker and (tracking := self.tracker.text()):
@@ -533,6 +667,15 @@ class Game:
         if getattr(self, "roam", None) and (roaming := self.roam.text()):
             parts.append(roaming)
         parts.append(f"pitch {self.input.pitch:+.0f}°")
+        if self.pose is not None and (where := self.pose.text()):
+            if self.maps is not None and self.maps.nav is not None and (p := self.pose.current(1.0)):
+                try:
+                    where += f" area {self.maps.nav.region_label(p.feet)}"
+                except Exception:
+                    pass
+            parts.append(where)
+        if self.maps is not None and (m := self.maps.text()):
+            parts.append(m)
         if getattr(self, "depth", None) and (space := self.depth.text()):
             parts.append(space)
         if self.speech and self.speech.speaking:
@@ -590,11 +733,12 @@ class Game:
 
     def digest(self, mark: bool = True, who: str = "solo") -> str:
         """Everything that happened since the model's previous call, compressed."""
-        evs = [e for e in self.events.since(self.cursors.get(who, 0)) if e.kind != "action"]
+        raw, last_id = self.events.since_with_last(self.cursors.get(who, 0))
+        evs = [e for e in raw if e.kind != "action"]
         if who == "pilot":  # the pilot gets its orders separately, and needs little else
             evs = [e for e in evs if not e.data.get("orders") and e.kind != "callout"]
         if mark:
-            self.cursors[who] = self.events.next_id - 1
+            self.cursors[who] = last_id
         header = ""
         if mark and self.notes_pending:
             self.notes_pending = False
@@ -659,7 +803,7 @@ class Game:
                     msg = self._exec(op, args, snaps)
                 except InputBlocked:
                     raise
-                except (ValueError, IndexError) as exc:
+                except (ValueError, IndexError, TypeError) as exc:
                     out.append(f"{raw}: error: {exc}")
                     break
                 if msg:
@@ -688,23 +832,46 @@ class Game:
                 roam.follow_view(0.3)
             elif op == "sweep":
                 roam.follow_view(1.5)
-        if op in ("attack", "shoot", "fire") and (why := self.may_shoot()):
+        keys = a[0].lower().split("+") if op in ("walk", "tap", "hold", "down", "up") and a else []
+        if keys:
+            a = ["+".join(keys)] + a[1:]
+        if (op in ("attack", "shoot", "fire") or "mouse1" in keys) and (why := self.may_shoot()):
             return f"{op}: {why}"
-        if op in ("tap", "hold", "down", "walk") and a and {"esc", "escape"} & set(a[0].lower().split("+")):
+        if {"esc", "escape"} & set(keys):
             # Esc opens Garry's Mod's main menu (and one wrong click there disconnects). Nothing
             # in TTT needs it: popups close with their X or Close button.
             return (f"{op} {a[0]}: refused: Esc only opens the game's main menu. Close popups with "
                     "their X or Close button (click x y), or the key that opened them")
-        if op in ("walk", "tap", "hold", "down") and a and "space" in a[0].lower().split("+"):
-            return self._jump(op, a[0].lower().split("+"), f(1))
+        # Hand-over: the model moves by hand now. A new goto re-targets the drive, and a jump
+        # (`tap space`, `walk w+space`) is done during it without stopping it.
+        jump_in_drive = "space" in keys
+        if op in self.HANDS_ON and not jump_in_drive:
+            for nav in (self.mapnav, self.navigator):
+                if nav is not None and nav.active:
+                    nav.stop()
+        if op in ("aim", "aimat", "goto", "sweep", "level", "stop", "use", "id", "follow", "cover", "explore") \
+                and self.tracker and self.tracker.active:
+            self.tracker.stop()   # the model aims by hand now
+        if op in ("walk", "tap", "hold", "down") and "space" in keys:
+            return self._jump(op, keys, f(1))
         if op == "walk":
-            ms = f(1)
-            self.body.walk(a[0].split("+"), ms)
-            return f"walking {a[0]}" + (f" for {ms:g} ms" if ms else "")
+            ms = min(f(1) or 2000.0, 2000.0)
+            lease = self.exe.acquire("model", Prio.MODEL, Ch.LEGS | Ch.HANDS, ttl=ms / 1000)
+            if lease is None:
+                return f"walk {a[0]}: refused, the legs are busy ({self.exe.text()})"
+            moves = [k for k in keys if k in ("w", "a", "s", "d")]
+            lease.walk(moves, ms)
+            for k in keys:
+                if k not in ("w", "a", "s", "d"):
+                    lease.press(k, ms)
+            return f"walking {a[0]} for {ms:g} ms"
         if op == "cjump":
-            self.body.crouch_jump(min(f(0, 1000.0), 2000))
+            lease = self.exe.acquire("model", Prio.MODEL, Ch.HANDS, ttl=1.0)
+            if lease is None or not lease.crouch_jump(min(f(0, 1000.0), 2000)):
+                return "cjump: refused, busy"
             return "crouch jump"
         if op == "stopmove":
+            self.exe.release_owner("model")
             self.body.stop_move()
             return "stopped moving"
         if op == "shoot":
@@ -716,45 +883,45 @@ class Game:
         if op == "stoptrack":
             self.tracker and self.tracker.stop()
             return "stopped tracking"
-        if (op in ("aim", "aimat", "sweep", "level", "stop", "stopmove", "walk", "attack", "cjump")
-                and self.navigator and self.navigator.active):
-            self.navigator.stop()   # the model moves by hand now (a new goto just re-targets)
-        if op in ("aim", "aimat", "goto", "sweep", "level", "stop") and self.tracker and self.tracker.active:
-            self.tracker.stop()   # the model aims by hand now
         if op == "stopshoot" and self.tracker and self.tracker.active:
             self.tracker.hold_fire()
         if op == "stopshoot":
             self.body.stop_shoot()
             return "stopped shooting"
         if op == "stop":
+            self.exe.release_owner("model")
             self.body.stop_all()
             return "stopped"
-        if op == "aim":
+        if op in ("aim", "aimat"):
+            if len(a) < (1 if op == "aim" else 2):
+                raise ValueError(f"{op} needs {'a yaw' if op == 'aim' else 'x y'}")
+            if op == "aim":
+                ty, tp, ms = f(0), f(1, 0.0), f(2, natural_turn_ms(f(0)))
+            else:
+                (ty, tp), ms = self._pixel_turn(f(0), f(1)), f(2, 0.0)
+            lease = self.exe.acquire("model", Prio.MODEL, Ch.VIEW, ttl=ms / 1000 + 0.8)
+            if lease is None:
+                return f"{op}: the view is busy ({self.exe.text()}); try again in a moment"
             self.body.last_model_aim = time.monotonic()
-            y, p = self.turn(f(0), f(1, 0.0), f(2, natural_turn_ms(f(0))))
-            return f"aim {y:+.1f} {p:+.1f}" + (" (pitch clamped)" if abs(p - f(1, 0.0)) > 0.05 else "")
-        if op == "aimat":
-            x, y = f(0), f(1)
-            ty, tp = self._pixel_turn(x, y)
-            self.body.last_model_aim = time.monotonic()
-            yy, pp = self.turn(ty, tp, f(2, 0.0))
-            self.body.last_model_aim = time.monotonic()
-            return f"aimat {x:g},{y:g} -> turned {yy:+.1f} {pp:+.1f}"
-        if op == "goto":
-            x, y = f(0), f(1)
-            ms = max(500.0, min(f(2, 8000.0), 15000.0))
-            ty, tp = self._pixel_turn(x, y)
-            if self.navigator is None:
-                raise ValueError("navigation is unavailable")
-            w, h = self.capture.width or 1920, self.capture.height or 1080
-            proj = view.Projection(self.fov, w, h)
-            self.navigator.go(self.capture.frame(timeout=0.2), proj.yaw_to_x(ty), proj.pitch_to_y(tp), ty, ms)
-            return (f"goto {x:g},{y:g}: navigating there for up to {ms:g} ms (steers around obstacles, "
-                    "opens doors with E, stops on arrival, when stuck or hit; check the events)")
+            before = self.input.pitch
+            lease.turn(ty, tp, ms)
+            pp = self.input.pitch - before
+            if op == "aim":
+                return f"aim {ty:+.1f} {pp:+.1f}" + (" (pitch clamped)" if abs(pp - tp) > 0.05 else "")
+            return f"aimat {f(0):g},{f(1):g} -> turned {ty:+.1f} {pp:+.1f}"
+        if op in ("goto", "use", "id", "follow"):
+            if len(a) < 2:
+                raise ValueError(f"{op} needs x y")
+            return self._goto(op, f(0), f(1), f(2))
+        if op == "cover":
+            return self._cover()
+        if op == "explore":
+            return self._explore()
         if op == "fire":
             n, gap = int(f(0, 1)), f(1, 120.0)
             for i in range(max(1, min(n, 30))):
                 self.check_input()
+                self.body.last_fire = time.monotonic()
                 self.input.tap(self.input.code("mouse1"), 0.03)
                 if i < n - 1:
                     time.sleep(max(0.0, gap / 1000 - 0.03))
@@ -909,8 +1076,11 @@ class Game:
             return True
         return ev.label in ("speech", "speech synthesizer") and self.speech is not None and self.speech.can_listen
 
-    def wait_for_event(self, kinds: set[str], label_re: str | None, timeout: float) -> list[Event]:
-        start_id = self.events.next_id - 1
+    def wait_for_event(self, kinds: set[str], label_re: str | None, timeout: float,
+                       who: str | None = None) -> list[Event]:
+        """Matching events since the caller's last result (so one that came in between returns
+        at once), else the first one within timeout."""
+        start_id = self.cursors.get(who, self.events.next_id - 1) if who else self.events.next_id - 1
         deadline = time.monotonic() + timeout
         with self.events.cond:
             while True:

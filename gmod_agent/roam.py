@@ -17,6 +17,8 @@ import logging
 import threading
 import time
 
+from .executive import Ch, Prio
+
 log = logging.getLogger(__name__)
 
 # movement keys -> direction of travel relative to the view (degrees, +right)
@@ -76,6 +78,7 @@ class Roamer:
         self.scan_t = 0.0
         self.driving = False          # holding keys right now
         self._keys: tuple[str, ...] = ()
+        self.lease = None
         self._t = time.monotonic()
 
     # control from commands -------------------------------------------------------------
@@ -119,9 +122,11 @@ class Roamer:
         body = getattr(g, "body", None)
         tracker = getattr(g, "tracker", None)
         nav = getattr(g, "navigator", None)
+        mapnav = getattr(g, "mapnav", None)
         return bool(self.enabled and body and g.model_playing()
                     and now - g.last_call < g.cfg.hold_timeout and g.input_allowed()
                     and not body.dead and not body.shooting and not (nav and nav.active)
+                    and not (mapnav and mapnav.active)
                     and not (tracker and tracker.active) and now >= self.paused_until)
 
     def tick(self, now: float) -> None:
@@ -130,6 +135,13 @@ class Roamer:
         if not self._may_drive(now):
             self._release()
             return
+        lease = self.lease if self.lease is not None and self.lease.valid else None
+        if lease is None:
+            lease = self.lease = g.exe.acquire("roam", Prio.IDLE, Ch.VIEW | Ch.LEGS, ttl=0.3)
+        if lease is None:
+            self.driving = False
+            return
+        lease.renew(0.3)
         depth = getattr(g, "depth", None)
         around = depth.around() if depth is not None and hasattr(depth, "around") else None
         yaw = float(getattr(g.input, "yaw", 0.0))
@@ -165,40 +177,19 @@ class Roamer:
         diff = wrap(self.course + offset - yaw)
         step = max(-TURN_RATE * dt, min(TURN_RATE * dt, diff))
         pitch_fix = max(-30 * dt, min(30 * dt, -4.0 - g.input.pitch))  # eyes level, floor in view
-        if (abs(step) > 0.3 or abs(pitch_fix) > 0.3) and g.act_lock.acquire(blocking=False):
-            try:
-                g.turn(step, pitch_fix, 0)
-            finally:
-                g.act_lock.release()
+        if abs(step) > 0.3 or abs(pitch_fix) > 0.3:
+            lease.turn(step, pitch_fix, 0)
         # the legs: keep the course whatever the camera does
-        self._set_keys(keys_for(wrap(self.course - float(getattr(g.input, "yaw", 0.0)))))
-
-    def _set_keys(self, keys: tuple[str, ...]) -> None:
-        body, inp = self.game.body, self.game.input
-        until = time.monotonic() + 0.4  # refreshed every tick; lets go by itself if we stop
-        with body._lock:
-            for k in set(self._keys) - set(keys):
-                code = inp.code(k)
-                body._releases.pop(code, None)
-                inp.release(code)
-            for k in keys:   # not body.walk(): that restarts the stuck timer every tick
-                code = inp.code(k)
-                if code not in inp.held:
-                    inp.press(code)
-                body._releases[code] = until
+        keys = keys_for(wrap(self.course - float(getattr(g.input, "yaw", 0.0))))
         self._keys = keys
-        self.driving = True
+        self.driving = lease.walk(keys, 400)   # refreshed every tick; lets go by itself if we stop
 
     def _release(self) -> None:
-        if not self._keys:
-            self.driving = False
-            return
-        body = getattr(self.game, "body", None)
-        for k in self._keys:
-            code = self.game.input.code(k)
-            if body:
-                with body._lock:
-                    body._releases.pop(code, None)
-            self.game.input.release(code)
+        """Let go, but only of what roaming itself still holds: keys someone else pressed since
+        (the navigator, the model) are theirs."""
+        lease, self.lease = self.lease, None
+        if lease is not None and lease.valid:
+            lease.stop_legs()
+            lease.release("roam paused")
         self._keys = ()
         self.driving = False

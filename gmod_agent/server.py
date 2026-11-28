@@ -283,8 +283,10 @@ def build(game: Game, role: str = "solo") -> MCPServer:
                         f"when another player's name shares that part, answer only if it's clearly you. "
                         f"Ignore anyone who calls you bot or AI.\n\n") + instructions
     mcp = MCPServer(f"gmod-agent-{role}" if role != "solo" else "gmod-agent", instructions=instructions)
-    record = role != "strategist"   # the strategist's looks must not move the pilot's aim reference
-    own_frame: dict = {}            # the strategist's last frame, for zoom
+    # Only the agent that aims may move the aim reference: the strategist's and the voice's looks
+    # would otherwise remap the pilot's next aimat/goto pixels onto their newer view.
+    record = role in ("pilot", "solo")
+    own_frame: dict = {}            # the strategist's and the voice's last frame, for zoom
 
     def tool(fn):
         """Register a tool only for the roles that have it."""
@@ -311,6 +313,8 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         status = game.status_line()
         orders = game.orders_text() if role == "pilot" else game.voice_brief() if role == "voice" else ""
         parts.append("\n".join(x for x in (orders, text, digest, status) if x))
+        if record and game.interact is not None:
+            snaps = list(snaps or []) + game.interact.take_images()
         for s in snaps or []:
             parts.append(Image(data=s, format="jpeg"))
         if image is not None:
@@ -398,7 +402,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             kinds, label = {"heard", "callout"}, None
         else:
             kinds, label = {"sound"}, what
-        hits = await anyio.to_thread.run_sync(game.wait_for_event, kinds, label, timeout)
+        hits = await anyio.to_thread.run_sync(game.wait_for_event, kinds, label, timeout, role)
         image = None
         if look:
             image, _ = await anyio.to_thread.run_sync(snapshot)
@@ -451,12 +455,19 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             game.check_input()
             game.check_overlay_now()   # typing into an open Steam overlay would message a friend
             with game.act_lock:
-                game.input.release_all()
-                game.input.tap(game.input.code("u" if team else "y"), 0.04)
-                time.sleep(0.15)
-                game.input.type_text(text)
-                time.sleep(0.05)
-                game.input.tap(game.input.code("enter"), 0.04)
+                # nothing else may press keys while the chat box is open: they'd be typed into it
+                game.typing.set()
+                try:
+                    game.stop_driving("typing in chat")
+                    game.input.release_all()
+                    game.input.tap(game.input.code("u" if team else "y"), 0.04)
+                    time.sleep(0.15)
+                    game.input.release_all()
+                    game.input.type_text(text)
+                    time.sleep(0.05)
+                    game.input.tap(game.input.code("enter"), 0.04)
+                finally:
+                    game.typing.clear()
 
         try:
             await anyio.to_thread.run_sync(run)

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import audio
+from .executive import Ch, Prio
 
 log = logging.getLogger(__name__)
 
@@ -127,6 +128,9 @@ class Body:
         self.last_hit = 0.0
         self.last_shot_hit = 0.0       # a hit right after a gunshot: someone shooting at us
         self.last_round_boundary = 0.0
+        self.last_fire = 0.0           # our own trigger: our gunshots are not someone shooting at us
+        self.reloading_until = 0.0
+        self.last_hurt_kind = ""       # how the last damage was explained (see _classify_hit)
 
     # background actions -------------------------------------------------------------
     MAX_WALK = 2.0   # seconds: every walk ends on its own; the next frame decides whether to go on
@@ -157,23 +161,32 @@ class Body:
             g.input.press(ctrl)
             self._releases[ctrl] = time.monotonic() + crouch_ms / 1000
 
-    def stop_move(self) -> None:
+    def stop_move(self, keys: tuple[str, ...] = MOVE_KEYS) -> None:
         with self._lock:
-            for k in MOVE_KEYS:
+            for k in keys:
                 code = self.game.input.code(k)
                 self._releases.pop(code, None)
                 self.game.input.release(code)
 
     def shoot(self, ms: float, interval_ms: float) -> None:
-        """Fire for ms: hold attack (automatic weapons) or tap every interval_ms (semi-auto)."""
+        """Fire for ms: hold attack (automatic weapons) or tap every interval_ms (semi-auto).
+        Called again while firing, it only extends the time, so a semi-automatic rhythm holds.
+        Nothing while reloading."""
+        now = time.monotonic()
+        if now < self.reloading_until:
+            return
         with self._lock:
-            until = time.monotonic() + min(ms, 4000) / 1000
+            until = now + min(ms, 4000) / 1000
             attack = self.game.input.code("mouse1")
-            if interval_ms <= 0:
+            interval = max(0.05, interval_ms / 1000) if interval_ms > 0 else 0
+            f = self._fire
+            if f is not None and f["interval"] == interval:
+                f["until"] = max(f["until"], until)
+                return
+            if interval == 0:
                 self.game.input.press(attack)
-                self._fire = {"until": until, "interval": 0, "next": 0}
-            else:
-                self._fire = {"until": until, "interval": max(0.05, interval_ms / 1000), "next": 0}
+                self.last_fire = now
+            self._fire = {"until": until, "interval": interval, "next": 0}
 
     def stop_shoot(self) -> None:
         with self._lock:
@@ -221,6 +234,9 @@ class Body:
                 elif f["interval"] and now >= f["next"]:
                     inp.tap(inp.code("mouse1"), 0.02)
                     f["next"] = now + f["interval"]
+                    self.last_fire = now
+                elif not f["interval"]:
+                    self.last_fire = now
 
     def _vision_loop(self) -> None:
         while True:
@@ -253,11 +269,12 @@ class Body:
             self._on_hit()
         self._dead_tick(hud, old, now)
         # clip ran dry while shooting: stop and reload, like anyone would
-        if (self.instincts and self.shooting and g.model_playing()
+        if (self.instincts and self.shooting and g.model_playing() and now >= self.reloading_until
                 and hud.ammo is not None and hud.ammo <= 0.01):
             self.stop_shoot()
             if g.input_allowed():
                 g.input.tap(g.input.code("r"), 0.04)
+                self.reloading_until = now + 2.0   # TTT reloads take ~1.5-3 s
                 g.events.add("instinct", "clip empty: stopped shooting and reloaded")
         self._check_blocked(frame, now)
         self._walk_assist(now)
@@ -280,7 +297,7 @@ class Body:
         at a dead end. Never right after the model aimed, never while shooting."""
         g = self.game
         nav = getattr(g, "navigator", None)
-        if nav is not None and nav.active:
+        if nav is not None and nav.active or getattr(g, "mapnav", None) and g.mapnav.active:
             return   # the navigator steers (toward its goal, around what's in the way)
         depth = getattr(g, "depth", None)
         space = depth.fresh() if depth else None
@@ -288,7 +305,7 @@ class Body:
         if roam is not None and roam.driving:
             return  # roaming steers by itself
         if (not space or not self.instincts or not g.model_playing() or self.shooting
-                or g.input.code("w") not in g.input.held or now - self.last_model_aim < 0.8
+                or g.input.code("w") not in g.input.held or not g.exe.free_for(Prio.IDLE, Ch.VIEW)
                 or now - self.last_instinct_turn < 0.25):
             if g.input.code("w") not in g.input.held:
                 self._assist_turned = 0.0
@@ -318,12 +335,10 @@ class Body:
             g.events.add("instinct", "wall ahead and no open side: stopped walking")
             return
         step = -15.0 if left_open < right_open else 15.0
-        if not g.act_lock.acquire(blocking=False):
+        lease = g.exe.acquire("walk-assist", Prio.IDLE, Ch.VIEW, ttl=0.3, commit=0.0)
+        if lease is None or not lease.turn(step, 0.0, 80):
             return
-        try:
-            g.turn(step, 0.0, 80)
-        finally:
-            g.act_lock.release()
+        lease.release()
         self.last_instinct_turn = time.monotonic()
         self._assist_turned += step
         if now - self._assist_logged > 2:
@@ -361,10 +376,12 @@ class Body:
         if not self.dead and ((self.hp_ok == 0 and old_hp) or ghost or killed):
             self.dead = True
             self.stop_all()
+            self.game.on_death()
             self.game.events.add("status", "You died: you're out until the next round. Wait quietly; "
                                            "don't talk about the round (the living can't hear you, and ghosting is banned).")
         elif self.dead and self.hp_ok and hud.hp and hud.role not in ("ghost", None):
             self.dead = False
+            self.game.on_respawn()
             self.game.events.add("status", "You're alive again (new round).")
 
     def _round_tick(self, role: str | None, now: float) -> None:
@@ -383,6 +400,19 @@ class Body:
         prev, self._prev_small = self._prev_small, small
         if prev is None or not self.walking() or not self.instincts or not self.game.model_playing():
             self._still_since = None
+            return
+        pose = self.game.pose.current(0.4) if getattr(self.game, "pose", None) else None
+        if pose is not None:
+            # exact: the position doesn't change although the legs push
+            if pose.hspeed() < 25.0 and not self.game.mapnav.active:
+                self._still_since = self._still_since or now
+                if now - self._still_since > 0.6:
+                    self.stop_move()
+                    self._still_since = None
+                    self.last_blocked = now
+                    self.game.events.add("instinct", "walking but not moving (blocked): stopped walking")
+            else:
+                self._still_since = None
             return
         if now - max(self.last_model_aim, self.last_instinct_turn) < 0.5:
             self._still_since = None
@@ -413,8 +443,13 @@ class Body:
         cats = [part.split(":")[0].strip() for part in ev.label.split(" + ")]
         # react to the most threatening sound in the mix
         cat = min(cats, key=lambda c: list(self.THREATS).index(c) if c in self.THREATS else 99)
-        if "gunshot" in cats:
-            self._last_gunshot = (time.monotonic(), ev.bearing)
+        now = time.monotonic()
+        own = self.shooting or now - self.last_fire < 0.3
+        if "gunshot" in cats and not own:
+            # our own gun is heard too (straight ahead): that's no one shooting at us
+            self._last_gunshot = (now, ev.bearing)
+        if any(c in ("knife", "melee") for c in cats) or "silenced" in ev.label.lower():
+            self._last_quiet_attack = (now, ev.bearing)
         if not self.instincts:
             return
         if cat == "C4 beeping" and ev.level_db >= self.THREATS[cat]:
@@ -422,7 +457,6 @@ class Body:
             return
         # Sounds never turn the view on their own (the model hears them in the digest); the
         # only sound-driven turn is finishing a hit reaction whose shots turned out to be behind.
-        now = time.monotonic()
         v = self._verify
         if v and now < v["until"] and cat == v["label"]:
             self._verify = None
@@ -437,49 +471,89 @@ class Body:
     def under_fire(self, within: float = 4.0) -> bool:
         return time.monotonic() - self.last_shot_hit < within
 
+    def _classify_hit(self, now: float) -> tuple[str, float | None]:
+        """Why we lost health: ("shot", bearing), ("attacked", bearing or None) for a knife,
+        crowbar or silenced gun, ("hazard"|"fall"|"water", None) for the environment, or
+        ("unknown", None). Damage without a gunshot used to count as the environment, so a
+        knife in the back got no reaction at all; now the environment has to be shown: the map
+        says we stand in a hurt volume or water, or we just landed from a height."""
+        gs = self._last_gunshot
+        if gs is not None and now - gs[0] < 1.0:
+            return "shot", gs[1]
+        qa = getattr(self, "_last_quiet_attack", None)
+        if qa is not None and now - qa[0] < 1.2:
+            return "attacked", qa[1]
+        g = self.game
+        maps = getattr(g, "maps", None)
+        pose = g.pose.current(0.6) if getattr(g, "pose", None) else None
+        if maps is not None and maps.nav is not None and pose is not None:
+            what = maps.environment_at(pose.feet, hurting=True)
+            if what:
+                return what, None
+            hist = [p for p in g.pose.history if now - p.t < 1.5]
+            if hist and max(p.eye[2] for p in hist) - pose.eye[2] > 150:
+                return "fall", None
+        return "unknown", None
+
     def _on_hit(self) -> None:
         now = time.monotonic()
         self.last_hit = now
-        shot = self._last_gunshot is not None and now - self._last_gunshot[0] < 1.0
-        if shot:
-            self.last_shot_hit = now
+        kind, bearing = self._classify_hit(now)
+        self.last_hurt_kind = kind
+        if kind in ("shot", "attacked"):
+            self.last_shot_hit = now   # self-defence: may_shoot allows firing back for a moment
         if not self.instincts or not self.game.model_playing():
             return
         roam = getattr(self.game, "roam", None)
         if roam is not None and roam.enabled:
             roam.hold(1.5)
-        if not shot:
-            # Damage with no gunshot: a cactus, fire, a fall, drowning. Back off what we walked into.
-            was_walking = bool(self.walking())
-            self.stop_move()
-            if was_walking:
-                self.walk(["s"], 500)
-            self.game.events.add("instinct", "hurt without any gunshot: the environment (cactus, fire, a "
-                                 "fall, water), not a player" + ("; stepped back" if was_walking else ""))
+        g = self.game
+        if kind in ("hazard", "fall", "water"):
+            survival = getattr(g, "survival", None)
+            if kind == "hazard" and survival is not None:
+                survival.escape("hurt by the map (lava, fire, a trap)")
+                return
+            g.events.add("instinct", {"fall": "hurt by a fall", "water": "drowning: get out of the water",
+                                      "hazard": "hurt by the map (lava, fire, a trap)"}[kind])
             return
-        if self.walking():   # walking on while being shot is how you die
-            self.stop_move()
-            self.game.events.add("instinct", "hit: stopped walking")
-        tracker = getattr(self.game, "tracker", None)
+        walking = self.walking()
+        if kind == "unknown":
+            # No gunshot, no blade heard and nothing on the map that hurts here.
+            if walking:
+                # most likely what we walked into (a cactus, fire): back off it
+                lease = g.exe.acquire("reflex", Prio.SURVIVAL, Ch.LEGS, ttl=0.6)
+                if lease is not None:
+                    lease.stop_legs()
+                    lease.walk(["s"], 500)
+                g.events.add("instinct", "hurt without a gunshot while walking: probably the environment "
+                                         "(cactus, fire, a fall); stepped back. Not a reason to shoot anyone")
+                return
+            # standing still: maybe an unheard knife. Look behind, where an attacker would be,
+            # but don't fire: no gunshot, no blade heard, nobody proven
+            g.events.add("instinct", "hurt by something I didn't hear (no gunshot): checking behind")
+            bearing = 180.0
+        elif walking:   # walking on while being shot is how you die
+            lease = g.exe.acquire("reflex", Prio.COMBAT, Ch.LEGS, ttl=0.5)
+            if lease is not None:
+                lease.stop_legs()
+            g.events.add("instinct", "hit: stopped walking")
+        tracker = getattr(g, "tracker", None)
         if tracker is not None and tracker.detector.available:
-            tracker.defend(self._last_gunshot[1])   # face the shots, find the shooter, fire back if clear
+            tracker.defend(bearing if bearing is not None else 180.0, kind)
             return
-        t, bearing = self._last_gunshot   # no person detector: at least face the shots
-        if time.monotonic() - t < 0.6 and abs(bearing) > 10:
+        if bearing is not None and abs(bearing) > 10:   # no person detector: at least face it
             self._turn(bearing, f"hit: faced the shots {audio.bearing_text(bearing)}", verify="gunshot")
 
     def _turn(self, yaw: float, what: str, verify: str | None = None) -> None:
+        """A reflex turn. It overrides the model's last aim (seconds old by the time anything
+        hits us) but never turns away from something we're shooting at."""
         g = self.game
-        now = time.monotonic()
-        # never fight the model: not while it acts, just aimed, or is shooting at something
-        if (now - self.last_model_aim < 0.8 or now - self.last_instinct_turn < 0.35 or self.shooting
-                or not g.input_allowed() or not g.model_playing() or not g.act_lock.acquire(blocking=False)):
+        if not g.input_allowed() or not g.model_playing() or self.shooting:
             return
-        try:
-            g.turn(yaw, 0.0, 70)
-            self.last_instinct_turn = time.monotonic()
-            if verify:
-                self._verify = {"label": verify, "bearing": yaw, "until": self.last_instinct_turn + 1.5}
-        finally:
-            g.act_lock.release()
+        lease = g.exe.acquire("reflex", Prio.COMBAT, Ch.VIEW, ttl=0.6)
+        if lease is None:
+            return
+        lease.turn(yaw, 0.0, 70)
+        if verify:
+            self._verify = {"label": verify, "bearing": yaw, "until": time.monotonic() + 1.5}
         g.events.add("instinct", what, yaw=round(yaw, 1))

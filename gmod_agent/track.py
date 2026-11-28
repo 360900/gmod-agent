@@ -30,6 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .executive import Ch, Prio
+
 log = logging.getLogger(__name__)
 
 URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx"
@@ -257,6 +259,7 @@ class Target:
     aim_until: float = 0.0     # when the aim point wanders next
     name: np.ndarray | None = None   # the name shown under the crosshair once on the target
     warned: float = 0.0
+    lease: object = None       # the executive lease this target drives the view (and trigger) with
 
 
 class Tracker:
@@ -279,20 +282,41 @@ class Tracker:
             raise ValueError("the person detector is unavailable; aim with aimat and shoot instead")
         now = time.monotonic()
         r = self.game.capture.height * 0.04 or 20
+        mask = Ch.VIEW | Ch.TRIGGER if fire else Ch.VIEW
+        lease = self.game.exe.acquire("attack" if fire else "track", Prio.COMBAT if fire else Prio.MODEL, mask,
+                                      ttl=ms / 1000 + 0.5, on_lost=self._lost)
+        if lease is None:
+            raise ValueError(f"the view is busy ({self.game.exe.text()}); try again in a moment")
         with self._lock:
+            old = self.target
             self.target = Target(box=(fx - r, fy - 2 * r, fx + r, fy + 2 * r), frame_t=now, fire=fire,
                                  until=now + ms / 1000, every_ms=every_ms,
-                                 react_at=now + random.uniform(*REACTION), gain=random.uniform(*GAIN))
+                                 react_at=now + random.uniform(*REACTION), gain=random.uniform(*GAIN),
+                                 lease=lease)
+        if old is not None and old.lease is not lease:
+            self.game.exe.release(old.lease, "new target")
         self._wake.set()
+
+    def _lost(self, lease, why: str) -> None:
+        """Someone stronger took the view (the shot-at reflex, a hazard): drop the target."""
+        t = self.target
+        if t is not None and t.lease is lease:
+            with self._lock:
+                self.target = None
+            if t.fire:
+                self.game.body.stop_shoot()
+            self.game.events.add("instinct", f"{'attack' if t.fire else 'track'} interrupted ({why})")
 
     # self-defence -----------------------------------------------------------------------
     DEFEND_S = 2.5          # how long return fire lasts after the last hit
     LOOK_OFF = 18.0         # degrees from the crosshair a shooter may stand after we face the shots
 
-    def defend(self, bearing: float) -> None:
-        """Shot at (a hit right after a gunshot from `bearing`, + right): turn toward the shots,
-        look for who is there, and fire back only when exactly one person is there. With several
-        people there it holds fire and says so: then the model decides."""
+    def defend(self, bearing: float, kind: str = "shot") -> None:
+        """Hurt by a player (kind "shot": a hit right after a gunshot from `bearing`, + right;
+        "attacked": a knife, crowbar or silenced gun heard there) or by something unexplained
+        ("unknown"): turn toward it and look for who is there. Fires back only when exactly one
+        person is there, and only for "shot", or for "attacked" when they're within melee reach.
+        For "unknown" it only looks and reports: a cactus prop must not get anyone shot."""
         now = time.monotonic()
         t = self.target
         if t is not None and t.fire:   # already fighting back: keep at it while the hits come
@@ -302,33 +326,45 @@ class Tracker:
             return
         self._defending = True
         sus = getattr(self, "_suspects", None)
-        if sus is not None and now - sus < self.SUSPECT_S:   # shot again while we couldn't tell who
-            target = self._resolve
+        if kind == "shot" and sus is not None and now - sus < self.SUSPECT_S:
+            # shot again while we couldn't tell who: the new shot's direction picks one
+            threading.Thread(target=self._resolve, args=(bearing,), daemon=True, name="defend").start()
         else:
-            target = self._defend
-        threading.Thread(target=target, args=(bearing,), daemon=True, name="defend").start()
+            threading.Thread(target=self._defend, args=(bearing, kind), daemon=True, name="defend").start()
 
-    def _defend(self, bearing: float) -> None:
+    def _defend(self, bearing: float, kind: str = "shot") -> None:
         from .audio import bearing_text, mirror_behind
         from .game import natural_turn_ms
 
         g = self.game
+        what = {"shot": "the shots", "attacked": "the attacker", "unknown": "what hurt me"}.get(kind, "it")
+        lease = g.exe.acquire("defend", Prio.COMBAT, Ch.VIEW | Ch.LEGS, ttl=1.5)
+        if lease is None:
+            self._defending = False
+            return
         try:
-            nav = getattr(g, "navigator", None)
-            if nav is not None and nav.active:
-                nav.stop("under fire, stopped")
-            g.body.stop_move()
-            # Stereo can't tell front from back: look where the shots seem to be, then behind.
-            turns = (bearing, mirror_behind(bearing) - bearing)
+            if kind != "unknown":
+                lease.stop_legs()   # standing still to aim; cover is the model's call (`cover`)
+            # Stereo can't tell front from back: look where it seems to be, then behind.
+            turns = (bearing, mirror_behind(bearing) - bearing) if kind != "unknown" else (bearing,)
             for i, turn in enumerate(turns):
-                g.body.last_model_aim = time.monotonic()
-                g.turn(turn, 0.0, natural_turn_ms(turn))
+                if not lease.turn(turn, 0.0, natural_turn_ms(turn)):
+                    return
+                lease.renew(1.0)
                 people = self._people_ahead()
-                if len(people) == 1:
+                if kind == "attacked":   # a blade: only someone right next to us
+                    h = g.capture.height or 1080
+                    people = [p for p in people if p[3] - p[1] > 0.45 * h]
+                if len(people) == 1 and kind in ("shot", "attacked"):
                     box = people[0]
+                    lease.release("handing over to the attack")
                     self.engage((box[0] + box[2]) / 2, box[1] + 0.3 * (box[3] - box[1]), True, self.DEFEND_S * 1000)
-                    g.events.add("instinct", f"under fire: turned to the shots ({bearing_text(bearing)}"
+                    g.events.add("instinct", f"under attack: turned to {what} ({bearing_text(bearing)}"
                                  + (", from behind" if i else "") + ") and fired back at the one player there")
+                    return
+                if len(people) == 1:
+                    g.events.add("instinct", f"turned to {what}: one player there, NOT shooting (no gunshot or "
+                                             "blade heard: be sure before you attack)")
                     return
                 if len(people) > 1:
                     self._suspects = time.monotonic()
@@ -336,12 +372,13 @@ class Tracker:
                                  + (" (behind)" if i else "") + f": {len(people)} players there, holding fire "
                                  "(can't tell who shot; if they shoot again I'll go for the one in the line of fire)")
                     return
-            g.events.add("instinct", f"under fire from {bearing_text(bearing)}: turned there, but can't see "
-                                     "the shooter; take cover")
+            g.events.add("instinct", f"turned to {what} ({bearing_text(bearing)}): nobody in sight"
+                                     + ("; take cover" if kind != "unknown" else ""))
         except Exception:
             log.exception("defend")
         finally:
             self._defending = False
+            g.exe.release(lease)
 
     SUSPECT_S = 6.0         # how long several players in the line of fire stay suspects
     PICK_WITHIN = 10.0      # the new shot must come from within this many degrees of one of them
@@ -354,11 +391,12 @@ class Tracker:
         from .audio import bearing_text
 
         g = self.game
+        lease = g.exe.acquire("defend", Prio.COMBAT, Ch.VIEW | Ch.LEGS, ttl=1.0)
+        if lease is None:
+            self._defending = False
+            return
         try:
-            nav = getattr(g, "navigator", None)
-            if nav is not None and nav.active:
-                nav.stop("under fire, stopped")
-            g.body.stop_move()
+            lease.stop_legs()
             frame = g.capture.frame(after=time.monotonic() + 0.02, timeout=0.3)
             proj = self._proj(frame)
             w, h = frame.size
@@ -371,6 +409,7 @@ class Tracker:
                     len(ranked) == 1 or ranked[1][0] - ranked[0][0] >= self.PICK_MARGIN):
                 box = ranked[0][1]
                 self._suspects = None
+                lease.release("handing over to the attack")
                 self.engage((box[0] + box[2]) / 2, box[1] + 0.3 * (box[3] - box[1]), True, self.DEFEND_S * 1000)
                 g.events.add("instinct", f"shot again from {bearing_text(bearing)}: that's the player in the line "
                                          "of fire, fired back at them")
@@ -382,6 +421,7 @@ class Tracker:
             log.exception("resolve")
         finally:
             self._defending = False
+            g.exe.release(lease)
 
     def _people_ahead(self, wider: float | None = None, frame=None) -> list[tuple]:
         """People within LOOK_OFF (or `wider`) degrees of the crosshair in a fresh frame (not our
@@ -408,6 +448,7 @@ class Tracker:
         if t is not None:
             if t.fire:
                 self.game.body.stop_shoot()
+            self.game.exe.release(t.lease, why or "stopped")
             if why:
                 self.game.events.add("instinct", why)
 
@@ -507,6 +548,9 @@ class Tracker:
         with self._lock:
             if self.target is not t:
                 return
+            if t.lease is not None and not t.lease.valid:
+                self.target = None
+                return
             first = not t.locked
             if t.locked and now - t.seen > 0.3:   # out of sight for a moment: react again
                 t.react_at = max(t.react_at, now + random.uniform(*REACQUIRE))
@@ -566,8 +610,10 @@ class Tracker:
             share, step = t.gain, MAX_SPEED / 30
         sy = max(-step, min(step, share * ey + random.gauss(0, JITTER)))
         sp = max(-step, min(step, share * ep + random.gauss(0, JITTER)))
-        g.body.last_model_aim = time.monotonic()   # instincts keep out of it
-        g.turn(sy, sp, natural_ms(math.hypot(sy, sp)))
+        if t.lease is not None:
+            t.lease.turn(sy, sp, natural_ms(math.hypot(sy, sp)))
+        else:
+            g.turn(sy, sp, natural_ms(math.hypot(sy, sp)))
 
     def fire(self, t: Target, frame, now: float, ambiguous: bool) -> None:
         """Shoot only while the crosshair is on the target and the name under it is theirs."""
@@ -587,7 +633,8 @@ class Tracker:
             elif not same_name(name, t.name):
                 hold = "a different name is under the crosshair: holding fire"
         if hold is None:
-            g.body.shoot(250, t.every_ms)
+            if g.may_shoot() is None:
+                t.lease.shoot(250, t.every_ms) if t.lease is not None else g.body.shoot(250, t.every_ms)
             return
         g.body.stop_shoot()
         if hold and now - t.warned > 2:

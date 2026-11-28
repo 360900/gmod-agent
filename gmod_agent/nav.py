@@ -1,4 +1,5 @@
-"""Continuous navigation: the model picks where to go, this drives there.
+"""Continuous navigation without a map: the fallback when the exact position (cl_showpos) or
+the map is unknown. With both, navigator.MapNavigator drives instead.
 
 The model needs over a second per turn, far too slow to walk well. `goto x y` hands the spot the
 model picked to this loop, which runs 25 times a second on the CPU:
@@ -24,6 +25,7 @@ import numpy as np
 from PIL import Image
 
 from . import view
+from .executive import Ch, Prio
 
 log = logging.getLogger(__name__)
 
@@ -102,10 +104,13 @@ class Navigator:
         g = self.game
         small, scale = self._small(frame)
         sx, sy = fx * scale, fy * scale
-        tpl = small[int(sy) - PATCH:int(sy) + PATCH, int(sx) - PATCH:int(sx) + PATCH].copy()
+        inside = PATCH <= sx <= small.shape[1] - PATCH and PATCH <= sy <= small.shape[0] - PATCH
+        tpl = small[int(sy) - PATCH:int(sy) + PATCH, int(sx) - PATCH:int(sx) + PATCH].copy() if inside else None
         now = time.monotonic()
+        self.lease = g.exe.acquire("goto", Prio.NAV, Ch.VIEW | Ch.LEGS | Ch.HANDS, ttl=0.5)
         with self._lock:   # replaces any goal: walking goes on, now toward the new one
-            self.goal = {"yaw": g.yaw_total + yaw_to_goal, "y": sy, "tpl": tpl if tpl.size == (2 * PATCH) ** 2 else None,
+            self.goal = {"yaw": g.yaw_total + yaw_to_goal, "y": sy,
+                         "tpl": tpl if tpl is not None and tpl.size == (2 * PATCH) ** 2 else None,
                          "tpl_t": now, "until": now + ms / 1000, "t0": now, "seen": now, "tries": 0,
                          "door_t": 0.0, "hit0": g.body.last_hit, "walk_t": 0.0}
         self._wake.set()
@@ -113,8 +118,11 @@ class Navigator:
     def stop(self, why: str = "") -> None:
         with self._lock:
             had, self.goal = self.goal is not None, None
+        lease, self.lease = getattr(self, "lease", None), None
         if had:
-            self.game.body.stop_move()
+            if lease is not None:
+                lease.stop_legs()
+            self.game.exe.release(lease, why or "stopped")
             if why:
                 self.game.events.add("instinct", f"goto: {why}")
 
@@ -148,6 +156,14 @@ class Navigator:
         if goal is None:
             return
         body = g.body
+        lease = getattr(self, "lease", None)
+        if lease is None or not lease.valid:
+            lease = self.lease = g.exe.acquire("goto", Prio.NAV, Ch.VIEW | Ch.LEGS | Ch.HANDS, ttl=0.5)
+        if lease is None:
+            return   # someone stronger drives right now; carry on when it's free
+        lease.renew(0.5)
+        if now < goal.get("hold_until", 0.0):
+            return   # a door is opening or a jump is under way
         if now >= goal["until"]:
             return self.stop("time up")
         if not g.input_allowed():
@@ -164,7 +180,7 @@ class Navigator:
         rel = (goal["yaw"] - g.yaw_total + 180) % 360 - 180
         half = proj.hfov / 2
         if abs(rel) > half - 10:   # goal far to the side or behind: turn toward it first
-            body.stop_move()
+            lease.stop_legs()
             goal["walk_t"] = 0.0
             self._turn(math.copysign(min(abs(rel), 40.0), rel))
             return
@@ -176,17 +192,19 @@ class Navigator:
         step = max(-TURN_RATE / RATE, min(TURN_RATE / RATE, 0.6 * heading))
         if abs(step) > 0.5:
             self._turn(step)
+        if self.goal is not goal:
+            return   # stopped from another thread while turning
         if abs(heading) < 35:
-            body.walk(["w"], 400)   # refreshed every tick; stops by itself if this loop does
+            lease.walk(["w"], 400)   # refreshed every tick; stops by itself if this loop does
             goal["walk_t"] = now
         else:
-            body.stop_move()
+            lease.stop_legs()
             goal["walk_t"] = 0.0
 
     def _turn(self, yaw: float) -> None:
-        g = self.game
-        g.body.last_model_aim = time.monotonic()   # instincts keep out of it
-        g.turn(yaw, 0.0, 1000 / RATE * 0.8 if abs(yaw) > 3 else 0.0)
+        lease = getattr(self, "lease", None)
+        if lease is not None:
+            lease.turn(yaw, 0.0, 1000 / RATE * 0.8 if abs(yaw) > 3 else 0.0)
 
     def _track(self, goal: dict, frame, rel: float, now: float) -> None:
         """Find the goal patch again and correct the goal's heading from where it is."""
@@ -238,11 +256,13 @@ class Navigator:
     def _blocked(self, goal: dict, rel: float, now: float) -> None:
         """Everything ahead is close. A door on the way gets E once; else find another way."""
         g = self.game
-        g.body.stop_move()
+        lease = self.lease
+        lease.stop_legs()
         goal["walk_t"] = 0.0
         if abs(rel) < 20 and now - goal["door_t"] > 3:
             goal["door_t"] = now
-            g.input.tap(g.input.code("e"), 0.05)
+            goal["hold_until"] = now + 1.2   # give the door time to open before judging again
+            lease.tap("e", 0.05)
             g.events.add("instinct", "goto: something in the way, pressed E (a door opens that way)")
             return
         self._unstick(goal)
@@ -252,17 +272,21 @@ class Navigator:
         goal["tries"] += 1
         if goal["tries"] > MAX_TRIES:
             return self.stop("stuck, gave up; look and pick another way")
+        lease = self.lease
         if goal["tries"] == 1 and not g.fighting():
             # Often it's a ledge, a crate or a fence: first try jumping over it, still walking.
-            g.body.walk(["w"], 700)
-            g.body.crouch_jump(500)
-            goal["walk_t"] = time.monotonic()
+            lease.walk(["w"], 700)
+            lease.crouch_jump(500)
+            goal["walk_t"] = 0.0
+            goal["hold_until"] = time.monotonic() + 0.8
             g.events.add("instinct", "goto: stuck, jumped forward")
             return
         depth = getattr(g, "depth", None)
         space = depth.fresh() if depth else None
         side = 1.0 if not space or space[3] + space[4] < space[0] + space[1] else -1.0
-        g.body.walk(["s"], 350)
-        time.sleep(0.35)
+        lease.walk(["s"], 350)
+        goal["hold_until"] = time.monotonic() + 0.4
         self._turn(side * 45)
+        # keep the detour for a moment instead of turning straight back to the goal
+        goal["yaw"] = g.yaw_total + side * 20
         g.events.add("instinct", f"goto: stuck, backed up and turned {'right' if side > 0 else 'left'}")

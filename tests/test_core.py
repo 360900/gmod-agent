@@ -402,18 +402,17 @@ class BodyTest(unittest.TestCase):
         g.body._on_hit()
         self.assertEqual(g.input.turns, [])
 
-    def test_instincts_stay_out_of_the_models_way(self):
+    def test_shot_reflex_beats_an_old_aim_but_not_our_own_fire(self):
         g = make_game()
         g.run_commands("aim 5")
-        g.body._last_gunshot = (time.monotonic(), 60)
-        g.body._on_hit()                       # the model just aimed: don't yank the view
-        self.assertEqual(len(g.input.turns), 1)
-        g.body.last_model_aim -= 2
         g.body.shoot(1000, 0)
-        g.body._on_hit()                       # shooting at something: don't turn
+        g.body._last_gunshot = (time.monotonic(), 60)
+        g.body._on_hit()                       # shooting at something: don't turn away from it
         self.assertEqual(len(g.input.turns), 1)
         g.body.stop_shoot()
-        g.body._on_hit()
+        g.body.last_fire = 0.0
+        g.body._last_gunshot = (time.monotonic(), 60)
+        g.body._on_hit()                       # shot at: face it, even right after the model aimed
         self.assertEqual(len(g.input.turns), 2)
 
     def test_big_turns_are_smooth(self):
