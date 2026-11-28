@@ -868,6 +868,34 @@ class TrackerTest(unittest.TestCase):
         tr._defend(40.0)
         self.assertIsNone(tr.target)                       # nobody gets shot
         self.assertTrue(any("holding fire" in e.text for e in g.events.since(0)))
+        # We face them now (the left one dead ahead, the other ~12 degrees right). A second shot
+        # from straight ahead points at the left one only.
+        tr._resolve(0.5)
+        self.assertIsNotNone(tr.target)
+        self.assertTrue(tr.target.fire)
+        self.assertLess(abs((tr.target.box[0] + tr.target.box[2]) / 2 - self.W / 2), 80)
+        self.assertTrue(any("line of fire, fired back" in e.text for e in g.events.since(0)))
+
+    def test_second_shot_between_two_players_still_holds_fire(self):
+        from gmod_agent.track import Tracker
+
+        g = make_game()
+        proj = view.Projection(100, self.W, self.H)
+
+        class Pair:
+            available = True
+
+            def detect(self, frame, region):
+                xs = [proj.yaw_to_x(-4.0), proj.yaw_to_x(4.0)]
+                return [(x - 50, 620.0, x + 50, 920.0, 0.9) for x in xs]
+
+        g.capture = type("C", (), {"width": self.W, "height": self.H, "frame_age": 0.0,
+                                   "frame": lambda self, after=None, timeout=1.0: Image.new("RGB", (2560, 1440))})()
+        g.fov = 100
+        tr = Tracker(g, detector=Pair())
+        tr._resolve(0.0)                                   # right between them: can't tell
+        self.assertIsNone(tr.target)
+        self.assertTrue(any("still can't tell" in e.text for e in g.events.since(0)))
 
     def test_flick_is_not_perfect(self):
         from gmod_agent.track import Tracker

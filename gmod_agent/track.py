@@ -301,7 +301,12 @@ class Tracker:
         if getattr(self, "_defending", False) or not self.detector.available:
             return
         self._defending = True
-        threading.Thread(target=self._defend, args=(bearing,), daemon=True, name="defend").start()
+        sus = getattr(self, "_suspects", None)
+        if sus is not None and now - sus < self.SUSPECT_S:   # shot again while we couldn't tell who
+            target = self._resolve
+        else:
+            target = self._defend
+        threading.Thread(target=target, args=(bearing,), daemon=True, name="defend").start()
 
     def _defend(self, bearing: float) -> None:
         from .audio import bearing_text, mirror_behind
@@ -326,9 +331,10 @@ class Tracker:
                                  + (", from behind" if i else "") + ") and fired back at the one player there")
                     return
                 if len(people) > 1:
+                    self._suspects = time.monotonic()
                     g.events.add("instinct", f"under fire from {bearing_text(bearing)}"
                                  + (" (behind)" if i else "") + f": {len(people)} players there, holding fire "
-                                 "(can't tell who shot)")
+                                 "(can't tell who shot; if they shoot again I'll go for the one in the line of fire)")
                     return
             g.events.add("instinct", f"under fire from {bearing_text(bearing)}: turned there, but can't see "
                                      "the shooter; take cover")
@@ -337,20 +343,62 @@ class Tracker:
         finally:
             self._defending = False
 
-    def _people_ahead(self) -> list[tuple]:
-        """People within LOOK_OFF degrees of the crosshair in a fresh frame (not our own hands)."""
+    SUSPECT_S = 6.0         # how long several players in the line of fire stay suspects
+    PICK_WITHIN = 10.0      # the new shot must come from within this many degrees of one of them
+    PICK_MARGIN = 8.0       # and the next one must be at least this much farther off
+
+    def _resolve(self, bearing: float) -> None:
+        """Shot again while several players stood where the shots came from: we face them now,
+        so the new shot's direction is sharp. Fire back at the one it points to, if it clearly
+        points to one; otherwise keep holding fire."""
+        from .audio import bearing_text
+
         g = self.game
-        frame = g.capture.frame(after=time.monotonic() + 0.02, timeout=0.3)
+        try:
+            nav = getattr(g, "navigator", None)
+            if nav is not None and nav.active:
+                nav.stop("under fire, stopped")
+            g.body.stop_move()
+            frame = g.capture.frame(after=time.monotonic() + 0.02, timeout=0.3)
+            proj = self._proj(frame)
+            w, h = frame.size
+            ranked = []
+            for d in self._people_ahead(wider=30.0, frame=frame):
+                yaw, _ = proj.pixel_to_turn((d[0] + d[2]) / 2, (d[1] + d[3]) / 2)
+                ranked.append((abs(yaw - bearing), d))
+            ranked.sort(key=lambda r: r[0])
+            if ranked and ranked[0][0] <= self.PICK_WITHIN and (
+                    len(ranked) == 1 or ranked[1][0] - ranked[0][0] >= self.PICK_MARGIN):
+                box = ranked[0][1]
+                self._suspects = None
+                self.engage((box[0] + box[2]) / 2, box[1] + 0.3 * (box[3] - box[1]), True, self.DEFEND_S * 1000)
+                g.events.add("instinct", f"shot again from {bearing_text(bearing)}: that's the player in the line "
+                                         "of fire, fired back at them")
+                return
+            self._suspects = time.monotonic()
+            g.events.add("instinct", f"shot again from {bearing_text(bearing)}: still can't tell which player, "
+                                     "holding fire")
+        except Exception:
+            log.exception("resolve")
+        finally:
+            self._defending = False
+
+    def _people_ahead(self, wider: float | None = None, frame=None) -> list[tuple]:
+        """People within LOOK_OFF (or `wider`) degrees of the crosshair in a fresh frame (not our
+        own hands)."""
+        g = self.game
+        frame = frame or g.capture.frame(after=time.monotonic() + 0.02, timeout=0.3)
         w, h = frame.size
         proj = self._proj(frame)
-        half = proj.focal * math.tan(math.radians(self.LOOK_OFF))
+        limit = wider or self.LOOK_OFF
+        half = proj.focal * math.tan(math.radians(limit))
         region = (max(0, w / 2 - half * 1.6), 0, min(w, w / 2 + half * 1.6), h)
         found = []
         for d in self.detector.detect(frame, region):
             if is_viewmodel(d, w, h):
                 continue
             yaw, _ = proj.pixel_to_turn((d[0] + d[2]) / 2, (d[1] + d[3]) / 2)
-            if abs(yaw) <= self.LOOK_OFF:
+            if abs(yaw) <= limit:
                 found.append(d)
         return found
 
