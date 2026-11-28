@@ -106,6 +106,28 @@ class HazardMap:
         along, side = d @ fwd, d @ right
         return bool(((along > start) & (along < length) & (np.abs(side) < HALF_WIDTH)).any())
 
+    def near(self, radius: float = 140.0, within: float = 10.0) -> bool:
+        """Lava or fire seen lately close around us (we may be standing in it)."""
+        with self._lock:
+            pts, pos = self.points, self.pos
+        if len(pts) == 0:
+            return False
+        recent = pts[pts[:, 2] > time.monotonic() - within]
+        return bool(len(recent) and (np.hypot(*(recent[:, :2] - pos).T) < radius).any())
+
+    def extent(self, rel_yaw: float, length: float = 500.0) -> float:
+        """How far the remembered lava reaches along a heading, in units: 0 when that way is
+        clear. The shortest one is the quickest way out of a pool."""
+        with self._lock:
+            pts, pos = self.points, self.pos
+        if len(pts) == 0:
+            return 0.0
+        fwd, right = self._dirs(self.heading() + math.radians(rel_yaw))
+        d = pts[:, :2] - pos
+        along, side = d @ fwd, d @ right
+        hit = (along > -10) & (along < length) & (np.abs(side) < HALF_WIDTH)
+        return float(along[hit].max()) if hit.any() else 0.0
+
     def clear(self) -> None:
         with self._lock:
             self.points = np.zeros((0, 3))

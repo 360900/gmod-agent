@@ -464,6 +464,9 @@ class Body:
         if roam is not None and roam.enabled:
             roam.hold(1.5)
         if not shot:
+            hm = getattr(self.game, "hazards", None)
+            if hm is not None and hm.near():
+                return self._escape_hazard(hm, now)
             # Damage with no gunshot: a cactus, fire, a fall, drowning. Back off what we walked into.
             was_walking = bool(self.walking())
             self.stop_move()
@@ -478,6 +481,23 @@ class Body:
         t, bearing = self._last_gunshot
         if time.monotonic() - t < 0.6 and abs(bearing) > 10:
             self._turn(bearing, f"hit: faced the shots {audio.bearing_text(bearing)}", verify="gunshot")
+
+    ESCAPE_HEADINGS = (180.0, 135.0, -135.0, 90.0, -90.0, 45.0, -45.0, 0.0)   # the way we came first
+
+    def _escape_hazard(self, hm, now: float) -> None:
+        """Burning in lava or fire: standing still is the worst. Head the shortest way out of
+        what we remember of it (back where we came from on a tie) and walk out jumping."""
+        if now < getattr(self, "_escape_until", 0.0):
+            return   # already on the way out
+        g = self.game
+        heading = min(self.ESCAPE_HEADINGS, key=lambda h: (hm.extent(h), self.ESCAPE_HEADINGS.index(h)))
+        self.stop_move()
+        self.last_model_aim = time.monotonic()   # other instincts keep out of it
+        g.turn(heading, 0.0, min(250.0, abs(heading) * 1.5))
+        self.walk(["w", "space"], 1200)
+        self._escape_until = time.monotonic() + 1.2
+        where = "back the way we came" if abs(heading) > 150 else f"{heading:+.0f}°"
+        g.events.add("instinct", f"burning in lava or fire: jumped out, {where}")
 
     def _turn(self, yaw: float, what: str, verify: str | None = None) -> None:
         g = self.game

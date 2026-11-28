@@ -540,6 +540,22 @@ class HazardTest(unittest.TestCase):
         self.assertFalse(hm.blocked(0.0, length=600))
         self.assertTrue(hm.blocked(180.0, length=1200))
 
+    def test_burning_in_lava_jumps_out_the_short_way(self):
+        import numpy as np
+
+        g = make_game()
+        g.yaw_total = 0.0
+        hm = g.hazards
+        now = time.monotonic()
+        # a pool around us that stretches far ahead and to the left, but ends just behind
+        pts = [(x, y, now) for x in range(-300, 60, 20) for y in range(-40, 600, 20)]
+        hm.points = np.array(pts, float)
+        g.body._on_hit()                                   # no gunshot: burning
+        self.assertAlmostEqual(g.input.turns[-1][0], 180.0)   # turned back the short way out
+        self.assertIn(g.input.code("w"), g.input.held)
+        self.assertIn(g.input.code("space"), g.input.held)    # walking out while jumping
+        self.assertTrue(any("jumped out" in e.text for e in g.events.since(0)))
+
     def test_navigator_never_heads_into_remembered_lava(self):
         import numpy as np
 
