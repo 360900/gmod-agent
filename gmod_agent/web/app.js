@@ -1,8 +1,8 @@
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const SVG = "http://www.w3.org/2000/svg";
-const KINDS = ["note", "action", "sound", "heard", "said", "callout", "instinct", "hit", "status", "system"];
-const LABEL = { note: "intent", action: "input", sound: "sound", heard: "heard", said: "said", callout: "callout", instinct: "instinct", hit: "hit", status: "status", system: "system" };
+const KINDS = ["note", "action", "intent", "sound", "heard", "said", "callout", "instinct", "hit", "status", "system"];
+const LABEL = { note: "note", action: "input", intent: "body", sound: "sound", heard: "heard", said: "said", callout: "callout", instinct: "instinct", hit: "hit", status: "status", system: "system" };
 
 // pure helpers (tests/test_core.py runs this block in node) ---------------------------
 // Colour of a sound by its classes; labels name several ("gunshot: Deagle + footsteps"), the
@@ -63,7 +63,7 @@ function mount() {
   els.thumbImg.hidden = true;
   state.modelId = -1;
 
-  els.filters.replaceChildren(...["note", "action", "sound", "heard", "instinct"].map(k => {
+  els.filters.replaceChildren(...["note", "action", "intent", "sound", "heard", "instinct"].map(k => {
     const b = el("button", { "aria-pressed": state.filters.has(k), title: `Show ${LABEL[k]} events` }, LABEL[k]);
     b.onclick = () => {
       state.filters.has(k) ? state.filters.delete(k) : state.filters.add(k);
@@ -179,7 +179,8 @@ function renderState(s) {
     const rows = [
       ["Role", role], ["Health", h.hp ?? "?"], ["Clip", h.ammo == null ? "none" : `${Math.round(h.ammo * 100)}%`],
       ["Moving", s.walking.length ? s.walking.join("+") : "no"], ["Shooting", s.shooting ? "yes" : "no"],
-      ["Instincts", s.instincts ? "on" : "off"], ["Space", s.space || "not measuring"],
+      ["Instincts", s.instincts ? "on" : "off"], ["Where", s.where || "unknown"],
+      ["Doing", s.doing || "nothing"], ["Knows", s.known || "nobody yet"],
     ];
     els.body.replaceChildren(el("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", { class: k === "Role" ? `role-${h.role}` : "" }, String(v))])));
   }

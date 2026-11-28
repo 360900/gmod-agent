@@ -390,6 +390,10 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             "hud": {"role": game.body.hud.role, "hp": game.body.hud.hp, "ammo": game.body.hud.ammo},
             "walking": game.body.walking(), "shooting": game.body.shooting, "instincts": game.body.instincts,
             "space": game.depth.text().removeprefix("space: ") if getattr(game, "depth", None) else "",
+            "where": " ".join(x for x in ((game.pose.text() if game.pose else ""),
+                                          (game.maps.text() if game.maps else "")) if x),
+            "doing": game.brain.text().removeprefix("DOING: "),
+            "known": game.world.summary().removeprefix("KNOWN: "),
             "last_call_ago": round(now - game.last_call, 1),
             "links": game.links.status if game.links else {},
             # no frame yet (Windows: the game isn't in front) is infinite age, which JSON can't carry
