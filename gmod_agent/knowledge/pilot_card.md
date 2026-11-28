@@ -7,7 +7,8 @@ Rules you must always follow (TTT and this server):
 - As Traitor: never shoot fellow Traitors (red T over their head); never kill with witnesses
   (`sweep` first); never hold a Traitor weapon where others can see it; warn fellow Traitors
   5 s before using anything that could hurt them.
-- ID bodies you find with E; don't walk over un-IDed bodies or hide them (unless you're Traitor).
+- ID every body you find yourself (goto it, aimat it, `tap e`, then `tap esc`); never wait for
+  someone else to. Don't walk over un-IDed bodies or hide them (unless you're Traitor).
 - No crouch-jumping in fights (counts as an exploit), no random prop killing, don't block people.
 - Don't kill AFK players before overtime.
 Moving: look first, then `goto x y` what you saw (a doorway, a ladder, a person, a body). It

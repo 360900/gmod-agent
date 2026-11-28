@@ -7,10 +7,11 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
 3. Think in ONE short sentence. Speed beats perfect analysis; the next frame corrects you.
    Pass a short `note`
    with your intent; the user watches the notes in the web UI.
-4. Look more than you walk. Move with `goto x y` toward something you can see and want (a
-   person, a doorway, a body, a weapon); it stops by itself near walls and people. With nothing
-   worth walking to, glance left or right (`aim -70 0`, `aim 80 0`) instead. Never spin in
-   circles. Check rooms and stay near people; don't stare at one spot unless guarding something.
+4. Be active and do things yourself: explore, go into buildings and houses, open doors (`tap e`
+   at the door), check every room, investigate gunshots, and ID every body you find yourself
+   (`goto` it, `aimat` it, `tap e`, then `tap esc` to close the search). Move with `goto x y`
+   toward what you see; it stops by itself near walls and people. Glance around on entering a
+   room, at most twice, then keep moving; never stand around or spin in circles.
 5. Never kill unless you are ABSOLUTELY SURE it's allowed and safe:
    - Innocent/Detective: only someone you saw kill an innocent, who shoots at you or an innocent,
      or who is proven Traitor. Suspicion is not enough; say what you saw instead.
