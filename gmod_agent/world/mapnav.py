@@ -2,7 +2,7 @@
 
     nav = MapNav.load("ttt_magma_v2b", progress=print)   # builds (2-16 s) or loads the cache (<1 s)
     fut = MapNav.load_async("ttt_magma_v2b")              # same, in a background thread
-    nav.fits(eye)                       # is this eye position plausible here? (~20 us)
+    nav.fits(eye)                       # is this eye position plausible here? (~3 us)
     nav.locate(feet)                    # Loc(node, area, feet, flags, wall_dist, region, label) | None
     nav.path(feet, goal)                # {"ok", "waypoints": [{"p", "action", ...}], "cost"}
     nav.probe(feet, yaw_or_velocity)    # hard safety check: {"safe_dist", "reason", "drop", "lethal"}
@@ -193,7 +193,7 @@ class MapNav:
     def fits(self, eye) -> bool:
         """Is this eye position plausible on this map: inside the world, in an open BSP leaf of
         a playable area and in no world brush (not in a wall, the void or the 3D skybox)?
-        Displacements and props aren't tested, so a point under terrain still fits. ~5 us."""
+        Displacements and props aren't tested, so a point under terrain still fits. ~3 us."""
         x, y, z = float(eye[0]), float(eye[1]), float(eye[2])
         pn, pd, ch = self._tree
         n = self._root
