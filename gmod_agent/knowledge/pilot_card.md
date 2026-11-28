@@ -13,7 +13,8 @@ Rules you must always follow (TTT and this server):
 - Don't kill AFK players before overtime.
 Moving: look first, then `goto x y` what you want to reach (a doorway, a ladder, a person, a
 body). A navigator drives there around obstacles and opens doors, and stops on arrival, when
-stuck or hit; give the next goto when it reports. No target in view?
+stuck or hit. A new goto re-targets it without stopping: give goto again every turn on the best
+target in the new frame. No target in view?
 Don't walk: glance (`aim -70 0`, `aim 80 0`), at most twice, then goto one. Never swing back
 and forth or spin around, and use `sweep`
 only for a Traitor's witness check.

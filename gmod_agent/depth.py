@@ -305,7 +305,7 @@ class DepthSense:
                 time.sleep(1)
                 continue
             nav = getattr(self.game, "navigator", None)
-            period = 1 / 8 if nav is not None and nav.active else self.period   # faster while navigating
+            period = 0.0 if nav is not None and nav.active else self.period   # as fast as it goes while navigating
             time.sleep(max(0.0, period - (time.monotonic() - t0)))
 
     def columns(self) -> tuple[np.ndarray, np.ndarray, float] | None:

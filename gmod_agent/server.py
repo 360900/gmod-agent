@@ -52,8 +52,8 @@ instead of asking others: ID every body you find yourself (`goto` it, `aimat` it
 read the search popup, then close it with `tap esc`), investigate gunshots and screams, and go
 where the action is. Move with `goto x y` on what you want to reach (a doorway, a house, a person, a body, a weapon): a local
 navigator drives there continuously, steering around obstacles and opening doors on the way, and
-stops on arrival, when stuck or hit; the events say which. One goto covers the whole way; call
-goto again only for a new destination. Glance around
+stops on arrival, when stuck or hit; the events say which. A new goto re-targets it without
+stopping: aim goto again in every new frame at the best target you see. Glance around
 (`aim -70 0`, `aim 80 0`) on entering a room or at a corner, at most twice. Move with a
 purpose, then stay a while: once you get somewhere (a room, a group, a body), stop, look around,
 do what you came for and hang out with the people there before picking the next place. Standing
@@ -133,7 +133,8 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
   most 6 words ("going to the lab", "attacking red shirt").
 - Move with `goto x y` on what you want to reach (a doorway, a house, a person, a body, a
   weapon): a local navigator drives there continuously, steering around obstacles and opening
-  doors, and stops on arrival, when stuck or hit (see the events). One goto covers the whole way.
+  doors, and stops on arrival, when stuck or hit (see the events). A new goto re-targets it
+  without stopping: give goto again every turn on the best target in the new frame.
 - E (`tap e`, aimed at it) uses things: doors, buttons and switches, elevators, bodies (search),
   health stations. Look for what can be used; traitor traps are buttons too, careful.
 - Be active and do things yourself: explore, go into buildings and houses, open doors (aim at

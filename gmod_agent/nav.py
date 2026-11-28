@@ -1,7 +1,7 @@
 """Continuous navigation: the model picks where to go, this drives there.
 
 The model needs over a second per turn, far too slow to walk well. `goto x y` hands the spot the
-model picked to this loop, which runs about ten times a second on the CPU:
+model picked to this loop, which runs 25 times a second on the CPU:
 
 - the goal: the image patch around that spot is found again in every frame (normalised
   cross-correlation in a small window, predicted from our own turns), so it keeps heading for
@@ -27,7 +27,7 @@ from . import view
 
 log = logging.getLogger(__name__)
 
-RATE = 10.0          # ticks per second
+RATE = 25.0          # ticks per second
 SMALL_W = 320        # frame width for goal tracking
 PATCH = 12           # half size of the goal patch, in small-frame pixels
 SEARCH = (48, 30)    # half size of the search window (x, y)
