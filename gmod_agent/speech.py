@@ -593,7 +593,7 @@ class SpeechSystem:
     def _heard(self, text: str, seconds: float) -> None:
         self.game.events.add("heard", text, seconds=round(seconds, 1))
 
-    GAP = 2.0   # seconds of silence between our own lines: no wall of talk (the server bans spam)
+    GAP = 4.0   # seconds of silence between our own lines: no wall of talk (the server bans spam)
 
     def say(self, text: str, team: bool = False) -> int:
         """Queue a line; returns how many lines are ahead of it. Only the newest two wait:
