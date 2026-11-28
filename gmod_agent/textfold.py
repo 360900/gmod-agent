@@ -18,7 +18,8 @@ LETTERS = {
     "ł": "l", "Ł": "L", "þ": "th", "Þ": "Th", "ð": "d", "Ð": "D", "ı": "i", "ħ": "h", "Ħ": "H",
 }
 _CYR = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґ",
-                "a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh shch _ y _ e yu ya i yi ye g".split()))
+                "a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh shch _ y _ e yu ya i yi ye g".split(),
+                strict=True))
 _CYR = {k: ("" if v == "_" else v) for k, v in _CYR.items()}
 _CYR.update({k.upper(): v.capitalize() for k, v in _CYR.items()})
 

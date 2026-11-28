@@ -1527,6 +1527,384 @@ class SpeechTextTest(unittest.TestCase):
         self.assertEqual(number_words(1300), "one thousand three hundred")
         self.assertEqual(number_words(0), "zero")
 
+    @staticmethod
+    def voice(engine="kokoro", words=()):
+        from gmod_agent.speech import KOKORO_EXTRA, Voice
+
+        v = Voice.__new__(Voice)
+        base = {"the", "players", "bodies", "are", "here", "he", "said", "traitor", "twice", "hey", "it's", "bob",
+                "i'm", "don't", "know", "jose", "killed", "zoe", "fifty", "percent", "check", "second",
+                "floor", "twenty", "first", "two", "left", "t's", "c's", "d's", "nice", "shot", "is", "anyone",
+                "one", "thousand", "'em", "get", "on", *words}
+        v.lex = {w: "x" for w in base} | (KOKORO_EXTRA if engine == "kokoro" else {})
+        v.words, v.learned, v.engine = set(v.lex), None, engine
+        return v
+
+    def test_quoted_words_reach_the_lexicon(self):
+        v = self.voice()
+        # sherpa-onnx looks words up as written: "players'" or "'traitor'" would be dropped
+        self.assertEqual(v.normalize("the players' bodies are here"), "the players bodies are here")
+        self.assertEqual(v.normalize("he said 'traitor' twice"), "he said traitor twice")
+        self.assertEqual(v.normalize("Hey, it's 'Bob'"), "Hey, it's Bob")
+        self.assertEqual(v.normalize("get 'em"), "get 'em")   # the dictionary has it with the quote
+
+    def test_lol_typography_numbers_and_accents(self):
+        v = self.voice()
+        self.assertEqual(v.normalize("lol nice shot"), "L O L nice shot")
+        self.assertEqual(v.normalize("I’m here — don’t know"), "I'm here don't know")
+        self.assertEqual(v.normalize("1,000 HP"), "one thousand H P")
+        self.assertEqual(v.normalize("50% HP"), "fifty percent H P")
+        self.assertEqual(v.normalize("José killed Zoë"), "Jose killed Zoe")
+
+    def test_ordinals_and_acronym_plurals(self):
+        from gmod_agent.speech import ordinal_words
+
+        self.assertEqual([ordinal_words(n) for n in (1, 2, 3, 12, 20, 21, 100)],
+                         ["first", "second", "third", "twelfth", "twentieth", "twenty first", "one hundredth"])
+        v = self.voice()
+        self.assertEqual(v.normalize("check the 2nd floor"), "check the second floor")
+        self.assertEqual(v.normalize("the 21st"), "the twenty first")
+        self.assertEqual(v.normalize("two Ts left"), "two T's left")
+        self.assertEqual(v.normalize("check NPCs"), "check N P C's")
+        self.assertEqual(v.normalize("GPT's floor"), "G P T's floor")
+        self.assertEqual(v.normalize("IDs"), "I D's")
+        self.assertEqual(v.normalize("Is anyone here"), "Is anyone here")   # a word, not a letter's plural
+
+    def test_nothing_learned_from_mangled_text(self):
+        v = self.voice()
+        v.learned = "unused"
+        learned = {}
+        v._learn = learned.update
+        v._predict = lambda w: "p r ɛ d"   # the letter-to-sound guess for anything
+        v.normalize("I’m on the 2nd floor, 50% HP, 1,000 credits, José, two Ts, NPCs")
+        self.assertNotIn("m", learned)
+        self.assertFalse({"nd", "st", "jos", "ts", "npcs"} & set(learned), learned)
+
+    def test_pocket_spells_game_words_and_ends_lines(self):
+        v = self.voice("pocket", ())
+        v.lex, v.words = {}, set()
+        self.assertEqual(v.normalize("kos on Hofman, rdm!"), "K O S on Hofman, R D M!")
+        self.assertEqual(v.normalize("wait, did anyone ID him"), "Wait, did anyone I D him.")
+        self.assertEqual(v.normalize("👍"), "")
+
+    def test_a_line_with_nothing_to_say_makes_no_audio(self):
+        v = self.voice()
+        v.tts = None   # never reached
+        samples, rate = v.synth("👍 😂")
+        self.assertEqual((len(samples), rate), (0, 0))
+        self.assertEqual(audio.Speaker.play(audio.Speaker.__new__(audio.Speaker), samples, rate), 0.0)
+
+
+class WavTest(unittest.TestCase):
+    def test_every_pcm_width(self):
+        import os
+        import tempfile
+        import wave
+
+        from gmod_agent.speech import _read_wav, _resample
+
+        t = np.arange(24000) / 24000
+        tone = 0.5 * np.sin(2 * np.pi * 220 * t)
+        with tempfile.TemporaryDirectory() as d:
+            for width in (1, 2, 3, 4):
+                path = os.path.join(d, f"w{width}.wav")
+                if width == 1:
+                    raw = np.round(tone * 127 + 128).astype(np.uint8).tobytes()
+                else:
+                    ints = np.round(tone * (2 ** (8 * width - 1) - 1)).astype(np.int64)
+                    raw = b"".join(int(v).to_bytes(width, "little", signed=True) for v in ints)
+                with wave.open(path, "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(width)
+                    w.setframerate(24000)
+                    w.writeframes(raw)
+                x, rate = _read_wav(path)
+                self.assertEqual((len(x), rate), (24000, 24000), width)
+                self.assertGreater(np.corrcoef(x, tone)[0, 1], 0.999, width)
+                self.assertAlmostEqual(float(np.max(x)), 0.5, delta=0.01)
+        y, rate = _resample(tone.astype(np.float32), 24000, 32000)
+        self.assertEqual((len(y), rate), (32000, 32000))
+        self.assertAlmostEqual(float(np.max(np.abs(y[1000:-1000]))), 0.5, delta=0.01)
+
+
+class ModelDownloadTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        from gmod_agent import speech
+
+        self.dir = tempfile.TemporaryDirectory()
+        self.speech = speech
+        self._old = speech.models_dir, dict(speech.MODELS)
+        from pathlib import Path
+
+        speech.models_dir = lambda: Path(self.dir.name)
+
+    def tearDown(self):
+        self.speech.models_dir = self._old[0]
+        self.speech.MODELS.clear()
+        self.speech.MODELS.update(self._old[1])
+        self.dir.cleanup()
+
+    def serve(self, payload):
+        import io
+        from unittest import mock
+
+        class Resp(io.BytesIO):
+            headers = {"Content-Length": str(len(payload))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        urls = []
+
+        def urlopen(url, timeout=None):
+            urls.append(url)
+            return Resp(payload)
+
+        return mock.patch("urllib.request.urlopen", urlopen), urls
+
+    def test_checked_download_unpacks_once(self):
+        import hashlib
+        import io
+        import tarfile
+
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:bz2") as tar:
+            data = b"onnx"
+            info = tarfile.TarInfo("pocket-english-int8/model.onnx")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        payload = buf.getvalue()
+        url = "https://example.org/rev/pocket-english-int8.tar.bz2"
+        self.speech.MODELS["m"] = (url, "pocket-pinned", hashlib.sha256(payload).hexdigest())
+        patch, urls = self.serve(payload)
+        with patch:
+            path = self.speech.ensure("m")
+            self.assertEqual(urls, [url])                  # a full URL is used as it is
+            self.assertEqual((path / "model.onnx").read_bytes(), b"onnx")
+            self.speech.ensure("m")
+            self.assertEqual(len(urls), 1)                 # there already: no network
+        from pathlib import Path
+
+        self.assertEqual(sorted(p.name for p in Path(self.dir.name).iterdir()), ["pocket-pinned"])
+
+    def test_a_download_with_the_wrong_checksum_is_refused(self):
+        from pathlib import Path
+
+        self.speech.MODELS["v"] = ("https://example.org/voice.wav", "voices/v.wav", "0" * 64)
+        patch, _ = self.serve(b"not the voice")
+        with patch, self.assertRaises(RuntimeError):
+            self.speech.ensure("v")
+        self.assertEqual([p.name for p in Path(self.dir.name).rglob("*") if p.is_file()], [])
+
+    def test_pocket_voices_and_fallback(self):
+        from unittest import mock
+
+        speech = self.speech
+        self.assertEqual(speech.DEFAULT_VOICE, "pocket")
+        for key, (_name, file, sha) in speech.POCKET_VOICES.items():
+            url, _local, sha2 = speech.MODELS[f"pocket-voice-{key}"]
+            self.assertTrue(url.endswith("/resolve/323332d33f997de8394f24a193e1a76df720e01a/" + file))   # pinned
+            self.assertEqual((len(sha2), sha2), (64, sha))
+        self.assertIn("/resolve/d92afeb9a95280981a81ab4af17f5fd665312419/", speech.MODELS["pocket"][0])
+        with self.assertRaises(ValueError) as cm:
+            speech.pocket_reference("Nobody")
+        self.assertIn("MrHat", str(cm.exception))
+        with mock.patch.object(speech, "ensure", lambda name: name):
+            self.assertEqual(speech.pocket_reference(""), "pocket-voice-mrhat")
+            self.assertEqual(speech.pocket_reference("greggy"), "pocket-voice-greggy")
+
+        made = []
+
+        class FakeVoice:
+            def __init__(self, spec):
+                made.append(spec)
+                if spec.startswith("pocket"):
+                    raise OSError("no network")
+                self.spec = spec
+
+            def synth(self, text):
+                return np.zeros(10, np.float32), 24000
+
+        with mock.patch.object(speech, "Voice", FakeVoice):
+            voice, warning = speech.load_voice(None)
+        self.assertEqual(made, ["pocket", "kokoro:am_michael"])
+        self.assertEqual(voice.spec, "kokoro:am_michael")
+        self.assertIn("no network", warning)
+
+
+class FakeSpeaker:
+    """Plays in 50 ms steps, checking `interrupt` like the real backends."""
+
+    def __init__(self, fail=None):
+        self.fail = fail
+        self.during = None
+        self.interrupted = False
+
+    def play(self, samples, rate, before=None, after=None, interrupt=None):
+        self.interrupted = False
+        played = 0.0
+        try:
+            before()
+            for i in range(int(len(samples) / rate / 0.05)):
+                if self.during:
+                    self.during(i)
+                if self.fail is not None and i == 2:
+                    raise self.fail
+                if interrupt is not None and interrupt():
+                    self.interrupted = True
+                    break
+                time.sleep(0.05)
+                played += 0.05
+        finally:
+            after()
+        return played
+
+
+class PushToTalkTest(unittest.TestCase):
+    def setUp(self):
+        from gmod_agent.speech import SpeechSystem
+
+        self.g = g = make_game()
+        g.speaker = FakeSpeaker()
+        sp = self.sp = SpeechSystem(g)
+        sp.voice = type("V", (), {"synth": lambda self, text: (np.zeros(8000 if text else 0, np.float32),
+                                                               16000 if text else 0)})()
+        sp.BARGE_IN_AFTER = 0.1
+        self.ptt = g.input.code("x")
+
+    def said(self):
+        return [(e.kind, e.text) for e in self.g.events.since(0) if e.kind in ("said", "system")]
+
+    def test_chat_and_up_all_leave_push_to_talk_alone(self):
+        g, seen = self.g, []
+
+        def during(i):
+            if i == 1:
+                g.input.release_all()   # chat() and `up all` do this
+            seen.append(self.ptt in g.input.protected)
+
+        g.speaker.during = during
+        self.sp._speak("KOS on Bob, he killed Alice", False)
+        self.assertTrue(all(seen))
+        self.assertNotIn(self.ptt, g.input.protected)   # released at the end
+        self.assertEqual(self.said(), [("said", "KOS on Bob, he killed Alice")])
+
+    def test_waits_for_chat_to_finish_typing(self):
+        g = self.g
+        g.typing = threading.Event()
+        g.typing.set()
+        pressed = []
+        g.speaker.during = lambda i: pressed.append(time.monotonic())
+        threading.Timer(0.3, g.typing.clear).start()
+        t0 = time.monotonic()
+        self.sp._speak("hello", False)
+        self.assertGreater(pressed[0] - t0, 0.29)   # push-to-talk only after the chat box closed
+
+    def test_a_cut_or_failed_line_says_so(self):
+        g = self.g
+        g.speaker.during = lambda i: setattr(g.focus, "focused", False) if i == 2 else None
+        g.focus = type("F", (FakeFocus,), {})()
+        self.sp._speak("this goes on for a while", False)
+        kind, text = self.said()[-1]
+        self.assertEqual(kind, "said")
+        self.assertRegex(text, r"\(cut off after 0\.1 of 0\.5 s: the game lost focus")
+        g.focus.focused = True
+        g.speaker = FakeSpeaker(fail=OSError("voice output died"))
+        self.sp._speak("second line", False)
+        self.assertEqual(self.said()[-1], ("system", "Could not say 'second line': voice output died"))
+        self.assertFalse(g.input.protected)
+        self.sp._speak("", False)
+        self.assertIn("Nothing to say", self.said()[-1][1])
+
+    def test_constant_chatter_doesnt_cut_every_line(self):
+        self.sp.transcriber = type("T", (), {"active": True, "last_active": time.monotonic()})()
+        self.sp._wait_for_quiet = lambda: False    # waited the longest: someone never stops
+        self.sp._speak("listen to me", False)
+        self.assertEqual(self.said(), [("said", "listen to me")])
+        self.sp._wait_for_quiet = lambda: True     # it got quiet, then someone started: stop
+        self.sp._speak("listen to me", False)
+        self.assertIn("someone started talking", self.said()[-1][1])
+
+    def test_focus_loss_lets_go_of_push_to_talk_at_once(self):
+        g = self.g
+        g.input.press(self.ptt, protected=True)
+        self.sp._on_focus(False)
+        self.assertFalse(g.input.protected)
+
+
+@unittest.skipIf(__import__("sys").platform == "win32", "uinput is Linux-only")
+class LinuxInputTest(unittest.TestCase):
+    def make(self):
+        from evdev import ecodes as e
+
+        from gmod_agent import inputdev, keymap
+
+        sent = []
+
+        class Dev:
+            def write(self, kind, code, value):
+                if kind == e.EV_KEY:
+                    sent.append((code, value))
+
+            def syn(self):
+                pass
+
+        vi = inputdev.VirtualInput.__new__(inputdev.VirtualInput)
+        vi.mouse = vi.keyboard = vi.pointer = Dev()
+        vi.held, vi.protected = set(), set()
+        vi.typing, vi.typing_guard = threading.Event(), threading.Lock()
+        vi._lock = threading.RLock()
+        vi.layout, vi.keymap = "us", keymap.build("us")
+        return vi, sent, e
+
+    def test_protected_keys_survive_release_all(self):
+        vi, sent, e = self.make()
+        vi.press(e.KEY_X, protected=True)          # push-to-talk
+        vi.press(e.KEY_W)
+        vi.press(e.KEY_LEFTSHIFT, protected=True)  # Traitor voice...
+        vi.press(e.KEY_LEFTSHIFT)                  # ...while walking with Shift
+        vi.release_all()
+        self.assertEqual(vi.held, set())
+        self.assertEqual(vi.protected, {e.KEY_X, e.KEY_LEFTSHIFT})
+        self.assertNotIn((e.KEY_X, 0), sent)
+        self.assertNotIn((e.KEY_LEFTSHIFT, 0), sent)   # still held for the voice
+        vi.release_all(protected=True)                 # the focus/pause safety release
+        self.assertEqual(vi.protected, set())
+        self.assertIn((e.KEY_X, 0), sent)
+
+    def test_chat_checks_the_text_before_opening_the_box(self):
+        vi, sent, e = self.make()
+        self.assertEqual(vi.typeable("I’m here — “ok”… 👍"), 'I\'m here - "ok"... ')
+        self.assertEqual(vi.typeable("José Привет"), "Jose Privet")
+        with self.assertRaises(ValueError):
+            vi.chat(e.KEY_Y, "你好")
+        self.assertEqual(sent, [])                     # nothing typed, the box never opened
+        typing = []
+        orig = vi.tap
+        vi.tap = lambda code, hold=0.03: (typing.append(vi.typing.is_set()), orig(code, 0))[1]
+        self.assertEqual(vi.chat(e.KEY_Y, "gg wp ’"), "gg wp '")
+        self.assertTrue(all(typing))
+        self.assertFalse(vi.typing.is_set())
+        self.assertEqual(sent[0], (e.KEY_Y, 1))
+        self.assertEqual(sent[-2:], [(e.KEY_ENTER, 1), (e.KEY_ENTER, 0)])
+
+    def test_a_failure_while_typing_closes_the_box(self):
+        vi, sent, e = self.make()
+
+        def broken(text, delay=0.008):
+            raise OSError("device gone")
+
+        vi.type_text = broken
+        with self.assertRaises(OSError):
+            vi.chat(e.KEY_Y, "hello")
+        self.assertEqual(sent[-2:], [(e.KEY_ESC, 1), (e.KEY_ESC, 0)])
+        self.assertFalse(vi.typing.is_set())
+
 
 class WindowsInputTest(unittest.TestCase):
     """The SendInput backend with user32 faked, so it runs anywhere."""
