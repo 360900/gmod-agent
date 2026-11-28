@@ -354,6 +354,11 @@ class DepthSense:
             return ""
         return "space: " + " | ".join(describe(name, dist, age) for name, dist, age in around)
 
+    def stop(self) -> None:
+        self.available = False
+        if self.proc:
+            self.proc.kill()
+
 
 NEAR_M, WALL_M = CLOSENESS_M / NEAR, CLOSENESS_M / WALL
 
@@ -367,11 +372,6 @@ def describe(name: str, dist: float | None, age: float) -> str:
     else:
         txt = f"{name} {dist:.1f}m" + (" WALL" if dist < WALL_M else " near" if dist < NEAR_M else "")
     return txt + (f" ({age:.0f}s ago)" if age >= 1.5 else "")
-
-    def stop(self) -> None:
-        self.available = False
-        if self.proc:
-            self.proc.kill()
 
 
 if __name__ == "__main__":

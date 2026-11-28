@@ -1060,6 +1060,15 @@ class DepthTest(unittest.TestCase):
         self.assertAlmostEqual(around["behind"], 2.0 + 0.5 * 220 * 0.0254, delta=0.05)
         self.assertEqual(m.around(110.0, 180.0)[4][1], None)    # forgotten after a few seconds
 
+    def test_depth_sense_stops(self):
+        from gmod_agent.depth import DepthSense
+        killed = []
+        d = DepthSense(make_game())
+        d.proc = type("P", (), {"kill": lambda self: killed.append(True)})()
+        d.stop()                                   # the daemon calls this on shutdown
+        self.assertFalse(d.available)
+        self.assertEqual(killed, [True])
+
     def test_describe(self):
         from gmod_agent.depth import MAX_M, describe
         self.assertEqual(describe("ahead", 1.1, 0.2), "ahead 1.1m WALL")
