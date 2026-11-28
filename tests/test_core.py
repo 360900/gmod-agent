@@ -2115,5 +2115,34 @@ class EchoCancellerTest(unittest.TestCase):
         self.assertTrue(np.allclose(out[:48000], oth[:48000], atol=1e-6))
 
 
+class CapturePortalTest(unittest.TestCase):
+    def test_portal_request_times_out(self):
+        try:
+            from gi.repository import GLib
+
+            from gmod_agent.capture import PortalError, _Portal
+        except (ImportError, ValueError) as exc:
+            self.skipTest(f"PyGObject unavailable: {exc}")
+
+        class Bus:
+            def get_unique_name(self):
+                return ":1.42"
+
+            def signal_subscribe(self, *a):
+                return 1
+
+            def signal_unsubscribe(self, sub):
+                pass
+
+            def call_sync(self, *a):
+                pass   # the request is made; the portal never answers
+
+        portal = _Portal(Bus(), GLib.MainContext.new())
+        t0 = time.monotonic()
+        with self.assertRaisesRegex(PortalError, "timed out"):
+            portal.request("SelectSources", lambda t: None, timeout=0.3)
+        self.assertLess(time.monotonic() - t0, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
