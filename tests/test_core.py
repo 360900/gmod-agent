@@ -1576,5 +1576,113 @@ class WindowsInputTest(unittest.TestCase):
             sys.modules.pop("gmod_agent.inputdev_win", None)
 
 
+class LinuxAudioTest(unittest.TestCase):
+    def test_link_keeper_survives_pw_link_failures(self):
+        import subprocess
+        from unittest import mock
+
+        lk = audio.LinkKeeper(r"^Garry's Mod$", interval=0.02)
+        lk.add("gmod-agent-listen", "Stream/Output/Audio", "out")
+        graph = [
+            {"id": 10, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "gmod-agent-listen"}}},
+            {"id": 20, "type": "PipeWire:Interface:Node",
+             "info": {"props": {"media.class": "Stream/Output/Audio", "application.name": "Garry's Mod"}}},
+            {"id": 11, "type": "PipeWire:Interface:Port",
+             "info": {"props": {"node.id": 10, "port.direction": "in", "audio.channel": "FL"}}},
+            {"id": 21, "type": "PipeWire:Interface:Port",
+             "info": {"props": {"node.id": 20, "port.direction": "out", "audio.channel": "FL"}}},
+        ]
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            raise subprocess.TimeoutExpired(cmd, 3)
+
+        with mock.patch.object(audio, "pw_dump", lambda: graph), mock.patch.object(audio.subprocess, "run", run):
+            lk.start()
+            time.sleep(0.2)
+            self.assertTrue(lk.is_alive())
+            lk.stop()
+        self.assertGreater(len(calls), 2)          # it kept trying
+        self.assertEqual(lk.status["gmod-agent-listen"], 1)
+
+    def test_listener_restarts_pw_record_and_keeps_frames_whole(self):
+        import io
+
+        fed = []
+        an = type("A", (), {"feed": lambda self, block: fed.append(block.copy())})()
+        lk = audio.LinkKeeper(".")
+        ls = audio.Listener(an, lk)
+        ls.RETRY = 0.05
+        frames = np.arange(40, dtype=np.float32).reshape(-1, 2).tobytes()   # 20 stereo frames
+
+        class Chunky(io.BytesIO):
+            def read(self, n=-1):
+                return super().read(min(n, 12))     # pipe reads that split frames
+
+        class Proc:
+            def __init__(self):
+                self.stdout = Chunky(frames)
+
+            def poll(self):
+                return 1
+
+            def wait(self, timeout=None):
+                return 1
+
+            def terminate(self):
+                pass
+
+        ls._spawn = Proc
+        ls.start()
+        deadline = time.monotonic() + 2
+        while ls.restarts < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        ls.stop()
+        self.assertGreaterEqual(ls.restarts, 2)
+        first = np.concatenate([b for b in fed])[:20]
+        self.assertTrue(np.array_equal(first, np.arange(40, dtype=np.float32).reshape(-1, 2)))
+
+    def test_a_stalled_voice_output_gives_up_and_releases_push_to_talk(self):
+        import os
+
+        r, w = os.pipe()          # nobody reads: like a pw-cat PipeWire never schedules
+        sp = audio.Speaker.__new__(audio.Speaker)
+        sp.rate, sp.STALL, sp.restarts = 48000, 0.3, 0
+        sp._lock = threading.Lock()
+        sp.links = type("L", (), {"link_now": lambda self, *a, **k: True, "status": {}})()
+        os.set_blocking(w, False)
+        sp.proc = type("P", (), {"stdin": os.fdopen(w, "wb", buffering=0), "poll": lambda self: None,
+                                 "kill": lambda self: None})()
+        fresh = type("P", (), {"stdin": None, "poll": lambda self: None})()
+        sp._spawn = lambda: fresh
+        events = []
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(RuntimeError):
+                sp.play(np.zeros(48000 * 5, np.float32), 48000, lambda: events.append("ptt down"),
+                        lambda: events.append("ptt up"))
+        finally:
+            os.close(r)
+        self.assertLess(time.monotonic() - t0, 2.5)
+        self.assertEqual(events, ["ptt down", "ptt up"])
+        self.assertIs(sp.proc, fresh)              # a fresh pw-cat for the next line
+        self.assertEqual(sp.restarts, 1)
+
+    def test_no_link_no_line(self):
+        import io
+
+        sp = audio.Speaker.__new__(audio.Speaker)
+        sp.rate, sp.NODE, sp.restarts = 48000, "gmod-agent-voice", 0
+        sp._lock = threading.Lock()
+        sp.links = type("L", (), {"link_now": lambda self, *a, **k: False, "status": {"gmod-agent-voice": 0}})()
+        sp.proc = type("P", (), {"stdin": io.BytesIO(), "poll": lambda self: None})()
+        events = []
+        with self.assertRaisesRegex(RuntimeError, "isn't connected"):
+            sp.play(np.ones(4800, np.float32) * 0.1, 48000, lambda: events.append("down"), lambda: events.append("up"))
+        self.assertEqual(events, ["down", "up"])
+        self.assertEqual(sp.proc.stdin.getvalue(), b"")
+
+
 if __name__ == "__main__":
     unittest.main()
