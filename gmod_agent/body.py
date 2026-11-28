@@ -259,7 +259,6 @@ class Body:
                 g.input.tap(g.input.code("r"), 0.04)
                 g.events.add("instinct", "clip empty: stopped shooting and reloaded")
         self._check_blocked(frame, now)
-        self._check_hazard(frame)
         self._walk_assist(now)
 
     def _walk_assist(self, now: float) -> None:
@@ -364,34 +363,6 @@ class Body:
             self.last_round_boundary = now
             self.game.on_round_boundary()
 
-    def _check_hazard(self, frame) -> None:
-        """Remember the lava and fire in view, and stop walking forward onto it (seen now or
-        remembered), whoever is steering."""
-        g = self.game
-        hz_map = getattr(g, "hazards", None)
-        if hz_map is None:
-            return
-        now = time.monotonic()
-        hz_map.move(now)
-        if not g.model_playing():
-            return
-        from PIL import Image as PILImage
-
-        from .depth import horizon
-        from .nav import SMALL_W, hazard_ahead, hazard_mask
-
-        rgb = np.asarray(frame.resize((SMALL_W, max(1, round(frame.height * SMALL_W / frame.width))), PILImage.BILINEAR))
-        hz = horizon(g.input.pitch, g.fov)
-        hz_map.observe(hazard_mask(rgb, hz), g.input.pitch, g.fov, now)
-        if not self.instincts or g.input.code("w") not in g.input.held:
-            return
-        if hazard_ahead(rgb, hz) or hz_map.blocked(0.0, length=90.0):
-            self.stop_move()
-            if not hz_map.blocked(180.0, length=80.0):
-                self.walk(["s"], 400)
-            g.events.add("instinct", "lava or fire right ahead: stopped" +
-                         ("" if hz_map.blocked(180.0, length=80.0) else " and stepped back"))
-
     def _check_blocked(self, frame, now: float) -> None:
         """Walking forward but the view doesn't change: we're pressed against something."""
         small = np.asarray(frame.convert("L").resize((96, 54)), np.float32)[10:44, 24:72]
@@ -464,9 +435,6 @@ class Body:
         if roam is not None and roam.enabled:
             roam.hold(1.5)
         if not shot:
-            hm = getattr(self.game, "hazards", None)
-            if hm is not None and hm.near():
-                return self._escape_hazard(hm, now)
             # Damage with no gunshot: a cactus, fire, a fall, drowning. Back off what we walked into.
             was_walking = bool(self.walking())
             self.stop_move()
@@ -481,23 +449,6 @@ class Body:
         t, bearing = self._last_gunshot
         if time.monotonic() - t < 0.6 and abs(bearing) > 10:
             self._turn(bearing, f"hit: faced the shots {audio.bearing_text(bearing)}", verify="gunshot")
-
-    ESCAPE_HEADINGS = (180.0, 135.0, -135.0, 90.0, -90.0, 45.0, -45.0, 0.0)   # the way we came first
-
-    def _escape_hazard(self, hm, now: float) -> None:
-        """Burning in lava or fire: standing still is the worst. Head the shortest way out of
-        what we remember of it (back where we came from on a tie) and walk out jumping."""
-        if now < getattr(self, "_escape_until", 0.0):
-            return   # already on the way out
-        g = self.game
-        heading = min(self.ESCAPE_HEADINGS, key=lambda h: (hm.extent(h), self.ESCAPE_HEADINGS.index(h)))
-        self.stop_move()
-        self.last_model_aim = time.monotonic()   # other instincts keep out of it
-        g.turn(heading, 0.0, min(250.0, abs(heading) * 1.5))
-        self.walk(["w", "space"], 1200)
-        self._escape_until = time.monotonic() + 1.2
-        where = "back the way we came" if abs(heading) > 150 else f"{heading:+.0f}°"
-        g.events.add("instinct", f"burning in lava or fire: jumped out, {where}")
 
     def _turn(self, yaw: float, what: str, verify: str | None = None) -> None:
         g = self.game

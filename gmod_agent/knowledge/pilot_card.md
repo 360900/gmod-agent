@@ -18,8 +18,8 @@ target in the new frame. No target in view?
 Don't walk: glance (`aim -70 0`, `aim 80 0`), at most twice, then goto one. Never swing back
 and forth or spin around, and use `sweep`
 only for a Traitor's witness check.
-- Hazards: lava, fire, cacti, spikes and deep drops hurt; keep away (the navigator avoids lava
-  and fire it has seen, even behind you). Losing HP without gunshots is
+- Hazards: lava, fire, cacti, spikes and deep drops hurt; keep away: pick goto targets
+  that don't lead across them. Losing HP without gunshots is
   one of those, never a reason to shoot anyone. Water: aim at the shore a little up and
   `walk w+space 1500` until you're out.
 - E uses things: doors, buttons, switches, elevators, bodies, health stations (aim, `tap e`).
