@@ -74,6 +74,7 @@ class VirtualInput:
         self.keymap: dict | None = None
         self.held: set[int] = set()
         self.pitch = 0.0  # estimated view pitch, degrees, positive = up
+        self.yaw = 0.0  # heading turned since start, degrees (+right); exact: every turn is ours
         self._lock = threading.RLock()
         self._residual_x = 0.0
         self._residual_y = 0.0
@@ -178,6 +179,7 @@ class VirtualInput:
         """Relative mouse motion in counts. With a duration, spread at ~1 kHz."""
         steps = max(1, int(duration * 1000)) if duration > 0 else max(1, int(max(abs(dx), abs(dy)) // 1500) + 1)
         sx, sy = dx / steps, dy / steps
+        self.yaw = (self.yaw + dx * self.yaw_per_count) % 360
         t0 = time.perf_counter()
         for i in range(steps):
             self._residual_x += sx

@@ -827,6 +827,66 @@ class DepthTest(unittest.TestCase):
         self.assertEqual(label(sectors(d)[2]), "open")          # level band misses it
         self.assertEqual(label(sectors(d, horizon_at=horizon(30, 100))[2]), "WALL")
 
+    @staticmethod
+    def scene(wall_m=None, a=5.0, b=0.3, pitch=0.0, fov=100.0):
+        """Raw depth of a flat floor (as the network would see it, scale a/b), open sky above,
+        and optionally a wall wall_m metres ahead in the middle fifth."""
+        from gmod_agent.depth import EYE_M, floor_inverse_depth
+        h, w = 98, 175
+        inv = floor_inverse_depth(h, pitch, fov, EYE_M)
+        d = np.repeat((a * np.maximum(inv, 0) + b)[:, None], w, axis=1).astype(np.float32)
+        d[inv <= 0] = b * 0.5                                   # far away above the horizon
+        if wall_m:
+            cols = slice(70, 105)
+            wall = a / wall_m + b
+            d[:, cols] = np.maximum(d[:, cols], wall)            # the wall hides the floor behind it
+        return d
+
+    def test_floor_calibration_gives_metres(self):
+        from gmod_agent.depth import EYE_M, calibrate, column_distances, metric
+        a, b = calibrate(self.scene(), 0.0, 100.0, EYE_M)
+        self.assertAlmostEqual(a, 5.0, delta=0.2)
+        self.assertAlmostEqual(b, 0.3, delta=0.05)
+        d = self.scene(wall_m=1.5)
+        dists, bearings = column_distances(metric(d, a, b), 0.0, 100.0, EYE_M)
+        mid = len(dists) // 2
+        self.assertAlmostEqual(dists[mid], 1.5, delta=0.15)     # the wall, in metres
+        self.assertGreater(dists[0], 10)                        # the floor alone is no obstacle
+        self.assertAlmostEqual(bearings[mid], 0.0, delta=3.0)   # uneven split of 175 columns
+        self.assertLess(bearings[0], -40)
+
+    def test_no_fit_against_a_wall(self):
+        from gmod_agent.depth import EYE_M, calibrate
+        d = np.full((98, 175), 3.0, np.float32)                 # nothing but wall in view
+        self.assertIsNone(calibrate(d, 0.0, 100.0, EYE_M))
+
+    def test_memory_remembers_what_is_behind(self):
+        from gmod_agent.depth import COLUMNS, MAX_M, Surroundings
+        m = Surroundings()
+        bearings = np.linspace(-50, 50, COLUMNS)
+        wall_ahead = np.where(np.abs(bearings) < 10, 2.0, MAX_M * 10)
+        m.add(100.0, 0.0, wall_ahead, bearings)                 # looking at a wall 2 m ahead
+        around = dict((n, d) for n, d, _ in m.around(100.0, 0.0))
+        self.assertAlmostEqual(around["ahead"], 2.0, places=3)
+        self.assertEqual(around["ahead-right"], MAX_M)          # open
+        self.assertIsNone(around["behind"])                     # never seen
+        around = dict((n, d) for n, d, _ in m.around(101.0, 180.0))  # turned around
+        self.assertAlmostEqual(around["behind"], 2.0, places=3)
+        self.assertIsNone(around["ahead"])
+        m.move(101.0, 180.0, set(), False, False)
+        m.move(101.5, 180.0, {"w"}, False, False)               # walk away from it for 0.5 s
+        around = dict((n, d) for n, d, _ in m.around(101.5, 180.0))
+        self.assertAlmostEqual(around["behind"], 2.0 + 0.5 * 220 * 0.0254, delta=0.05)
+        self.assertEqual(m.around(110.0, 180.0)[4][1], None)    # forgotten after a few seconds
+
+    def test_describe(self):
+        from gmod_agent.depth import MAX_M, describe
+        self.assertEqual(describe("ahead", 1.1, 0.2), "ahead 1.1m WALL")
+        self.assertEqual(describe("left", 1.8, 0.0), "left 1.8m near")
+        self.assertEqual(describe("right", MAX_M, 0.0), "right open")
+        self.assertEqual(describe("behind", 0.9, 3.0), "behind 0.9m WALL (3s ago)")
+        self.assertEqual(describe("behind", None, 0.0), "behind ?")
+
     def test_walk_assist_steers_toward_open_side(self):
         g = make_game()
         g.depth = type("D", (), {"fresh": lambda self: [3.0, 3.0, 3.0, 0.4, 0.5]})()

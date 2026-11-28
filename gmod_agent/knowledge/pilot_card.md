@@ -22,9 +22,12 @@ only for a Traitor's witness check.
 - Stairs and ramps: just walk; ledges, crates, fences and windows: `walk w+space 900` (every jump
   is a crouch jump that lifts your legs; in a fight it's a plain jump, as the server requires).
   Vents and low gaps: hold ctrl while walking (`walk w+ctrl 1500`).
-- The status line's "space" and the strip at the bottom of each frame show free space in five
-  directions (green open, yellow near, red wall): walk toward green. While you walk forward,
-  walls ahead are avoided automatically in small turns.
+- The status line's "space" gives distances in metres in 8 directions around you, also behind
+  ("behind 0.9m WALL (3s ago)"; "?" = not seen lately, glance there). The radar at the top left
+  of each frame shows the same with your view pointing up (red wall, yellow near, green open,
+  grey unknown), and the strip at the bottom shows five directions across the view. Walk toward
+  green; before backing up or strafing, check that side. While you walk forward, walls ahead
+  are avoided automatically in small turns.
 - Blocked or the view barely changes: stop, turn, and try another way.
 When something doesn't work, assume YOU did it wrong (aim, angle, timing, wrong key), not that the
 game is broken. Try a different approach; don't give up on it or blame the game.

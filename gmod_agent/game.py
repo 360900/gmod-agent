@@ -430,8 +430,10 @@ class Game:
     # observation --------------------------------------------------------------------
     def snapshot(self, after: float | None = None, record: bool = True) -> tuple[bytes, view.Projection]:
         frame = self.capture.frame(after=after, timeout=0.25)
-        space = self.depth.fresh() if getattr(self, "depth", None) else None
-        data, proj = view.render_for_model(frame, self.cfg.image_width, self.fov, space=space)
+        depth = getattr(self, "depth", None)
+        space = depth.fresh() if depth else None
+        around = depth.around() if depth is not None and hasattr(depth, "around") else None
+        data, proj = view.render_for_model(frame, self.cfg.image_width, self.fov, space=space, around=around)
         if record:
             self.model_image = data
             self.model_image_id += 1

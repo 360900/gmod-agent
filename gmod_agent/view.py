@@ -92,8 +92,33 @@ def _font(size: int):
     return _FONT_CACHE[size]
 
 
+def draw_radar(img: Image.Image, around, cx: float, cy: float, r: float) -> None:
+    """A small radar of what's around you, view direction up: one wedge per direction, red wall,
+    yellow near, green open, grey unknown; a wedge's length shows the distance (outer ring 8 m)."""
+    from .depth import MAX_M, NEAR_M, WALL_M
+
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(0, 0, 0, 110), outline=(255, 255, 255, 120))
+    n = len(around)
+    for i, (_, dist, age) in enumerate(around):
+        start = -90 + i * 360 / n - 180 / n + 2       # PIL angles: 0 = east, clockwise; ahead = up
+        end = start + 360 / n - 4
+        if dist is None:
+            color, frac = (150, 150, 150, 120), 1.0
+        else:
+            color = ((230, 40, 40, 220) if dist < WALL_M else (240, 200, 0, 220) if dist < NEAR_M
+                     else (40, 200, 70, 200))
+            frac = min(1.0, max(0.25, dist / 8.0)) if dist < MAX_M else 1.0
+            if age > 1.5:
+                color = color[:3] + (130,)
+        rr = r * frac
+        draw.pieslice((cx - rr, cy - rr, cx + rr, cy + rr), start, end, fill=color)
+    draw.polygon([(cx, cy - 4), (cx - 3, cy + 3), (cx + 3, cy + 3)], fill=(255, 255, 255, 230))
+
+
 def render_for_model(frame: Image.Image, width: int, fov_43: float, rulers: bool = True,
-                     quality: int = 72, space: list[float] | None = None) -> tuple[bytes, Projection]:
+                     quality: int = 72, space: list[float] | None = None,
+                     around=None) -> tuple[bytes, Projection]:
     """Downscale, draw degree rulers along the edges, and JPEG-encode a frame."""
     height = round(frame.height * width / frame.width)
     img = frame.resize((width, height), Image.BILINEAR, reducing_gap=2.0)
@@ -136,6 +161,9 @@ def render_for_model(frame: Image.Image, width: int, fov_43: float, rulers: bool
             color = (230, 40, 40, 230) if c >= WALL else (240, 200, 0, 230) if c >= NEAR else (40, 200, 70, 230)
             x0, x1 = round(i * width / n) + 2, round((i + 1) * width / n) - 2
             draw.rectangle((x0, height - 7, x1, height - 2), fill=color)
+    if around:
+        r = max(18, width // 26)
+        draw_radar(img, around, r + 42, r + 30, r)  # top left, clear of the degree rulers
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=quality)
     return buf.getvalue(), proj

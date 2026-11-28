@@ -295,6 +295,19 @@ class Body:
         if ahead < WALL:
             return
         left_open, right_open = min(left, far_left), min(right, far_right)
+        if min(left_open, right_open) >= WALL:
+            # Both sides of the view are blocked too: the memory may still know an open way out
+            # to the side (seen a moment ago), worth a larger turn than the view alone allows.
+            around = depth.around() if hasattr(depth, "around") else None
+            if around:
+                from .depth import CLOSENESS_M
+
+                side = {name: (CLOSENESS_M / max(dist, 0.05) if dist is not None else WALL)
+                        for name, dist, _ in around}
+                side_left = min(side["left"], side["ahead-left"])
+                side_right = min(side["right"], side["ahead-right"])
+                if min(side_left, side_right) < NEAR and abs(self._assist_turned) < 90:
+                    left_open, right_open = side_left, side_right
         if min(left_open, right_open) >= WALL or abs(self._assist_turned) >= 90:
             self.stop_move()
             self._assist_turned = 0.0
@@ -349,7 +362,14 @@ class Body:
         if now - max(self.last_model_aim, self.last_instinct_turn) < 0.5:
             self._still_since = None
             return
-        if np.abs(small - prev).mean() < 0.6:
+        # Pressed against something: the view barely changes, or (sliding along a wall, where the
+        # view keeps changing) the calibrated depth says it's right in front of the face.
+        depth = getattr(self.game, "depth", None)
+        space = depth.fresh() if depth else None
+        from .depth import CLOSENESS_M
+
+        touching = bool(space) and "w" in self.walking() and space[2] >= CLOSENESS_M / 0.5
+        if np.abs(small - prev).mean() < 0.6 or touching:
             self._still_since = self._still_since or now
             if now - self._still_since > 0.6:
                 self.stop_move()
