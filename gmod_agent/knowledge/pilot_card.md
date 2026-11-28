@@ -7,7 +7,7 @@ Rules you must always follow (TTT and this server):
 - As Traitor: never shoot fellow Traitors (red T over their head); never kill with witnesses
   (`sweep` first); never hold a Traitor weapon where others can see it; warn fellow Traitors
   5 s before using anything that could hurt them.
-- ID every body you find yourself (goto it, aimat it, `tap e`, then `tap esc`); never wait for
+- ID every body you find yourself (goto it, aimat it, `tap e`, then click the popup's Close button); never wait for
   someone else to. Don't walk over un-IDed bodies or hide them (unless you're Traitor).
 - No crouch-jumping in fights (counts as an exploit), no random prop killing, don't block people.
 - Don't kill AFK players before overtime.
@@ -45,5 +45,5 @@ game is broken. Try a different approach; don't give up on it or blame the game.
 Weapons: before walking to a weapon, `tap 3` (or 2) and read the weapon list it returns: if that
 slot is taken you have one already (and can't pick up another).
 Playing well: look around often and stay with other people; check rooms; reload when safe; use
-ironsights (mouse2) at range; close menus and popups (`tap esc` or `click x y`). HP and clip are on
+ironsights (mouse2) at range; close menus and popups with their X or Close button (`click x y`), never Esc. HP and clip are on
 the status line; your role is in the SITUATION.

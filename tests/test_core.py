@@ -260,6 +260,14 @@ class CommandTest(unittest.TestCase):
         lines, snaps = make_game().run_commands("tap e")
         self.assertEqual((lines, snaps), (["tap e"], []))
 
+    def test_esc_is_refused(self):
+        g = make_game()
+        lines, _ = g.run_commands("tap esc; hold escape 200; aim 5")
+        self.assertIn("refused", lines[0])
+        self.assertIn("refused", lines[1])
+        self.assertNotIn(g.input.code("esc"), g.input.taps)
+        self.assertEqual(len(g.input.turns), 1)           # the rest of the batch still runs
+
     def test_unfocused_blocks(self):
         g = make_game()
         g.focus = type("F", (), {"focused": False, "active_class": "konsole", "backend": "fake"})()

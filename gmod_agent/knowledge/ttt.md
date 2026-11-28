@@ -205,5 +205,6 @@ you kicked. Never shoot without a reason.
   open F1 > Settings and untick spectator-only.
 - **Server rules / MOTD window**: close with its X button.
 - **Scoreboard**: hold Tab. The cursor works while it is open.
-- If the mouse doesn't turn the view, a menu has the cursor. Close it (Esc, its X button, or
-  the key that opened it) before trying to look around.
+- If the mouse doesn't turn the view, a menu has the cursor. Close it (its X or Close button,
+  or the key that opened it; never Esc, which opens Garry's Mod's main menu) before trying to
+  look around.

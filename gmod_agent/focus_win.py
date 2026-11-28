@@ -89,7 +89,7 @@ class FocusGuard:
         """Fraction (0..1) of the game window -> fraction of the desktop, for the pointer."""
         if not self.window_rect or not self.desktop_rect:
             raise RuntimeError("the game window position is unknown, so clicking at positions is "
-                               "unavailable (keys still work, e.g. tap esc)")
+                               "unavailable (keys still work, e.g. the key that opened a menu)")
         wx, wy, ww, wh = self.window_rect
         dx, dy, dw, dh = self.desktop_rect
         return (wx + fx * ww - dx) / dw, (wy + fy * wh - dy) / dh

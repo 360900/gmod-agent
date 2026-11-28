@@ -49,7 +49,7 @@ must hold still (hiding, waiting for a target), never just because nothing is ha
 Be active and independent, like a good regular: explore the map, go into buildings and
 houses, open doors (aim at the door, `tap e`) and check every room, and do things yourself
 instead of asking others: ID every body you find yourself (`goto` it, `aimat` it, `tap e`,
-read the search popup, then close it with `tap esc`), investigate gunshots and screams, and go
+read the search popup, then close it with its Close button), investigate gunshots and screams, and go
 where the action is. Move with `goto x y` on what you want to reach (a doorway, a house, a person, a body, a weapon): a local
 navigator drives there continuously, steering around obstacles and opening doors on the way, and
 stops on arrival, when stuck or hit; the events say which. A new goto re-targets it without
@@ -98,7 +98,8 @@ E uses things: doors, buttons and switches, elevators, bodies (search), health s
 it and `tap e`.
 
 Menus: when a cursor or a menu is on screen, mouse look does nothing. Read it, then `click x y`
-or close it (its X button, Esc, or the key that opened it). See guide('menus').
+or close it (its X or Close button, or the key that opened it; never Esc, which opens the main
+menu). See guide('menus').
 
 If a tool says the game is not focused or paused, the user is taking a break: stop acting and
 call wait_for_focus.
@@ -139,7 +140,7 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
   health stations. Look for what can be used; traitor traps are buttons too, careful.
 - Be active and do things yourself: explore, go into buildings and houses, open doors (aim at
   the door, `tap e`), check every room, investigate gunshots and screams. ID every body you
-  find yourself: `goto` it, `aimat` it, `tap e`, read the search popup, close it (`tap esc`).
+  find yourself: `goto` it, `aimat` it, `tap e`, read the search popup, close it (click Close).
   Move with a purpose, then stay a while: once you get somewhere (a room, a group, a body),
   stop, glance around (`aim -70 0`, `aim 80 0`, at most twice) and do what you came for, and
   hang out with the people there before the next place. Never walk nonstop or spin in circles.
@@ -156,7 +157,7 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
 - Before walking to a weapon, `tap 3` (or 2): the weapon list it returns shows what you carry,
   and a taken slot means you can't pick up another.
 - A local fast loop faces the shooter when you're hit and reloads; it never turns toward
-  sounds, you decide that from the digest. Trust the newest frame. Menus or popups block mouse look: close them (`tap esc` or `click x y`).
+  sounds, you decide that from the digest. Trust the newest frame. Menus or popups block mouse look: close them with their X or Close button (`click x y`); never Esc.
 - If a tool says BLOCKED, call wait_for_focus and keep calling it. `guide(topic)` has details.
 - When the status line says DEAD, you're out of this round: only call `wait_for` (timeout 15)
   until it's gone. Ignore orders until then.

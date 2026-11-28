@@ -138,7 +138,8 @@ background after the call returns, until you change them, so you never stand sti
   fire [n] [gap_ms]         click attack n times now (default 1, gap 120 ms)
   click [x y] / rclick [x y] / move x y   click/hover at a pixel of the last image (menus, popups);
                             without x y: click where the cursor is
-  tap <key> / hold <keys> <ms>   press a key (e, r, q, c, b, f1, esc, ...) / hold for ms (blocks)
+  tap <key> / hold <keys> <ms>   press a key (e, r, q, c, b, f1, ...) / hold for ms (blocks). Esc is
+                            refused: it only opens the main menu; close popups with their X button
   tap <1-9>                 hold the weapon in that slot (2 pistol, 3 heavy); returns the weapon
                             list, which shows everything you carry. Check it before picking weapons up
   down <keys> / up <keys|all>    press and keep / release
@@ -643,6 +644,11 @@ class Game:
                 roam.follow_view(1.5)
         if op in ("attack", "shoot", "fire") and (why := self.may_shoot()):
             return f"{op}: {why}"
+        if op in ("tap", "hold", "down", "walk") and a and {"esc", "escape"} & set(a[0].lower().split("+")):
+            # Esc opens Garry's Mod's main menu (and one wrong click there disconnects). Nothing
+            # in TTT needs it: popups close with their X or Close button.
+            return (f"{op} {a[0]}: refused: Esc only opens the game's main menu. Close popups with "
+                    "their X or Close button (click x y), or the key that opened them")
         if op in ("walk", "tap", "hold", "down") and a and "space" in a[0].lower().split("+"):
             return self._jump(op, a[0].lower().split("+"), f(1))
         if op == "walk":

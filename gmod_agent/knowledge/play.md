@@ -9,7 +9,7 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
    with your intent; the user watches the notes in the web UI.
 4. Be active and do things yourself: explore, go into buildings and houses, open doors (`tap e`
    at the door), check every room, investigate gunshots, and ID every body you find yourself
-   (`goto` it, `aimat` it, `tap e`, then `tap esc` to close the search). Move with `goto x y`
+   (`goto` it, `aimat` it, `tap e`, then click Close on the search). Move with `goto x y`
    on what you want to reach: a navigator drives there around obstacles and through doors, and
    stops on arrival, when stuck or hit. E (aimed) uses doors, buttons, elevators and bodies. Move with a purpose, then stay
    a while: in a room you check or with a group, stop, glance around (at most twice) and hang
