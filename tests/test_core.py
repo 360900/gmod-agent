@@ -1684,5 +1684,58 @@ class LinuxAudioTest(unittest.TestCase):
         self.assertEqual(sp.proc.stdin.getvalue(), b"")
 
 
+class EchoCancellerTest(unittest.TestCase):
+    """Windows loopback: our own voice comes back in the capture; other players must not vanish."""
+
+    @staticmethod
+    def speechlike(seconds, seed):
+        rng = np.random.default_rng(seed)
+        n = int(48000 * seconds)
+        x = np.convolve(rng.normal(0, 1, n), np.hanning(24) / 6, mode="same")   # coloured noise
+        env = np.repeat(rng.random(n // 4800 + 1) > 0.3, 4800)[:n]             # words and gaps
+        return (0.2 * x * np.convolve(env, np.hanning(960) / 480, mode="same")).astype(np.float64)
+
+    def run_line(self, ec, ours, other, delay):
+        from gmod_agent.audio import HOP
+
+        n = len(ours) + 48000   # with the echo tail
+        echo = np.zeros((n, 2))
+        echo[delay:delay + len(ours)] = np.outer(ours, [0.8, 0.6])
+        oth = np.zeros((n, 2))
+        if other is not None:
+            oth[: len(other)] = np.outer(other[: n], [0.5, 0.5])
+        d = echo + oth
+        ec.start(ours)
+        out = np.zeros_like(d)
+        for k in range(0, n - HOP + 1, HOP):
+            out[k:k + HOP] = ec.process(d[k:k + HOP].astype(np.float32))
+        return out, echo, oth
+
+    def test_cancels_our_voice_and_keeps_other_players(self):
+        from gmod_agent.audio_win import EchoCanceller
+
+        ec = EchoCanceller()
+        ours = self.speechlike(2.5, 1)
+        out, echo, _ = self.run_line(ec, ours, None, 3000)        # the first line teaches it the path
+        self.assertTrue(ec.trained)
+        self.assertEqual(ec.delay, 3000)
+        out, echo, oth = self.run_line(ec, self.speechlike(2.5, 2), self.speechlike(3, 3)[48000:], 3400)
+        self.assertEqual(ec.delay, 3400)                          # each line's delay is measured
+        late = slice(48000, 48000 * 2)                            # after the delay check
+        left = np.sum((out[late] - oth[late]) ** 2) / np.sum(echo[late] ** 2)
+        self.assertLess(10 * np.log10(left), -25)                 # our voice is gone...
+        kept = np.sum(out[late] * oth[late]) / np.sum(oth[late] ** 2)
+        self.assertGreater(kept, 0.9)                             # ...the other player is not
+        self.assertFalse(ec.active)                               # done after the echo tail
+
+    def test_silent_line_passes_everything(self):
+        from gmod_agent.audio_win import EchoCanceller
+
+        ec = EchoCanceller()
+        other = self.speechlike(1, 4)
+        out, _, oth = self.run_line(ec, np.zeros(48000), other, 3000)
+        self.assertTrue(np.allclose(out[:48000], oth[:48000], atol=1e-6))
+
+
 if __name__ == "__main__":
     unittest.main()
