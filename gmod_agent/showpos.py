@@ -428,7 +428,7 @@ def label_art(cells: dict, g: dict, word: str, fill_t=185, out_t=90, std_t=55) -
 
     fill: consistently bright; outline: the 8-neighbour ring around the fill (vgui draws the
     outline as a dilation) where it is consistently dark; everything else: background."""
-    adv, w, left, h = g["adv"], g["w"], g["left"], g["h"]
+    adv, w, h = g["adv"], g["w"], g["h"]
     width = 3 * adv + w
     mu = np.zeros((h, width))
     sd = np.zeros((h, width))

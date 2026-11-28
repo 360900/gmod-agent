@@ -18,7 +18,6 @@ guard takes the legs for a moment and the route resumes on its own.
 from __future__ import annotations
 
 import logging
-import math
 import threading
 import time
 

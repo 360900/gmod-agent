@@ -127,7 +127,7 @@ class Roamer:
 
     def tick(self, now: float) -> None:
         g = self.game
-        dt, self._t = min(0.2, now - self._t), now
+        self._t = now
         if not self._may_drive(now):
             self._release()
             return

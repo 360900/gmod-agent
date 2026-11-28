@@ -9,7 +9,6 @@ Choosing targets and aiming at players stays with the model.
 from __future__ import annotations
 
 import logging
-import math
 import threading
 import time
 from dataclasses import dataclass

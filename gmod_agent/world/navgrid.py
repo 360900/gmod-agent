@@ -868,7 +868,6 @@ def _gap_jumps(G: NavGrid, P, G_all, drop_ok, jump_best):
     one cell before an edge, over open air, to a floor up to GAP_CROUCH away that is at most a
     step higher or GAP_DOWN lower. Plain jumps up to GAP_PLAIN; beyond that crouched (info 1).
     Returns (src, dst, kind, cost, info) or None."""
-    N = G.N
     i, j = G.ij()
     nbr = G.nbr
     out = []
