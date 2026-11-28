@@ -136,9 +136,12 @@ class PoseTracker:
     def text(self) -> str:
         p = self.current(1.0)
         if p is None:
+            if self.reader is False:
+                return "position unknown (no text reader: start the game with -condebug)"
             if self.reader is None:
                 return ""
-            return "position unknown (is cl_showpos 1 on?)" if time.monotonic() - self.seen_text > 5 else ""
+            return ("position unknown (start the game with -condebug, or type cl_showpos 1 in its console)"
+                    if time.monotonic() - self.seen_text > 5 else "")
         x, y, z = p.feet
         return f"at ({x:.0f}, {y:.0f}, {z:.0f})"
 

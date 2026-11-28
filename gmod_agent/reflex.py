@@ -18,6 +18,7 @@ guard takes the legs for a moment and the route resumes on its own.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 
@@ -44,6 +45,7 @@ class Reflexes:
         self._busy = threading.Lock()
         self.suspects: tuple[float, list[str]] | None = None
         self.fight = None              # the fire intent of a running defence
+        self.fight_look = None         # and its aim
         self._last_stop = 0.0
         self._escaping = threading.Lock()
 
@@ -52,7 +54,10 @@ class Reflexes:
         """Hurt by a player from `bearing` (+ right of the view), or by something unexplained."""
         f = self.fight
         if f is not None and f.live and kind == "shot":
-            f.until = max(f.until, time.monotonic() + DEFEND_S)   # still fighting back: keep at it
+            # still fighting back: keep at it, aim and trigger both
+            for it in (f, self.fight_look):
+                if it is not None and it.live:
+                    it.until = max(it.until, time.monotonic() + DEFEND_S)
             return
         if not self._busy.acquire(blocking=False):
             return
@@ -73,6 +78,9 @@ class Reflexes:
                 if self._pick(bearing, sus[1], bearing_text(bearing)):
                     return
             turns = [bearing] if kind == "unknown" else [bearing, mirror_behind(bearing) - bearing]
+            # the two readings of a stereo bearing, as world headings fixed now (Source yaw grows left)
+            v0 = g.pose.world_yaw() if g.pose is not None and g.pose.current(1.0) is not None else None
+            readings = None if v0 is None else (wrap(v0 - bearing), wrap(v0 - mirror_behind(bearing)))
             for i, turn in enumerate(turns):
                 look = brain.add("look", T.GAZE, P.COMBAT, "reflex", {"rel": (turn, 0.0)}, {"once": True, "combat": True},
                                  why=f"face {what}", ttl=1.2)
@@ -84,6 +92,13 @@ class Reflexes:
                 if kind == "attacked":   # a blade: only someone right next to us
                     h = g.capture.height or 1440
                     people = [e for e in people if e.box[3] - e.box[1] > 0.45 * h]
+                if (len(people) == 1 and kind in ("shot", "attacked") and readings is not None
+                        and (behind := self._seen_toward(readings[1 - i]))):
+                    # stereo can't tell front from back, and someone was seen there just now
+                    g.events.add("instinct", f"hurt from {bearing_text(bearing)}: {people[0].label()} in front, but "
+                                             f"{', '.join(e.label() for e in behind)} behind could be the one: holding fire")
+                    self.suspects = (time.monotonic(), [people[0].id] + [e.id for e in behind])
+                    return
                 if len(people) == 1 and kind in ("shot", "attacked"):
                     e = people[0]
                     g.world.note(e.id, "shot at me" if kind == "shot" else "attacked me")
@@ -106,6 +121,23 @@ class Reflexes:
             log.exception("defend")
         finally:
             self._busy.release()
+
+    def _seen_toward(self, other: float) -> list:
+        """Players seen in the last 3 s near world heading `other` (the other reading of a stereo
+        bearing): if any, the one in front may not be the shooter."""
+        g = self.game
+        pose = g.pose.current(1.0) if g.pose is not None else None
+        if pose is None:
+            return []
+        now = time.monotonic()
+        out = []
+        for e in g.world.players():
+            if e.pos is None or now - e.seen > 3.0:
+                continue
+            yaw = math.degrees(math.atan2(e.pos[1] - pose.feet[1], e.pos[0] - pose.feet[0]))
+            if abs(wrap(yaw - other)) < 30 and math.dist(e.pos[:2], pose.feet[:2]) > 48:
+                out.append(e)
+        return out
 
     def _near_crosshair(self, limit: float) -> list:
         g = self.game
@@ -152,7 +184,8 @@ class Reflexes:
         g = self.game
         brain = g.brain
         tgt = {"entity": e.id, "ref": e.label()}
-        brain.add("look", T.GAZE, P.COMBAT, "reflex", tgt, {"combat": True}, why=f"aim at {e.label()}", ttl=DEFEND_S)
+        self.fight_look = brain.add("look", T.GAZE, P.COMBAT, "reflex", tgt, {"combat": True}, why=f"aim at {e.label()}",
+                                    ttl=DEFEND_S)
         self.fight = brain.add("fire", T.TRIGGER, P.COMBAT, "reflex", tgt, {"every": 0.0, "timed": True},
                                why=f"fire back at {e.label()}", ttl=DEFEND_S, guard=fire_guard)
         if g.interact is not None and e.pos is not None:

@@ -26,6 +26,7 @@ import logging
 import math
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
@@ -48,6 +49,8 @@ class Entity:
     pitch_at_box: float = 0.0
     vel: tuple[float, float, float] = (0.0, 0.0, 0.0)
     notes: list[str] = field(default_factory=list)
+    history: deque = field(default_factory=lambda: deque(maxlen=60))   # (frame time, box, pos): ~3 s
+    name_votes: tuple[str, int] = ("", 0)   # a reading that has to repeat before it becomes the name
 
     def fresh(self, now: float, within: float = 0.25) -> bool:
         return self.box is not None and now - self.box_t <= within
@@ -69,7 +72,9 @@ class WorldModel:
 
     # lookups --------------------------------------------------------------------------------
     def get(self, ref: str | None) -> Entity | None:
-        """An entity by id ("p3", "#p3") or by a player's name (case-insensitive prefix)."""
+        """An entity by id ("p3", "#p3") or by name: an exact name first, else a prefix that fits
+        exactly one entity ("Bob" never picks "Bobby" when there is a Bob, and two that fit is
+        no answer: the caller must be precise when it may mean shooting someone)."""
         if not ref:
             return None
         ref = ref.strip().lstrip("#")
@@ -77,8 +82,16 @@ class WorldModel:
             if ref in self.entities:
                 return self.entities[ref]
             low = ref.lower()
+            exact = [e for e in self.entities.values() if e.name and e.name.lower() == low]
+            if exact:
+                return max(exact, key=lambda e: e.seen)
             named = [e for e in self.entities.values() if e.name and e.name.lower().startswith(low)]
-            return max(named, key=lambda e: e.seen) if named else None
+            return named[0] if len(named) == 1 else None
+
+    def at_time(self, e: Entity, t: float, within: float = 0.15):
+        """(box, pos) of an entity as seen in the frame closest to time t, or None."""
+        best = min(list(e.history), key=lambda h: abs(h[0] - t), default=None)
+        return (best[1], best[2]) if best is not None and abs(best[0] - t) <= within else None
 
     def under_crosshair(self, within: float = 0.2) -> Entity | None:
         if self.crosshair and time.monotonic() - self.crosshair_t <= within:
@@ -145,6 +158,7 @@ class WorldModel:
                 taken.add(e.id)
                 e.pos = pos if pos is not None else e.pos
                 e.box, e.box_t, e.seen = tuple(float(v) for v in b[:4]), frame_t, now
+                e.history.append((frame_t, e.box, e.pos))
                 e.yaw_total_at_box, e.pitch_at_box = yaw_then, pitch_then
                 if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]:
                     if centre_id is None:
@@ -152,10 +166,41 @@ class WorldModel:
             self.crosshair, self.crosshair_t = centre_id, frame_t
             self.crosshair_name = name_under_crosshair
             if centre_id and name_under_crosshair:
-                self._name(self.entities[centre_id], name_under_crosshair)
+                self._name_reading(self.entities[centre_id], name_under_crosshair, frame_t)
             for e in list(self.entities.values()):
                 if e.kind == "player" and now - e.seen > FORGET_PLAYER_S:
                     del self.entities[e.id]
+
+    def _name_reading(self, e: Entity, read: str, frame_t: float) -> None:
+        """A name read under the crosshair over this player's box. It becomes their name only
+        once two readings in a row agree. A player who has a name never gets renamed by a
+        reading: a different name there means a different person (the trigger's guard compares
+        the two), and if it persists the box gets a player of its own."""
+        from .ocr import same_player
+
+        last, n = e.name_votes
+        n = n + 1 if last and same_player(read, last) else 1
+        e.name_votes = (read, n)
+        if n < 2:
+            return
+        if not e.name:
+            self._name(e, read)
+            return
+        if same_player(read, e.name) or n < 4:
+            return
+        # someone else has stood there for several frames: split them off
+        other = next((o for o in self.entities.values() if o is not e and o.kind == "player"
+                      and o.name and same_player(read, o.name)), None)
+        if other is None:
+            other = Entity(f"p{next(self._ids['p'])}", "player", e.pos, e.seen, read)
+            self.entities[other.id] = other
+        other.pos, other.box, other.box_t, other.seen = e.pos, e.box, e.box_t, e.seen
+        other.yaw_total_at_box, other.pitch_at_box = e.yaw_total_at_box, e.pitch_at_box
+        other.history.append((frame_t, e.box, e.pos))
+        e.box_t = 0.0      # the old player's last box wasn't theirs
+        e.name_votes = ("", 0)
+        self.crosshair = other.id
+        self.version += 1
 
     def _name(self, e: Entity, name: str) -> None:
         if e.name == name:

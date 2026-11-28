@@ -101,6 +101,7 @@ class Intent:
     guard: Callable[["Ctx", "Intent"], str | None] | None = None
     status: str = "pending"           # pending | waiting: ... | active | done: ... | failed: ... | cancelled: ...
     started: float = 0.0
+    ttl: float = math.inf             # seconds it may run once it starts (chained steps wait first)
     state: dict = field(default_factory=dict)    # the controller's memory
     on_end: Callable[["Intent"], None] | None = None
 
@@ -151,8 +152,10 @@ class Brain:
             guard=None, supersede: bool = True, on_end=None) -> Intent:
         """A new intent. With supersede, the owner's older intents on the same tracks end
         (a new `look` replaces the last `look`), except the ones it is chained after."""
+        ttl = ttl if ttl and ttl > 0 else math.inf
         it = Intent(next(self._ids), kind, int(tracks), prio, owner, dict(target or {}), dict(args or {}), why,
-                    until=time.monotonic() + ttl if ttl else math.inf, after=after, guard=guard, on_end=on_end)
+                    until=time.monotonic() + ttl if after is None else math.inf, ttl=ttl, after=after,
+                    guard=guard, on_end=on_end)
         with self.lock:
             if supersede:
                 keep = set()
@@ -161,8 +164,7 @@ class Brain:
                     keep.add(a)
                     a = self.intents[a].after
                 for old in list(self.intents.values()):
-                    if (old.live and old.owner == owner and old.tracks & it.tracks and old.id not in keep
-                            and old.after is None):
+                    if old.live and old.owner == owner and old.tracks & it.tracks and old.id not in keep:
                         self._end(old, f"cancelled: replaced by #{it.id}")
             self.intents[it.id] = it
         return it
@@ -233,7 +235,8 @@ class Brain:
 
     def tick(self, now: float) -> None:
         g = self.game
-        if not g.input_allowed() or getattr(g.body, "dead", False):
+        if not g.input_allowed() or getattr(g.body, "dead", False) or not g.model_playing():
+            # paused, unfocused, dead, or no model calling any more: the body is the user's
             self._let_go()
             return
         if g.typing.is_set() or (getattr(g.input, "typing", None) is not None and g.input.typing.is_set()):
@@ -259,6 +262,8 @@ class Brain:
                     if pre is not None and not pre.ok:
                         self._end(it, f"cancelled: #{it.after} {pre.status.split(':')[0]}")
                         continue
+                    it.after = None                  # its turn: its lifetime starts now
+                    it.until = now + it.ttl
                 live.append(it)
             live.sort(key=lambda i: (-i.prio, -i.id))
             free = int(T.GAZE | T.LEGS | T.STANCE | T.TRIGGER | T.HANDS | T.VOICE)
@@ -277,18 +282,19 @@ class Brain:
                 for t in T:
                     if it.tracks & t:
                         winners[t] = it
+                if not it.started:
+                    it.started = now
+                it.status = "active"
                 acting.append(it)
             self.winners = winners
         outs: list[tuple[Intent, Out]] = []
         for it in acting:
+            if not it.live:
+                continue   # ended meanwhile (cancelled by the model, ended by another controller)
             ctl = CONTROLLERS.get(it.kind)
             if ctl is None:
                 self.finish(it, f"failed: unknown kind {it.kind}")
                 continue
-            if not it.started:
-                it.started = now
-            if it.status != "active":
-                it.status = "active"
             try:
                 o = ctl.step(self, it, ctx)
             except Exception as exc:
@@ -297,6 +303,8 @@ class Brain:
                 continue
             if o is not None:
                 outs.append((it, o))
+        with self.lock:
+            outs = [(it, o) for it, o in outs if it.live or o.taps or o.jump]   # a last press still counts
         self._apply(outs, ctx)
 
     # turning proposals into keys and mouse ----------------------------------------------------
@@ -352,6 +360,7 @@ class Brain:
                 taps.append("mouse1")
                 self.fire_next = now + fire / 1000
             self.firing, self.last_fire = True, now
+            g.body.last_fire = now   # our own shots: not someone shooting at us
         else:
             self.firing = False
         self._hold(want)
@@ -589,7 +598,9 @@ class Jump:
         rise = ctx.pose.feet[2] - st["start"][2]
         moved = math.dist(ctx.pose.feet[:2], st["start"][:2])
         legs = brain.winners.get(T.LEGS)
-        if legs is not None and rise < 10 and moved < 24:
+        if rise < -18:
+            brain.finish(it, f"done: {what}, came down {-rise:.0f} units")   # off a ledge: not "too high"
+        elif legs is not None and rise < 10 and moved < 24:
             ctx.game.events.add("instinct", f"{what} didn't get over (rose {max(rise, 0):.0f} units, moved {moved:.0f}): "
                                             "too high. Go around, take a ladder, or stack a prop to climb on")
             brain.finish(it, "failed: too high to get over")
@@ -648,13 +659,17 @@ class Use:
         if p is None or ctx.pose is None:
             brain.finish(it, "failed: can't tell where it is")
             return Out()
-        low = p[2] < ctx.pose.feet[2] + 20
+        # a body lies on the floor (aim low, crouch when it's a little far); doors and buttons
+        # are used at hand height
+        low = it.args.get("low", False)
         d = math.dist(ctx.pose.feet[:2], p[:2])
         reach = it.args.get("reach", 70.0 if not low else 54.0)
         crouch = low and d > 40
         if d > reach + (25 if crouch else 0):
             brain.finish(it, f"failed: out of reach ({d * 0.0254:.1f} m); move closer first")
             return Out()
+        if "frame_before" not in st and it.args.get("watch"):
+            st["frame_before"] = ctx.game.capture.frame(timeout=0.05)
         aim = aim_turn(ctx, (p[0], p[1], p[2] + (8 if low else it.target.get("dz", 40.0))))
         if aim is None:
             return Out()

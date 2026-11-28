@@ -27,6 +27,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -537,6 +538,13 @@ class OcrShowpos:
         size = frame.size
         a = self._anchor.get(size)
         if a is None:
+            # finding the lines costs a few hundred readings: at most every few seconds (with
+            # cl_showpos off this would otherwise run on every frame)
+            now = time.monotonic()
+            if now - getattr(self, "_last_find", -1e9) < 5.0:
+                res.detail["reason"] = "no pos line found (looking again in a few seconds)"
+                return res
+            self._last_find = now
             a = self._find(frame)
             if a is None:
                 res.detail["reason"] = "no pos line found"

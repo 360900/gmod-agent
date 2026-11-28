@@ -40,6 +40,8 @@ class MapManager:
         self._busy = threading.Lock()
         self._last_check = 0.0
         self._rejected: set[str] = set()
+        self._last_try = 0.0
+        self._tried_with = 0
 
     # status -------------------------------------------------------------------------------------
     def text(self) -> str:
@@ -64,7 +66,9 @@ class MapManager:
                 self._last_check = now
                 self._check_fit(pose)
             return
-        if self.state in ("unknown", "failed") and len(self.samples) >= MIN_SAMPLES and not self._busy.locked():
+        if (self.state in ("unknown", "failed") and len(self.samples) >= MIN_SAMPLES and not self._busy.locked()
+                and now - self._last_try > 3.0 and len(self.samples) != self._tried_with):
+            self._last_try, self._tried_with = now, len(self.samples)   # new samples since: try again
             threading.Thread(target=self._identify, daemon=True, name="map-identify").start()
 
     def set_name(self, name: str) -> None:
@@ -163,7 +167,10 @@ class MapManager:
                                        "on the map, around walls, lava and deadly drops")
 
     def _last_known(self) -> str | None:
-        return self._state().get("last_map")
+        """A hint: the last map the console named (old lines read at start-up), else the last
+        map we played."""
+        con = getattr(self.game, "conlog", None)
+        return (con.map_name if con is not None and con.map_name else None) or self._state().get("last_map")
 
     def _remember(self, name: str) -> None:
         st = self._state()

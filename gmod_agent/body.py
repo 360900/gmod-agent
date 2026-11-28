@@ -302,8 +302,8 @@ class Body:
         if "gunshot" in cats and not own:
             # our own gun is heard too (straight ahead): that's no one shooting at us
             self._last_gunshot = (now, ev.bearing)
-        if any(c in ("knife", "melee") for c in cats) or "silenced" in ev.label.lower():
-            self._last_quiet_attack = (now, ev.bearing)
+        if (any(c in ("knife", "melee") for c in cats) or "silenced" in ev.label.lower()) and not own:
+            self._last_quiet_attack = (now, ev.bearing)   # our own swings and silenced shots don't count
         if not self.instincts:
             return
         if cat == "C4 beeping" and ev.level_db >= self.THREATS[cat]:
@@ -320,22 +320,24 @@ class Body:
         ("unknown", None). Damage without a gunshot used to count as the environment, so a
         knife in the back got no reaction at all; now the environment has to be shown: the map
         says we stand in a hurt volume or water, or we just landed from a height."""
-        gs = self._last_gunshot
-        if gs is not None and now - gs[0] < 1.0:
-            return "shot", gs[1]
-        qa = getattr(self, "_last_quiet_attack", None)
-        if qa is not None and now - qa[0] < 1.2:
-            return "attacked", qa[1]
         g = self.game
         maps = getattr(g, "maps", None)
         pose = g.pose.current(0.6) if getattr(g, "pose", None) else None
         if maps is not None and maps.nav is not None and pose is not None:
+            # the map's word first: standing in a hurt volume, or just landed from a height,
+            # explains the damage better than someone else's fight heard nearby
             what = maps.environment_at(pose.feet, hurting=True)
             if what:
                 return what, None
             hist = [p for p in g.pose.history if now - p.t < 1.5]
             if hist and max(p.eye[2] for p in hist) - pose.eye[2] > 150:
                 return "fall", None
+        gs = self._last_gunshot
+        if gs is not None and now - gs[0] < 1.0:
+            return "shot", gs[1]
+        qa = getattr(self, "_last_quiet_attack", None)
+        if qa is not None and now - qa[0] < 1.2:
+            return "attacked", qa[1]
         return "unknown", None
 
     def _on_hit(self) -> None:

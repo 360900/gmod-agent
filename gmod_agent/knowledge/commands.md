@@ -21,6 +21,8 @@ walking into lava) and your intents continue afterwards by themselves.
 ## Body
     move <target> [near u]       go there on a planned route (around walls, lava, deadly drops;
                                  opens doors, jumps, climbs ladders, swims). `goto` = move
+    go <place> | go <x> <y> [z]  the same to a marked place, an area or map coordinates (as
+                                 `where` prints them)
     follow <target> [near u]     keep near a player (default ~3 m) until cancelled
     look <target> [once]         keep looking at it (a player is tracked as they move);
                                  `once` = turn there, then done. `aimat x y` = look x y once
@@ -53,7 +55,6 @@ walking into lava) and your intents continue afterwards by themselves.
     scroll <n> <x> <y>           mouse wheel over a menu list at that pixel (n<0 down): more shop
                                  items. Never outside menus: there the wheel triggers binds
     level | snap (also return a frame from now) | scores (the scoreboard)
-    fire <n> [gap_ms]            click attack n times now
     sweep [n]                    look all around and back (a Traitor's witness check only)
     roam [on|off]                keep walking and looking around on your own at idle priority
 

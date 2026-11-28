@@ -79,6 +79,10 @@ class RouteDriver:
         self.last_feet = None
         self.started = None
         self.stuck_at = None        # (feet, travelled) at the last stuck
+        self.lost_since = 0.0
+        self.jump_check = None      # (from, to, z before) of a planned jump, checked on landing
+        self.door_wait: dict = {}   # door id -> when E was pressed
+        self.ladder_top = 0.0       # when we reached a ladder's top (getting off)
 
     def close(self) -> None:
         brain = self.game.brain
@@ -102,7 +106,15 @@ class RouteDriver:
         if self.started is None:
             self.started = now
         if ctx.pose is None or nav is None or ctx.view_yaw is None:
-            return self._without_map(brain, it, ctx)
+            if "abs" in it.target and nav is None:
+                return self._without_map(brain, it, ctx)
+            # the position or the map is missing for a moment (a message over the numbers, the
+            # map still loading): hold still and wait, don't give up at once
+            self.lost_since = self.lost_since or ctx.now
+            if ctx.now - self.lost_since > (20.0 if nav is None else 2.5):
+                brain.finish(it, "failed: lost my position (cl_showpos/-condebug) or the map; stopped")
+            return Out()
+        self.lost_since = 0.0
         pose = ctx.pose
         feet = pose.feet
         if self.last_feet is not None:
@@ -145,6 +157,20 @@ class RouteDriver:
             if it.args.get("follow") and ctx.now - e.seen > 8.0:
                 return None
             return e.pos
+        if "abs" in t and "point" not in t:
+            # a direction (`move dir 30`): a spot that far that way on the map
+            pose = ctx.pose
+            off = ctx.game.pose.yaw_offset
+            if pose is None or off is None:
+                return None
+            yaw = math.radians(off - t["abs"][0])
+            d = it.args.get("dist", 400.0)
+            nav = ctx.game.maps.nav
+            p = nav.nearest_walkable((pose.feet[0] + math.cos(yaw) * d, pose.feet[1] + math.sin(yaw) * d,
+                                      pose.feet[2]), 256.0)
+            if p is None:
+                return None
+            t["point"] = tuple(float(v) for v in p)
         return t.get("point")
 
     # planning ---------------------------------------------------------------------------------
@@ -174,6 +200,10 @@ class RouteDriver:
             p = wp["p"]
             if wp["action"] in LINKS:
                 if dist2(feet, p) < REACHED and abs(feet[2] - p[2]) < 24:
+                    if wp["action"] == "door" and wp.get("door") is not None:
+                        nav = self.game.maps.nav if self.game.maps else None
+                        if nav is not None and wp.get("door") in self.door_wait:
+                            nav.set_door(wp["door"], "open")   # through it: open, for the next plans
                     self.i += 1
                     continue
                 return wp
@@ -235,6 +265,8 @@ class RouteDriver:
         move_yaw = heading(feet, aim)
         if now < self.busy_until:      # a door opening, a jump in the air
             return Out(crouch=act == "crouch")
+        if self.jump_check is not None and self._jump_failed(nav, feet, now):
+            return Out()
         if act in ("jump", "gapjump"):
             o = self._jump(brain, ctx, feet, wp)
             if o is not None:
@@ -342,7 +374,24 @@ class RouteDriver:
             return Out()        # wait for the view to face the landing (keys need a direction)
         self.busy_until = ctx.now + 0.8
         crouch = wp.get("crouch_jump") or (dst[2] - src[2]) > 18
+        self.jump_check = (tuple(src), tuple(dst), feet[2])
         return Out(travel=want, jump="crouch" if crouch else "plain")
+
+    def _jump_failed(self, nav, feet, now) -> bool:
+        """After a planned jump: did we get up (or across)? If not, that ledge is too high for
+        us here: mark it and plan another way. Coming down lower is no failure."""
+        src, dst, z0 = self.jump_check
+        self.jump_check = None
+        up = dst[2] - src[2]
+        if feet[2] < z0 - 18 or dist2(feet, dst) < REACHED + 8 or (up > 4 and feet[2] > z0 + up - 12):
+            return False
+        if dist2(feet, src) > 48:
+            return False   # went somewhere else entirely
+        nav.block(((src[0] + dst[0]) / 2, (src[1] + dst[1]) / 2, dst[2]), 24.0, ttl=60.0)
+        self.replan = True
+        self.game.events.add("instinct", f"move: the jump up there didn't make it (needs {up:.0f} units): "
+                                         "too high from here, going another way")
+        return True
 
     def _door(self, brain, it, ctx, nav, wp) -> Out | None:
         feet = ctx.pose.feet
@@ -354,6 +403,14 @@ class RouteDriver:
         if di is not None and di.live:
             return Out()        # the use intent is looking at the door and pressing E
         door = wp.get("door")
+        pressed = self.door_wait.get(door)
+        if pressed is not None and ctx.now - pressed < 2.5:
+            # E was pressed: walk through. Only stuck there again means it didn't open (pressing
+            # E on an open door would close it)
+            if ctx.now - pressed > 1.0 and ctx.pose.hspeed() < STUCK_SPEED and self.stuck_since \
+                    and ctx.now - self.stuck_since > 0.5:
+                self.door_wait.pop(door, None)
+            return Out(travel=heading(feet, wp["p"]))
         tries = self.door_tries.get(door, 0)
         if tries >= 3:
             nav.set_door(door, "locked")
@@ -361,10 +418,11 @@ class RouteDriver:
             self.game.events.add("instinct", "move: a door didn't open (locked, or a button opens it); going around")
             return Out()
         self.door_tries[door] = tries + 1
-        self.door_intent = brain.add("use", T.GAZE | T.HANDS, P.INTERACT, f"route{it.id}",
+        self.door_wait[door] = ctx.now
+        # a moment of the eyes even if the model is looking somewhere: doors are quick
+        self.door_intent = brain.add("use", T.GAZE | T.HANDS, P.MODEL + 1, f"route{it.id}",
                                      {"point": tuple(center), "dz": 40.0}, why="open the door",
-                                     supersede=False, ttl=2.0)
-        self.busy_until = ctx.now + 0.9
+                                     supersede=False, ttl=1.2)
         if tries == 0:
             self.game.events.add("instinct", "move: opening a door (E)")
         return Out()
@@ -382,8 +440,20 @@ class RouteDriver:
                                feet[1] + math.sin(math.radians(want)) * 40,
                                feet[2] + (64 + 60 if up else 64 - 120) - 56))
         o = Out(travel=want)
-        if up and feet[2] >= dst[2] - 8:
-            o.jump = "plain"
+        if up and feet[2] >= dst[2] - 24:
+            # at the top: walk on first; still there after a moment: a crouch jump; then E
+            # (some ladders only let go that way)
+            if not self.ladder_top:
+                self.ladder_top, self.ladder_stage = ctx.now, 0
+            wait = ctx.now - self.ladder_top
+            if wait >= 0.6 and self.ladder_stage == 0:
+                o.jump, self.ladder_stage = "crouch", 1
+            elif wait >= 1.3 and self.ladder_stage == 1:
+                o.taps, self.ladder_stage = ("e",), 2
+            elif wait > 2.5:
+                self.ladder_top = 0.0
+        else:
+            self.ladder_top = 0.0
         return o
 
     # without the exact position or a map -------------------------------------------------------

@@ -196,7 +196,7 @@ class CommandTest(unittest.TestCase):
 
     def test_pitch_clamp_and_keys(self):
         g = make_game()
-        lines, _ = g.run_commands("aim 0 120; down w+shift; tap e; fire 2 0")
+        lines, _ = g.run_commands("aim 0 120; down w+shift; tap e; tap mouse1; tap mouse1")
         self.assertIn("pitch clamped", lines[0])
         run_brain(g, 0.6)
         self.assertAlmostEqual(g.input.pitch, 89, delta=1.0)

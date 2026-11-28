@@ -144,14 +144,18 @@ class Perception:
     def _identity(self, world, boxes, mask, W: int, H: int) -> None:
         """Tie the printed name under the crosshair to the player there; a different name than
         that player's means someone else is there now."""
+        with world.lock:
+            self._identity_locked(world, boxes, mask, W, H)
+
+    def _identity_locked(self, world, boxes, mask, W: int, H: int) -> None:
         e = world.under_crosshair(0.3)
         world.crowded = False
-        if e is None:
+        if e is None or e.box is None:
             return
         b = e.box
         bw = max(1.0, b[2] - b[0])
         cx = (b[0] + b[2]) / 2
-        others = [o for o in boxes if abs((o[0] + o[2]) / 2 - cx) < CROWD * bw and abs(o[1] - b[1]) > 1e-3]
+        others = [o for o in boxes if abs((o[0] + o[2]) / 2 - cx) < CROWD * bw and tuple(float(v) for v in o[:4]) != b]
         world.crowded = len(others) > 0
         if mask is None:
             return

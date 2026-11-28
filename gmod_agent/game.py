@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import shlex
 import threading
@@ -430,11 +431,16 @@ class Game:
             try:
                 if self.input.held and (self.paused or not self.focus.focused or self.overlay_open):
                     self.input.release_all(protected=True)
-                elif (self.input.held and not self.act_lock.locked()
+                elif (self.input.held - self.brain.owned and not self.act_lock.locked()
                       and time.monotonic() - self.last_call > self.cfg.hold_timeout):
-                    names = self.held_names()
-                    self.input.release_all()
-                    self.events.add("system", f"Released {names} after {self.cfg.hold_timeout:g}s without a call")
+                    # keys held by raw commands (down, hold); the brain lets go of its own by
+                    # itself when the model stops calling (model_playing)
+                    stale = self.input.held - self.brain.owned - set(getattr(self.input, "protected", ()))
+                    if stale:
+                        names = self.held_names()
+                        for code in stale:
+                            self.input.release(code)
+                        self.events.add("system", f"Released {names} after {self.cfg.hold_timeout:g}s without a call")
             except Exception:
                 log.exception("watchdog")
 
@@ -695,8 +701,7 @@ class Game:
                     continue
                 op, args = words[0].lower(), words[1:]
                 try:
-                    clicks = op == "fire" and (not args or re.fullmatch(r"\d+", args[0]))   # fire [n] [gap]: clicks
-                    if ">" in raw or (self.commands.handles(op) and not clicks) or (op in ("tap", "hold") and args
+                    if ">" in raw or self.commands.handles(op) or (op in ("tap", "hold") and args
                                                                   and "space" in args[0].lower().split("+")):
                         if op in ("tap", "hold") and ">" not in raw:   # a jump is a body intent too
                             raw = "jump" if args[0].lower() == "space" else f"walk {args[0]} {args[1] if len(args) > 1 else 300}"
@@ -707,6 +712,10 @@ class Game:
                     raise
                 except (ValueError, IndexError, TypeError) as exc:
                     out.append(f"{raw}: error: {exc}")
+                    break
+                except Exception as exc:   # a broken part (detector, map) mustn't sink the whole call
+                    log.exception("command %r", raw)
+                    out.append(f"{raw}: failed: {exc}")
                     break
                 if msg:
                     out.append(msg)
@@ -734,15 +743,6 @@ class Game:
             # in TTT needs it: popups close with their X or Close button.
             return (f"{op} {a[0]}: refused: Esc only opens the game's main menu. Close popups with "
                     "their X or Close button (click x y), or the key that opened them")
-        if op == "fire":
-            n, gap = int(f(0, 1)), f(1, 120.0)
-            for i in range(max(1, min(n, 30))):
-                self.check_input()
-                self.body.last_fire = time.monotonic()
-                self.input.tap(self.input.code("mouse1"), 0.03)
-                if i < n - 1:
-                    time.sleep(max(0.0, gap / 1000 - 0.03))
-            return f"fire {n}"
         if op in ("click", "rclick", "hover"):
             self.check_overlay_now()
             if len(a) >= 2:  # a position on the last image: menus, votes, popups

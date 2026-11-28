@@ -24,7 +24,7 @@ import shlex
 
 from .brain import P, T, fire_guard
 
-INTENT_OPS = {"look", "move", "goto", "follow", "crouch", "stand", "fire", "attack", "shoot", "use", "id",
+INTENT_OPS = {"look", "move", "goto", "go", "follow", "crouch", "stand", "fire", "attack", "shoot", "use", "id",
               "say", "cancel", "stop", "stopmove", "stopshoot", "stoptrack", "walk", "jump", "cjump",
               "track", "aim", "aimat", "cover", "explore", "wait"}
 
@@ -75,7 +75,9 @@ class Commands:
             yaw = float(args[1])
             pitch = float(args[2]) if len(args) > 2 and _num(args[2]) else 0.0
             rest = args[3:] if len(args) > 2 and _num(args[2]) else args[2:]
-            return {"rel": (yaw, pitch), "label": f"dir {yaw:+.0f}"}, rest, f"dir {yaw:+.0f}"
+            # absolute (the daemon's own heading), so it holds while we turn
+            return ({"abs": (g.yaw_total + yaw, g.input.pitch + pitch), "label": f"dir {yaw:+.0f}"}, rest,
+                    f"dir {yaw:+.0f}")
         if len(args) >= 2 and _num(args[0]) and _num(args[1]):
             x, y = float(args[0]), float(args[1])
             return self._pixel(x, y, kind_hint), args[2:], f"{x:g},{y:g}"
@@ -111,28 +113,48 @@ class Commands:
         return {"abs": (g.yaw_total + ty, g.input.pitch + tp), "label": f"{x:g},{y:g}"}
 
     def _player_at(self, fx: float, fy: float):
-        """The player whose screen box (in the model's frame) holds the pixel."""
+        """The player whose screen box in the model's frame held the pixel: each player's box
+        from the frame closest to the model's (not where they are now: someone else may have
+        walked into that spot since)."""
         g = self.game
         frame_t = g.model_frame_t
-        best = None
-        for e in g.world.players():
-            if e.box is None or abs(e.box_t - frame_t) > 0.35:
+        w = g.world
+        best, best_h = None, 0.0
+        for e in w.players():
+            seen = w.at_time(e, frame_t)
+            if seen is None:
                 continue
-            b = e.box
-            # shift the box by our turns between its frame and the model's frame
-            if b[0] - 10 <= fx <= b[2] + 10 and b[1] - 0.2 * (b[3] - b[1]) <= fy <= b[3]:
-                if best is None or (b[3] - b[1]) > (best.box[3] - best.box[1]):
-                    best = e
-        if best is None and g.model_frame is not None and getattr(g, "perception", None) is not None:
-            # not seen yet: look for a person right there in the model's frame
-            r = (g.capture.height or 1440) * 0.15
-            boxes = g.perception.detector.detect(g.model_frame, (max(0, fx - r), max(0, fy - 2 * r), fx + r, fy + 2 * r))
-            inside = [b for b in boxes if b[0] <= fx <= b[2] and b[1] - 10 <= fy <= b[3]]
-            if inside:
-                W, H = g.model_frame.size
-                g.world.observe_people([max(inside, key=lambda b: b[4])], frame_t, (W, H))
-                return self._player_at(fx, fy)
-        return best
+            b = seen[0]
+            if b[0] - 10 <= fx <= b[2] + 10 and b[1] - 0.2 * (b[3] - b[1]) <= fy <= b[3] and b[3] - b[1] > best_h:
+                best, best_h = e, b[3] - b[1]
+        if best is not None or g.model_frame is None:
+            return best
+        per = getattr(g, "perception", None)
+        if per is None or not per.detector.available:
+            return None
+        # not seen in that frame yet: look for a person right there in the model's frame
+        r = (g.capture.height or 1440) * 0.15
+        try:
+            boxes = per.detector.detect(g.model_frame, (max(0, fx - r), max(0, fy - 2 * r), fx + r, fy + 2 * r))
+        except Exception:
+            return None
+        inside = [b for b in boxes if b[0] <= fx <= b[2] and b[1] - 10 <= fy <= b[3]]
+        if not inside:
+            return None
+        b = max(inside, key=lambda b: b[4])
+        W, H = g.model_frame.size
+        pos = w._place(b, W, H, g.model_pose)
+        # one we know from around then, close to where that box puts them; else someone new
+        for e in w.players():
+            seen = w.at_time(e, frame_t, within=0.5)
+            if seen is not None and pos is not None and seen[1] is not None and math.dist(pos[:2], seen[1][:2]) < 64:
+                return e
+        e = w.add("player", pos)
+        e.box, e.box_t = tuple(float(v) for v in b[:4]), frame_t
+        e.yaw_total_at_box = g.yaw_total - sum(y for t, y, _ in list(g.turn_log) if t > frame_t)
+        e.pitch_at_box = g.model_pitch
+        e.history.append((frame_t, e.box, pos))
+        return e
 
     # commands ---------------------------------------------------------------------------------------
     def one(self, op: str, a: list[str], owner: str, after: int | None):
@@ -180,7 +202,20 @@ class Commands:
             it = add("look", T.GAZE, P.MODEL, {"rel": (yaw, clamped), "label": f"{yaw:+g} {clamped:+g}"},
                      {"once": True}, why="aim", ttl=3)
             return f"#{it.id} turn {yaw:+g} {clamped:+g}{note}", it
-        if op in ("move", "goto", "follow"):
+        if op == "go" and len(a) >= 2 and _num(a[0]) and _num(a[1]):
+            # go x y [z]: map coordinates (Source units), as `where` prints them
+            nav = g.maps.nav if g.maps else None
+            pose = g.pose.current(1.0) if g.pose else None
+            if nav is None:
+                raise ValueError("go x y needs a known map")
+            z = float(a[2]) if len(a) > 2 and _num(a[2]) else (pose.feet[2] if pose else 0.0)
+            p = nav.nearest_walkable((float(a[0]), float(a[1]), z), 256.0)
+            if p is None:
+                raise ValueError("nothing walkable near those coordinates")
+            tgt, label = {"point": tuple(float(v) for v in p), "label": f"{a[0]},{a[1]}"}, f"{a[0]},{a[1]}"
+            it = add("move", T.LEGS, P.MODEL, tgt, {"near": 32.0}, why=f"go {label}", ttl=60)
+            return f"#{it.id} go to {label}{self._distance(tgt)}", it
+        if op in ("move", "goto", "go", "follow"):
             tgt, rest, label = self.target(a)
             follow = op == "follow"
             near = opt.get("near", 110.0 if follow else (56.0 if "entity" in tgt else 28.0))
@@ -193,6 +228,9 @@ class Commands:
             label = "whatever is in front"
             if op == "attack" or (a and not _num(a[0]) and a[0].lower() not in ("every", "for")) or (len(a) >= 2 and _num(a[0]) and _num(a[1]) and op != "shoot"):
                 tgt, a, label = self.target(a)
+                if "entity" not in tgt or g.world.get(tgt["entity"]).kind != "player":
+                    return (f"refused: no player at {label} (the detector found nobody there). Fire only at a "
+                            "player: look again, or `shoot` for things that aren't players"), None
             if op == "shoot" and a and _num(a[0]):   # old: shoot <ms> [every_ms]
                 opt.setdefault("for", float(a[0]))
                 if len(a) > 1 and _num(a[1]):
@@ -214,11 +252,13 @@ class Commands:
             reach = 46.0 if op == "id" else 60.0
             mv = add("move", T.LEGS, P.MODEL, tgt, {"near": reach}, why=f"go to {label}", ttl=30)
             use = brain.add("use", T.GAZE | T.HANDS, P.INTERACT + 6, owner=owner, after=mv.id, target=tgt,
-                            why=f"{op} {label}", ttl=40, supersede=False)
+                            args={"low": op == "id", "watch": op == "id"}, why=f"{op} {label}", ttl=10,
+                            supersede=False)
             last = use
             if op == "id":
                 last = brain.add("popup", T.HANDS, P.INTERACT + 6, owner=owner, after=use.id,
-                                 why="read and close the search window", ttl=45, supersede=False)
+                                 args={"use": use.id}, why="read and close the search window", ttl=3,
+                                 supersede=False)
             return (f"#{mv.id} > #{use.id}" + (f" > #{last.id}" if last is not use else "")
                     + f": {op} {label}{self._distance(tgt)}"), last
         if op == "say":

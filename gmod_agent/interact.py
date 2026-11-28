@@ -3,7 +3,9 @@
 - world_point: a pixel of the model's last image to the world point it shows (the map's
   geometry along that pixel's ray, from the exact pose the image was taken at).
 - the `popup` step of `id`: after E on a body, TTT opens its search window; this grabs a sharp
-  image of it for the model (who died, how, when, DNA) and closes it with its Close button.
+  image of it for the model (who died, how, when, DNA) and closes it with a key (the window
+  closes on any key but F5; Scroll Lock does nothing in the game, so a wrong guess is harmless,
+  where a click with no window open would fire the gun).
 - cover: a route out of the last attacker's sight, the shortest way the map knows.
 - explore: a route to the nearest part of the map we haven't been in lately.
 
@@ -22,7 +24,6 @@ from .brain import P, T, Out, controller
 log = logging.getLogger(__name__)
 
 POPUP_W, POPUP_H = 425, 260          # TTT's body search window: fixed pixels, centred
-CLOSE_X, CLOSE_Y = 359, 235          # its Close button, relative to the window
 
 
 def wrap(deg: float) -> float:
@@ -126,34 +127,36 @@ class Popup:
         if ctx.now - it.started > 1.2:
             brain.finish(it, "failed: no search window came up (aim was off, or someone else is searching)")
             return Out()
-        if ctx.now - it.started < 0.35:
+        if ctx.now - it.started < 0.35 or ctx.now - st.get("checked", 0.0) < 0.15:
             return Out()
-        frame = g.capture.frame(timeout=0.1)
-        img = popup_image(frame)
+        st["checked"] = ctx.now
+        use = brain.get(it.args.get("use") or -1)
+        before = use.state.get("frame_before") if use is not None else None
+        frame = g.capture.frame(timeout=0.05)
+        img = popup_image(frame, before)
         if img is None:
             return Out()
         g.interact.pending_images.append(img)
-        W, H = frame.size
-        try:
-            nx, ny = g.focus.to_desktop((W // 2 - POPUP_W // 2 + CLOSE_X) / W, (H // 2 - POPUP_H // 2 + CLOSE_Y) / H)
-            g.input.click_at(nx, ny)
-        except RuntimeError:
-            pass
         st["closed"] = True
         g.events.add("instinct", "searched the body: the search window is attached (closed it)")
         brain.finish(it, "done: searched; window attached")
-        return Out()
+        return Out(taps=("scrolllock",))
 
 
-def popup_image(frame) -> bytes | None:
-    """A sharp crop of the search window, if it's open (a flat dark panel in the centre)."""
+def popup_image(frame, before=None) -> bytes | None:
+    """A sharp crop of the search window if it just opened, else None: the centre of the view
+    changed a lot since just before E (the body and the view hold still meanwhile)."""
     import numpy as np
 
+    if before is None or before.size != frame.size:
+        return None
     W, H = frame.size
     left, top = W // 2 - POPUP_W // 2, H // 2 - POPUP_H // 2
-    box = frame.crop((left, top, left + POPUP_W, top + POPUP_H))
+    rect = (left, top, left + POPUP_W, top + POPUP_H)
+    box = frame.crop(rect)
     a = np.asarray(box.convert("L"), np.float32)
-    if a[30:200, 10:415].std() > 70 or a.mean() > 200:
+    b = np.asarray(before.crop(rect).convert("L"), np.float32)
+    if np.abs(a - b).mean() < 20:
         return None
     buf = io.BytesIO()
     box.resize((POPUP_W * 2, POPUP_H * 2)).save(buf, "JPEG", quality=85)

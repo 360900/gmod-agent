@@ -2,7 +2,6 @@
 
 import types
 
-import numpy as np
 
 from gmod_agent import conlog
 from gmod_agent.evidence import Evidence
@@ -113,6 +112,34 @@ def _test_console_feeds_the_map_and_the_exact_position():
     g._on_console("setpos", (936.0, -630.5, 65.0, 0.0, 90.0))
     assert loaded == ["ttt_lidl"]
     assert fed and fed[0][0] == (936.0, -630.5, 65.0) and fed[0][1:3] == (0.0, 90.0)
+
+
+
+def _test_map_commands_without_a_map_say_why():
+    from test_core import make_game
+
+    g = make_game()
+    g.maps = types.SimpleNamespace(nav=None, text=lambda: "identifying the map")
+    for cmd in ("where", "mark armory", "ladder"):
+        out, _ = g.run_commands(cmd)
+        assert "needs the exact position and a known map" in out[0], out
+
+
+def _test_where_and_mark_on_a_map():
+    from test_core import make_game
+
+    from gmod_agent.pose import Pose
+
+    g = make_game()
+    marks = []
+    nav = types.SimpleNamespace(region_label=lambda p: "C4", ladders=lambda: [])
+    g.maps = types.SimpleNamespace(nav=nav, name="ttt_test", text=lambda: "map ttt_test",
+                                   remember_place=lambda n, p: marks.append(n))
+    pose = Pose(0.0, (10.0, 20.0, 64.0), 0.0, 0.0, 0.0, (0.0, 0.0, 0.0), False)
+    g.pose = types.SimpleNamespace(current=lambda max_age=0.5: pose)
+    out, _ = g.run_commands("mark armory; where")
+    assert "marked" in out[0] and marks == ["armory"], out
+    assert "ttt_test" in out[1] and "armory" in out[1], out
 
 
 import unittest  # noqa: E402
