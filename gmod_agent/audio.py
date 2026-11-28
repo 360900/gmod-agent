@@ -71,6 +71,9 @@ def _ports_of(ports: dict, node_id: int, direction: str) -> dict[str, int]:
     return res
 
 
+STEAM_APP = r"^steam$"
+
+
 class LinkKeeper(threading.Thread):
     """Keeps our private nodes linked to the game's streams as the game opens and closes them."""
 
@@ -99,6 +102,7 @@ class LinkKeeper(threading.Thread):
             return
         self._sync_monitors(dump, nodes, ports, links)
         counts: dict[str, int] = {}
+        self.by_app: dict[tuple[str, str], int] = {}
         for our_name, game_class, game_dir, app in self.rules:
             ours = [i for i, p in nodes.items() if p.get("node.name") == our_name]
             games = [i for i, p in nodes.items()
@@ -116,8 +120,21 @@ class LinkKeeper(threading.Thread):
                         count += 1
                         if pair not in links:
                             subprocess.run(["pw-link", str(pair[0]), str(pair[1])], capture_output=True, timeout=3)
+            self.by_app[(our_name, (app or self.app).pattern)] = count - counts.get(our_name, 0)
             counts[our_name] = count
         self.status.update(counts)
+
+    def link_now(self, our_node: str, app: str, timeout: float = 1.0) -> bool:
+        """Link our node to a stream that is about to appear (Steam opens its microphone stream
+        only once push-to-talk is down), as soon as it does."""
+        deadline = time.monotonic() + timeout
+        while True:
+            self.sync()
+            if getattr(self, "by_app", {}).get((our_node, app), 0) > 0:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.03)
 
     def _sync_monitors(self, dump, nodes, ports, links) -> None:
         """Link our playback nodes to the default output (followed as the user switches it),
@@ -392,9 +409,9 @@ class Speaker:
     def __init__(self, links: LinkKeeper, rate: int = RATE, monitor: bool = True):
         self.rate = rate
         links.add(self.NODE, "Stream/Input/Audio", "in")
-        # Garry's Mod sends voice chat through Steam, and the Steam client records the microphone
-        # itself: its capture stream is the one that reaches other players.
-        links.add(self.NODE, "Stream/Input/Audio", "in", app=r"^steam$")
+        # Garry's Mod sends voice chat through Steam: the Steam client records the microphone
+        # itself, in a stream it opens only while push-to-talk is held (see play).
+        links.add(self.NODE, "Stream/Input/Audio", "in", app=STEAM_APP)
         if monitor:
             links.add_monitor(self.NODE)
         self.links = links
@@ -420,6 +437,9 @@ class Speaker:
         with self._lock:
             if before:
                 before()
+            # Push-to-talk is down: Steam opens its microphone stream now. Link it before speaking.
+            if not self.links.link_now(self.NODE, STEAM_APP, timeout=1.0):
+                log.info("No Steam microphone stream appeared; the voice goes only to the game's own input")
             t0 = time.monotonic()
             pad = np.zeros(int(self.rate * 0.05), np.float32)
             data = np.concatenate([pad, samples, pad]).tobytes()
