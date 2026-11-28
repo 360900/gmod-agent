@@ -97,7 +97,7 @@ class _DxcamGrabber:
 class WindowCapture:
     """Keeps the newest frame of the game window available as an RGB PIL image."""
 
-    MAX_FPS = 30
+    MAX_FPS = 60  # a new frame costs ~5 ms here; more frames = fresher views after each action
 
     def __init__(self, window_class: str = r"gmod|hl2"):
         winutil.make_dpi_aware()

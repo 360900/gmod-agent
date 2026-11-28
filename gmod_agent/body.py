@@ -93,8 +93,10 @@ def read_hud(frame) -> Hud:
 def _desaturated(frame) -> bool:
     w, h = frame.size
     centre = np.asarray(frame.crop((w // 4, h // 6, w * 3 // 4, h * 3 // 4)).resize((128, 72)), np.int16)
-    colourful = (centre.max(-1) - centre.min(-1)) > 16
-    return colourful.mean() < 0.02
+    # Ghost deathmatch strips the colour from the whole world (about none left anywhere); grey
+    # stone or a dark wall up close still keeps a few percent of tinted pixels.
+    colourful = (centre.max(-1) - centre.min(-1)) > 6
+    return colourful.mean() < 0.01
 
 
 class Body:
@@ -110,6 +112,7 @@ class Body:
         self._verify: dict | None = None         # pending front/back check after a turn
         self._last_gunshot: tuple[float, float] | None = None  # (time, bearing)
         self._still_since: float | None = None
+        self.last_blocked = 0.0                  # when walking last got blocked (roam reads it)
         self._prev_small: np.ndarray | None = None
         self.walking_blocked = False
         self._goto: dict | None = None  # {"t0", "until"} while walking to a goto target
@@ -118,6 +121,7 @@ class Body:
         self.in_round = False          # a role was shown since the last round boundary
         self.dead = False              # died this round: out until the next one
         self._no_hp_since: float | None = None
+        self._ghost_since: float | None = None   # a grey world must last before it means dead
         self.last_round_boundary = 0.0
 
     # background actions -------------------------------------------------------------
@@ -283,6 +287,9 @@ class Body:
         g = self.game
         depth = getattr(g, "depth", None)
         space = depth.fresh() if depth else None
+        roam = getattr(g, "roam", None)
+        if roam is not None and roam.driving:
+            return  # roaming steers by itself
         if (not space or not self.instincts or not g.model_playing() or self.shooting
                 or g.input.code("w") not in g.input.held or now - self.last_model_aim < 0.8
                 or now - self.last_instinct_turn < 0.25):
@@ -333,7 +340,10 @@ class Body:
         the world turns grey (ghost deathmatch). Alive again once a real health bar shows up."""
         self._no_hp_since = (self._no_hp_since or now) if hud.hp is None else None
         gone = self._no_hp_since is not None and now - self._no_hp_since > 4 and self.in_round
-        if not self.dead and (hud.hp == 0 or hud.role == "ghost" or gone):
+        # a grey wall filling the view for a moment is no ghost deathmatch: it must last 3 s
+        self._ghost_since = (self._ghost_since or now) if hud.role == "ghost" else None
+        ghost = self._ghost_since is not None and now - self._ghost_since >= 3
+        if not self.dead and (hud.hp == 0 or ghost or gone):
             self.dead = True
             self.stop_all()
             self.game.events.add("status", "You died: you're out until the next round. Wait quietly; "
@@ -374,6 +384,7 @@ class Body:
             if now - self._still_since > 0.6:
                 self.stop_move()
                 self._still_since = None
+                self.last_blocked = now
                 self.game.events.add("instinct", "walking but not moving (blocked): stopped walking")
         else:
             self._still_since = None
@@ -411,6 +422,9 @@ class Body:
     def _on_hit(self) -> None:
         if not self.instincts or not self.game.model_playing():
             return
+        roam = getattr(self.game, "roam", None)
+        if roam is not None and roam.enabled:
+            roam.hold(1.5)
         if self.walking():   # walking on while being shot is how you die
             self.stop_move()
             self.game.events.add("instinct", "hit: stopped walking")

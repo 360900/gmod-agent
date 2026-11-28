@@ -40,7 +40,7 @@ class Config:
     m_yaw: float | None = None
     m_pitch: float | None = None
     image_width: int = 768       # smaller frames = fewer tokens = faster model turns
-    look_delay_ms: int = 40
+    look_delay_ms: int = 25     # time for the game to show an action before the frame is taken
     hold_timeout: float = 15.0
     digest_min_db: float = -38.0     # quieter sounds are not reported to the model
     ptt_key: str = "x"
@@ -56,6 +56,7 @@ class Config:
     voice: str = "kokoro:am_michael"  # text-to-speech voice, see speech.Voice
     speech_model_dir: Path | None = None
     instincts: bool = True
+    always_move: bool = False  # roam on its own between model turns (see roam.py); `roam on|off` toggles it
     compact: str = "auto"      # what to do at each round boundary: auto | opencode | none | a shell command
 
 
@@ -114,6 +115,9 @@ background after the call returns, until you change them, so you never stand sti
   walk <keys> [ms]          hold keys (w, a, s, d, ctrl, space; join with +, e.g. w+a) for ms
                             (moving keys stop by themselves after 2000 ms at most)
   stopmove                  release all movement keys
+  roam [on|off]             keep walking on your own between calls: avoids walls, picks open
+                            directions, looks around while walking. aim/aimat/goto set its course;
+                            walk, stop and fights pause it. Status line shows "roaming, course ..."
   cjump                     crouch jump: jump, then hold crouch 1 s (reaches higher ledges; walk
                             toward the ledge while doing it). Never in a fight: the server bans it
   shoot [ms] [every_ms]     fire for ms (default 1500, max 4000): hold the trigger, or tap every every_ms
@@ -231,6 +235,10 @@ class Game:
 
         self.tracker = Tracker(self)
         self.tracker.start()
+        from .roam import Roamer
+
+        self.roam = Roamer(self, enabled=self.cfg.always_move)
+        self.roam.start()
         speech.attach(self)
         threading.Thread(target=self._watchdog, daemon=True, name="watchdog").start()
         self.events.add("system", f"Started: {self.capture.width}x{self.capture.height}, "
@@ -460,6 +468,8 @@ class Game:
             parts.append("SHOOTING")
         if self.tracker and (tracking := self.tracker.text()):
             parts.append(tracking)
+        if getattr(self, "roam", None) and (roaming := self.roam.text()):
+            parts.append(roaming)
         parts.append(f"pitch {self.input.pitch:+.0f}°")
         if getattr(self, "depth", None) and (space := self.depth.text()):
             parts.append(space)
@@ -569,6 +579,26 @@ class Game:
 
     def _exec(self, op: str, a: list[str], snaps: list[bytes]) -> str:
         f = lambda i, d=None: float(a[i]) if len(a) > i else d  # noqa: E731
+        roam = getattr(self, "roam", None)
+        if op == "roam":
+            if roam is None:
+                return "roam unavailable"
+            on = not a or a[0].lower() not in ("off", "0", "false", "stop", "no")
+            roam.set(on)
+            return "roaming: walking on my own, avoiding walls" if on else "roaming off"
+        if roam is not None and roam.enabled:  # the model's own moves come first
+            if op == "walk":
+                roam.hold(min(f(1) or 2000.0, 4000.0) / 1000)
+            elif op == "cjump":
+                roam.hold(1.5)
+            elif op in ("stop", "stopmove"):
+                roam.hold(3.0)
+            elif op in ("aim", "aimat"):
+                roam.follow_view(1.0)
+            elif op in ("goto", "level"):
+                roam.follow_view(0.3)
+            elif op == "sweep":
+                roam.follow_view(1.5)
         if op in ("walk", "tap", "hold", "down") and a and "space" in a[0].lower().split("+"):
             return self._jump(op, a[0].lower().split("+"), f(1))
         if op == "walk":

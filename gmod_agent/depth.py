@@ -246,7 +246,7 @@ def label(closeness: float) -> str:
 class DepthSense:
     """Keeps a fresh reading of free space while a model plays."""
 
-    def __init__(self, game, rate_hz: float = 5.0):
+    def __init__(self, game, rate_hz: float = 8.0):  # inference (~140 ms on a CPU) caps it near 7/s
         self.game = game
         self.period = 1 / rate_hz
         self.space: list[float] | None = None   # closeness per sector

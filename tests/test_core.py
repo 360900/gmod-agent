@@ -93,6 +93,7 @@ class AnalyzerTest(unittest.TestCase):
 class FakeInput:
     def __init__(self):
         self.pitch = 0.0
+        self.yaw = 0.0
         self.turns = []
         self.taps = []
         self.held = set()
@@ -101,6 +102,7 @@ class FakeInput:
         target = max(-89.0, min(89.0, self.pitch + pitch))
         applied = target - self.pitch
         self.pitch = target
+        self.yaw = (self.yaw + yaw) % 360
         self.turns.append((yaw, applied))
         return yaw, applied
 
@@ -320,6 +322,14 @@ class BodyTest(unittest.TestCase):
         g2 = grey.copy()
         g2.paste(Image.new("RGB", (2560, 1200), (120, 120, 120)), (0, 0))
         self.assertEqual(read_hud(g2).role, "ghost")  # grey world + green box: ghost deathmatch
+        # a grey stone wall up close still has a little colour: not a ghost
+        rng = np.random.default_rng(1)
+        stone = np.full((1200, 2560, 3), 95, np.int16) + rng.integers(-12, 12, (1200, 2560, 1))
+        tint = rng.integers(0, 14, (30, 64)).repeat(40, 0).repeat(40, 1)
+        stone[..., 2] += tint                                    # bluish-grey patches here and there
+        g3 = grey.copy()
+        g3.paste(Image.fromarray(np.clip(stone, 0, 255).astype(np.uint8)), (0, 0))
+        self.assertEqual(read_hud(g3).role, "innocent")
         h = read_hud(Image.new("RGB", (2560, 1440), (70, 80, 90)))  # no HUD: spectating, custom HUD
         self.assertEqual((h.role, h.hp, h.ammo), (None, None, None))
 
@@ -899,6 +909,90 @@ class DepthTest(unittest.TestCase):
         self.assertNotIn(g.input.code("w"), g.input.held)     # dead end: stopped
 
 
+class RoamTest(unittest.TestCase):
+    @staticmethod
+    def around(**dists):
+        from gmod_agent.depth import AROUND_NAMES
+        return [(n, dists.get(n.replace("-", "_"), 8.0), 0.0) for n in AROUND_NAMES]
+
+    def test_keys_keep_the_course_while_looking_aside(self):
+        from gmod_agent.roam import keys_for
+        self.assertEqual(keys_for(0), ("w",))
+        self.assertEqual(keys_for(-40), ("w", "a"))     # looking 40 deg right of the course
+        self.assertEqual(keys_for(45), ("w", "d"))
+        self.assertEqual(keys_for(95), ("d",))
+        self.assertEqual(keys_for(-170), ("s",))
+
+    def test_choose_course(self):
+        from gmod_agent.roam import choose_course
+        # wall ahead, right wide open: go right-ish, not back
+        h, d, why = choose_course(0.0, 0.0, self.around(ahead=1.0, ahead_left=1.2, ahead_right=1.0, left=1.5))
+        self.assertIn(round(h) % 360, (45, 90))
+        self.assertGreaterEqual(d, 8.0)
+        # only behind is open: turn around
+        walls = {k: 1.0 for k in ("ahead", "ahead_right", "right", "behind_right", "behind_left", "left", "ahead_left")}
+        h, _, _ = choose_course(0.0, 0.0, self.around(**walls))
+        self.assertEqual(round(h) % 360, 180)
+        # boxed in on all sides: a dead end
+        h, d, why = choose_course(0.0, 0.0, self.around(**walls, behind=1.0))
+        self.assertIn("dead end", why)
+
+    def test_no_flip_flopping(self):
+        from gmod_agent.roam import choose_course
+        # left and right equally open after turning right: keep turning right
+        a = self.around(ahead=1.0, ahead_left=1.0, ahead_right=1.0, left=8.0, right=8.0)
+        h, _, _ = choose_course(0.0, 0.0, a, side=1.0)
+        self.assertEqual(round(h) % 360, 90)
+        h, _, _ = choose_course(0.0, 0.0, a, side=-1.0)
+        self.assertEqual(round(h) % 360, 270)
+
+    def make(self, around):
+        from gmod_agent.roam import Roamer
+        g = make_game()
+        g.depth = type("D", (), {"around": lambda self: around, "fresh": lambda self: [0.5] * 5})()
+        r = Roamer(g, enabled=True)
+        g.roam = r
+        return g, r
+
+    def test_walks_and_looks_around_the_course(self):
+        g, r = self.make(self.around())
+        t = time.monotonic()
+        r.tick(t)
+        self.assertIn(g.input.code("w"), g.input.held)          # always moving
+        for k in range(1, 40):                                   # 2 s: the camera looks aside
+            r.tick(t + k * 0.05)
+        self.assertGreater(max(abs(y) for y, _ in g.input.turns), 0)
+        self.assertAlmostEqual(r.course, 0.0)                    # but the course stays
+        rel = (r.course - g.input.yaw + 180) % 360 - 180
+        held = {k for k in "wasd" if g.input.code(k) in g.input.held}
+        from gmod_agent.roam import keys_for
+        self.assertEqual(held, set(keys_for(rel)))
+
+    def test_wall_ahead_changes_course(self):
+        g, r = self.make(self.around(ahead=1.0, ahead_left=1.0, ahead_right=1.5, left=1.2))
+        r.tick(time.monotonic())
+        self.assertIn(round(r.course) % 360, (90,))
+        self.assertTrue(any(e.kind == "instinct" and "roam" in e.text for e in g.events.since(0)))
+
+    def test_model_commands_come_first(self):
+        g, r = self.make(self.around())
+        g.snapshot()
+        r.tick(time.monotonic())
+        self.assertTrue(r.driving)
+        g.run_commands("stop")
+        r.tick(time.monotonic())
+        self.assertFalse(r.driving)                              # held for a moment
+        self.assertNotIn(g.input.code("w"), g.input.held)
+        g.run_commands("roam off")
+        self.assertFalse(r.enabled)
+        g.run_commands("roam")
+        self.assertTrue(r.enabled)
+        g.body.dead = True
+        r.paused_until = 0
+        r.tick(time.monotonic())
+        self.assertFalse(r.driving)                              # never while dead
+
+
 class KnowledgeTest(unittest.TestCase):
     def test_topics(self):
         from gmod_agent.server import knowledge
@@ -1014,6 +1108,16 @@ class DeadTest(unittest.TestCase):
         self.assertIn("DEAD", g.status_line())
         b._dead_tick(Hud(role="ghost", hp=100, t=3), alive, 11.0)   # ghost deathmatch is still dead
         self.assertTrue(b.dead)
+        g2 = make_game()   # a grey world only counts once it lasts: walls flash grey while walking
+        b2 = g2.body
+        b2.in_round = True
+        b2._dead_tick(Hud(role="ghost", hp=100, t=1), alive, 1.0)
+        b2._dead_tick(Hud(role="ghost", hp=100, t=2), alive, 2.5)
+        self.assertFalse(b2.dead)
+        b2._dead_tick(Hud(role="innocent", hp=100, t=3), alive, 3.0)
+        b2._dead_tick(Hud(role="ghost", hp=100, t=4), alive, 4.0)
+        b2._dead_tick(Hud(role="ghost", hp=100, t=5), alive, 7.5)
+        self.assertTrue(b2.dead)
         b._dead_tick(Hud(role="innocent", hp=100, t=4), alive, 12.0)  # a real health bar again
         self.assertFalse(b.dead)
         for t in (20.0, 22.0, 25.0):   # no health bar for a while during a round: spectating

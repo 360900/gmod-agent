@@ -28,6 +28,10 @@ only for a Traitor's witness check.
   grey unknown), and the strip at the bottom shows five directions across the view. Walk toward
   green; before backing up or strafing, check that side. While you walk forward, walls ahead
   are avoided automatically in small turns.
+- Roaming (status line "roaming, course ..."): you keep walking on your own between calls,
+  around walls, looking left and right as you go. Steer it: `aimat`/`goto` something and that
+  becomes the course. `walk`/`stop` pause it for a moment; `roam off` to stand still (hiding,
+  talking, waiting for someone), `roam on` to go again.
 - Blocked or the view barely changes: stop, turn, and try another way.
 When something doesn't work, assume YOU did it wrong (aim, angle, timing, wrong key), not that the
 game is broken. Try a different approach; don't give up on it or blame the game.

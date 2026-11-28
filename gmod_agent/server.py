@@ -784,6 +784,9 @@ def main() -> None:
     p.add_argument("--rvc-model", help="Applio voice model (name under Applio's logs, or a .pth) the "
                                        "voice is converted to; 'none' turns it off (remembered)")
     p.add_argument("--rvc-pitch", type=int, help="pitch shift in semitones for --rvc-model (remembered)")
+    p.add_argument("--always-move", action=argparse.BooleanOptionalAction, default=None,
+                   help="keep walking between model turns, avoiding walls and looking around "
+                        "(the model can still `roam off`); remembered")
     p.add_argument("--keyboard-layout", help="XKB layout for typing chat, e.g. de or fr(azerty) (default: detected)")
     p.add_argument("--no-focus-guard", action="store_true", help="send input even if the game is not focused")
     p.add_argument("--no-instincts", action="store_true", help="disable the fast local reactions")
@@ -818,7 +821,7 @@ def main() -> None:
         if not settings.get("token"):
             settings["token"] = secrets.token_urlsafe(12)
             settings_file.write_text(json.dumps(settings, indent=2))
-    for key in ("name", "voice", "rvc_model", "rvc_pitch"):
+    for key in ("name", "voice", "rvc_model", "rvc_pitch", "always_move"):
         if getattr(args, key) is not None:
             settings[key] = getattr(args, key)
             settings_file.write_text(json.dumps(settings, indent=2))
@@ -827,7 +830,8 @@ def main() -> None:
                  sensitivity=args.sensitivity, image_width=args.image_width, ptt_key=args.ptt_key,
                  keyboard_layout=args.keyboard_layout, voice_device=args.voice_device,
                  rvc_model=None if settings.get("rvc_model") in (None, "", "none") else settings["rvc_model"],
-                 rvc_pitch=int(settings.get("rvc_pitch") or 0), instincts=not args.no_instincts,
+                 rvc_pitch=int(settings.get("rvc_pitch") or 0),
+                 always_move=bool(settings.get("always_move", False)), instincts=not args.no_instincts,
                  compact=args.compact, hear_voice=not args.no_hear_voice,
                  focus_guard=not args.no_focus_guard, listen=not args.no_listen, speak=not args.no_speak)
     game = Game(cfg)
