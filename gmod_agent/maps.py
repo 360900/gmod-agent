@@ -23,7 +23,7 @@ import time
 log = logging.getLogger(__name__)
 
 SAMPLE_SPACING = 48.0     # units between position samples kept for identification
-MIN_SAMPLES = 6
+MIN_SAMPLES = 12         # spread-out positions before guessing: a few fit too many maps
 MAX_SAMPLES = 60
 MISFIT_LIMIT = 8          # positions in a row that don't fit the loaded map: identify again
 
@@ -42,6 +42,7 @@ class MapManager:
         self._rejected: set[str] = set()
         self._last_try = 0.0
         self._tried_with = 0
+        self._fit_log: list[bool] = []
 
     # status -------------------------------------------------------------------------------------
     def text(self) -> str:
@@ -126,13 +127,20 @@ class MapManager:
         nav = self.nav
         if nav is None:
             return
-        if nav.fits(pose.eye):
+        # on the ground (not jumping, falling or climbing), our feet must be on this map's floor:
+        # on a wrong but open map most positions are "in the air" and would fit
+        grounded = abs(pose.vel[2]) < 40
+        fit = nav.fits(pose.eye) and (not grounded or nav.locate(pose.feet) is not None)
+        self._fit_log.append(fit)
+        del self._fit_log[:-20]
+        if fit:
             self._misfits = 0
             self._rejected.clear()
-            return
-        self._misfits += 1
-        if self._misfits >= MISFIT_LIMIT:
-            self.forget("positions no longer fit the map")
+        else:
+            self._misfits += 1
+        if self._misfits >= MISFIT_LIMIT or (len(self._fit_log) >= 12 and self._fit_log.count(False) > 0.4 * len(self._fit_log)):
+            self._fit_log.clear()
+            self.forget("positions don't fit the map")
 
     # identification and loading --------------------------------------------------------------------
     def _identify(self) -> None:
@@ -146,7 +154,7 @@ class MapManager:
                                                    prefer=self._last_known(), exclude=self._rejected)
             # mapid already says None when the samples fit several maps or none; a weak but
             # unambiguous match is taken, and every later position re-checks it (_check_fit)
-            if name is None or confidence < 0.4:
+            if name is None or confidence < 0.5:
                 self.state, self.detail = "unknown", why
                 log.info("map not identified yet: %s", why)
                 return

@@ -106,7 +106,7 @@ class RouteDriver:
         if self.started is None:
             self.started = now
         if ctx.pose is None or nav is None or ctx.view_yaw is None:
-            if "abs" in it.target and nav is None:
+            if nav is None:
                 return self._without_map(brain, it, ctx)
             # the position or the map is missing for a moment (a message over the numbers, the
             # map still loading): hold still and wait, don't give up at once
@@ -462,13 +462,18 @@ class RouteDriver:
         (the daemon's own yaw bookkeeping), so it holds while we turn."""
         g = self.game
         t = it.target
-        if "abs" not in t:
-            if ctx.now - self.started > 1.5:
-                brain.finish(it, "failed: no position or map, and no direction to go")
+        goal_yaw_total, near = self._blind_heading(ctx, it)
+        if goal_yaw_total is None:
+            if ctx.now - self.started > 3.0:
+                brain.finish(it, "failed: can't tell which way that is (out of sight, no map yet)")
             return Out()
-        goal_yaw_total = t["abs"][0]
+        if near:
+            if it.args.get("follow"):
+                return Out()      # close to them: stand and keep near
+            brain.finish(it, "done: arrived (by sight)")
+            return Out()
         rel = wrap(goal_yaw_total - g.yaw_total)       # + = right of the view
-        if ctx.now - self.started > it.args.get("blind_s", 8.0):
+        if "abs" in t and ctx.now - self.started > it.args.get("blind_s", 8.0):
             brain.finish(it, "done: walked that way (no map to know exactly where it ends)")
             return Out()
         heading_rel = rel
@@ -492,6 +497,39 @@ class RouteDriver:
         if abs(heading_rel) > 35:
             return Out()
         return Out(keys=("w",))
+
+    def _blind_heading(self, ctx, it) -> tuple[float | None, bool]:
+        """Without the map: which way the target is, in the daemon's own heading (yaw_total), and
+        whether we're already close. A player from their screen box (seen recently) and its size,
+        a point from our exact position, a direction as given."""
+        g = self.game
+        t = it.target
+        if "abs" in t:
+            return t["abs"][0], False
+        if "entity" in t:
+            e = ctx.world.get(t["entity"])
+            if e is not None and e.box is not None and ctx.now - e.box_t < 3.0:
+                from .view import Projection
+
+                W, H = g.capture.width or 2560, g.capture.height or 1440
+                proj = Projection(g.fov, W, H)
+                b = e.box
+                ty, _ = proj.pixel_to_turn((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, e.pitch_at_box)
+                dist = proj.focal * 72.0 / max(1.0, b[3] - b[1])   # a player is 72 u tall
+                return e.yaw_total_at_box + ty, dist < it.args.get("near", 110.0)
+            if e is None or e.pos is None or ctx.pose is None:
+                return None, False
+            point = e.pos
+        elif "point" in t and ctx.pose is not None:
+            point = t["point"]
+        else:
+            return None, False
+        off = g.pose.yaw_offset
+        if off is None:
+            return None, False
+        feet = ctx.pose.feet
+        world = math.degrees(math.atan2(point[1] - feet[1], point[0] - feet[0]))
+        return off - world, dist2(feet, point) < it.args.get("near", ARRIVE)   # yaw_total = offset - world yaw
 
     def _look_abs(self, brain, yaw_total: float) -> None:
         g = self.game
