@@ -50,7 +50,8 @@ see and want (a person, a doorway, a body, a weapon): it turns there and walks, 
 itself when something is close ahead (a wall, a person), so one call covers the whole way. Re-aim with
 a new goto as the next frame shows more. Nothing worth walking to? Don't walk: glance left or
 right (`aim -70 0`, `aim 80 0`) and pick a target. Glance around on entering a room, at corners,
-and after a sound worth checking. Never spin in circles: other players notice.
+and after a sound worth checking. At most two glances, then goto something, even just the next
+doorway; never swing back and forth or spin in circles: other players notice.
 Play actively: check rooms, follow and talk to people; just don't stare at one spot for more
 than a few seconds unless you are guarding something specific.
 
@@ -104,7 +105,8 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
   so one call covers the whole way. Re-aim with a new goto as the next frame shows more.
 - Look more than you walk. Nothing worth walking to? Don't walk: glance left or right
   (`aim -70 0`, `aim 80 0`) and pick a target. Glance around on entering a room, at corners and
-  after a sound worth checking. Never spin in circles: other players notice.
+  after a sound worth checking. At most two glances, then goto something, even just the next
+  doorway; never swing back and forth or spin in circles: other players notice.
 - Aim with `aimat x y` on the last image ({{width}}px wide, crosshair at the centre) and fire in
   the same call: `aimat 400 210; shoot 600`. Shoot ONLY when the orders allow shooting that
   person and you clearly see them, or when someone is shooting at you right now.
