@@ -144,9 +144,9 @@ background after the call returns, until you change them, so you never stand sti
   sweep [n]                 look all around in n steps (default 4) and back; returns a frame per
                             heading. Only for a Traitor's witness check: others see you spin
 Keys and actions combine; one call can do several things at once, like a player's hands:
-  walk w+a 800 (diagonal), walk w+ctrl 1500 (crouch-walk), walk w 900; cjump (run, jump and
-  pull the legs up onto a ledge), walk w+space 1200 (jump while running), attack x y; walk d 700;
-  tap space (strafe and jump while fighting). Never crouch-jump in a fight.
+  walk w+a 800 (diagonal), walk w+ctrl 1500 (crouch-walk), walk w+space 1200 (run and jump onto a
+  ledge), attack x y; walk d 700; tap space (strafe and jump while fighting). Every jump is a
+  crouch jump (legs pulled up, reaches higher), except during a fight, where it's a plain jump.
 Held keys are released if you make no call for 15 s."""
 
 
@@ -397,6 +397,22 @@ class Game:
         self.turn_log.append((time.monotonic(), y, p))
         return y, p
 
+    def fighting(self) -> bool:
+        t = self.tracker.target if self.tracker else None
+        return self.body.shooting or bool(t and t.fire)
+
+    def _jump(self, op: str, keys: list[str], ms: float | None) -> str:
+        """Every jump is a crouch jump (jump, then crouch at once: the legs come up and you clear
+        more), except in a fight, where this server counts crouch-jumping as an exploit."""
+        others = [k for k in keys if k != "space"]
+        if others:   # e.g. walk w+space 1200: keep walking while jumping
+            self.body.walk(others, ms if op != "tap" else None)
+        if self.fighting():
+            self.input.tap(self.input.code("space"), 0.04)
+            return f"{op} {'+'.join(keys)}: jumped (no crouch in a fight)"
+        self.body.crouch_jump(min(max(ms or 700.0, 400.0), 2000.0))
+        return f"{op} {'+'.join(keys)}: crouch jump"
+
     def _engage(self, a: list[str], fire: bool) -> str:
         """attack/track: hand the player at pixel (x, y) of the last image to the tracker."""
         if self.tracker is None:
@@ -551,6 +567,8 @@ class Game:
 
     def _exec(self, op: str, a: list[str], snaps: list[bytes]) -> str:
         f = lambda i, d=None: float(a[i]) if len(a) > i else d  # noqa: E731
+        if op in ("walk", "tap", "hold", "down") and a and "space" in a[0].lower().split("+"):
+            return self._jump(op, a[0].lower().split("+"), f(1))
         if op == "walk":
             ms = f(1)
             self.body.walk(a[0].split("+"), ms)

@@ -19,10 +19,9 @@ only for a Traitor's witness check.
 - Doors: aim at the door and `tap e`; doors can swing toward you, so step back if it's stuck.
 - Ladders: `aimat` the middle of the ladder, walk into it with w, then look up (`aim 0 40`) and
   hold w to climb (look down to go down); jump (space) to get off at the top.
-- Stairs and ramps: just walk; small ledges: `walk w 600; tap space`; higher ledges, crates and
-  windows: `walk w 800; cjump` (jump, then crouch right after, which lifts your legs higher).
-  Never crouch-jump in a fight: this server counts that as an exploit. Vents and low gaps: hold
-  ctrl while walking.
+- Stairs and ramps: just walk; ledges, crates, fences and windows: `walk w+space 900` (every jump
+  is a crouch jump that lifts your legs; in a fight it's a plain jump, as the server requires).
+  Vents and low gaps: hold ctrl while walking (`walk w+ctrl 1500`).
 - The status line's "space" and the strip at the bottom of each frame show free space in five
   directions (green open, yellow near, red wall): walk toward green. While you walk forward,
   walls ahead are avoided automatically in small turns.

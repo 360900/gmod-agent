@@ -924,6 +924,23 @@ class WalkingTest(unittest.TestCase):
         self.assertTrue(any("stopped walking" in e.text for e in g.events.since(0)))
 
 
+class JumpTest(unittest.TestCase):
+    def test_every_jump_crouches_except_in_a_fight(self):
+        g = make_game()
+        space, ctrl, w = (g.input.code(k) for k in ("space", "ctrl", "w"))
+        lines, _ = g.run_commands("walk w+space 900")
+        self.assertIn("crouch jump", lines[0])
+        self.assertIn(space, g.input.taps)
+        self.assertIn(ctrl, g.input.held)       # crouch held right after the jump
+        self.assertIn(w, g.input.held)          # and still walking
+        self.assertNotIn(space, g.input.held)   # space is tapped, never held down
+        g.input.held.clear()
+        g.body.shoot(1000, 0)
+        lines, _ = g.run_commands("tap space")
+        self.assertIn("no crouch in a fight", lines[0])
+        self.assertNotIn(ctrl, g.input.held)
+
+
 class DeadTest(unittest.TestCase):
     def test_dead_until_the_next_round(self):
         from gmod_agent.body import Hud
