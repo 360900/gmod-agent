@@ -175,13 +175,25 @@ class MapNav:
         self._leaf_solid = ((b.leafs["contents"] & B.C.SOLID) != 0).tolist()
         self._leaf_area = (b.leafs["areaflags"] & 0x1FF).tolist()
         self._playable = self.g.playable_areas()
+        # player-solid world brushes per leaf (detail brushes don't make solid leaves)
+        g = self.g
+        solid = (((b.brushes["contents"] & B.MASK_PLAYERSOLID) != 0) & (g.brush_owner == 0) & ~g.brush_has_disp)
+        fb, nb = b.leafs["firstleafbrush"].tolist(), b.leafs["numleafbrushes"].tolist()
+        lb = b.leafbrushes.tolist()
+        sl = solid.tolist()
+        self._leaf_brushes = [[bi for bi in lb[f:f + n] if sl[bi]] for f, n in zip(fb, nb)]
+        self._brush_planes = {}
+        for bi in {bi for lst in self._leaf_brushes for bi in lst}:
+            s = g.brush_groups_all[bi]
+            self._brush_planes[bi] = [tuple(v) for v in np.c_[g.side_n[s], g.side_d[s]].tolist()]
         self._water = [(v.planes, v.mins, v.maxs) for v in self.g.volumes if v.kind in ("water", "slime")]
         self._shot_sel = None
         self._vis_sel = None
 
     def fits(self, eye) -> bool:
         """Is this eye position plausible on this map: inside the world, in an open BSP leaf of
-        a playable area (not in a wall, the void or the 3D skybox)? About 20 us."""
+        a playable area and in no world brush (not in a wall, the void or the 3D skybox)?
+        Displacements and props aren't tested, so a point under terrain still fits. ~5 us."""
         x, y, z = float(eye[0]), float(eye[1]), float(eye[2])
         pn, pd, ch = self._tree
         n = self._root
@@ -189,7 +201,12 @@ class MapNav:
             a = pn[n]
             n = ch[n][1 if a[0] * x + a[1] * y + a[2] * z - pd[n] < 0 else 0]
         leaf = -n - 1
-        return not self._leaf_solid[leaf] and self._leaf_area[leaf] in self._playable
+        if self._leaf_solid[leaf] or self._leaf_area[leaf] not in self._playable:
+            return False
+        for bi in self._leaf_brushes[leaf]:
+            if all(a * x + b_ * y + c * z - d <= 0 for a, b_, c, d in self._brush_planes[bi]):
+                return False
+        return True
 
     def locate(self, feet) -> Loc | None:
         """The grid node under a feet position (12 us), or None off the mesh."""
@@ -211,20 +228,28 @@ class MapNav:
         """"hazard" when the feet are in an active hurt volume (lethal ones with the planning
         margin), "water" when the eye is under water, else "". Traps that start switched off
         count only with hurting=True (we are being hurt right now)."""
+        if self._hurt_at(feet, include_traps=hurting, lethal_only=False):
+            return "hazard"
+        if self.water_at(feet, crouched) is not None:
+            return "water"
+        return ""
+
+    def _hurt_at(self, feet, include_traps: bool = False, lethal_only: bool = False) -> bool:
+        """Does the player box at feet touch a hurt volume (lethal ones with the planning margin,
+        painful ones with 8 u)? Switched-off traps only with include_traps."""
         p = np.asarray(feet, np.float64)[None]
         for hv in self.G.hurt_vols:
-            if not (hv["active"] or hurting):
+            lethal = hv["dps"] >= NG.LETHAL_DPS
+            if not (hv["active"] or include_traps) or (lethal_only and not lethal):
                 continue
-            m = NG.HURT_MARGIN if hv["dps"] >= NG.LETHAL_DPS else 8.0
+            m = NG.HURT_MARGIN if lethal else 8.0
             mn, mx = hv["mins"], hv["maxs"]
             if (p[0, :2] < mn[:2] - NG.HALF - m).any() or (p[0, :2] > mx[:2] + NG.HALF + m).any() \
                     or p[0, 2] > mx[2] or p[0, 2] + NG.H_STAND < mn[2]:
                 continue
             if NG._volume_hits(hv["planes"], p, m)[0]:
-                return "hazard"
-        if self.water_at(feet, crouched) is not None:
-            return "water"
-        return ""
+                return True
+        return False
 
     def water_at(self, feet, crouched: bool = False) -> float | None:
         """Water surface z when the eye is under water, else None."""
@@ -280,6 +305,12 @@ class MapNav:
         with self._lock:
             return self.M.block(pos, radius, ttl)
 
+    def clear_blocks(self) -> None:
+        """Forget every learned obstacle (e.g. at a new round)."""
+        with self._lock:
+            self.M.blocks = [(p, r, -math.inf, n) for p, r, _, n in self.M.blocks]
+            self.M.expire()
+
     def set_door(self, door: int, state: str) -> None:
         """'open', 'closed' or 'locked', as seen in game. A locked door is never planned through."""
         if state not in ("open", "closed", "locked"):
@@ -324,8 +355,14 @@ class MapNav:
                     best, bz = n, zz
             if best < 0:
                 # nothing to stand on at or below our height: a wall (something higher, or solid
-                # at waist height), else open air over nothing walkable
-                if colstart[c + 1] > colstart[c] or bool(self.V.solid(np.array([qx, qy, cur_z + 36.0]))):
+                # at the box's leading edge), else open air over nothing walkable
+                edge = np.array([[qx + dx * NG.HALF, qy + dy * NG.HALF, cur_z + h] for h in (8.0, 36.0, 64.0)]
+                                + [[qx, qy, cur_z + 36.0]])
+                # floor removed because it is in (or eroded next to) a lethal hurt volume
+                ahead = [(qx + dx * s, qy + dy * s, cur_z) for s in (0.0, NG.CS, 2 * NG.CS)]
+                if any(self._hurt_at(a, lethal_only=True) for a in ahead):
+                    return {"safe_dist": safe, "reason": "hazard", "drop": None, "lethal": True}
+                if colstart[c + 1] > colstart[c] or bool(self.V.solid(edge).any()):
                     return {"safe_dist": safe, "reason": "wall", "drop": None, "lethal": False}
                 return {"safe_dist": safe, "reason": "void", "drop": None, "lethal": True}
             if cur_z - bz > NG.STEP + 0.5:
