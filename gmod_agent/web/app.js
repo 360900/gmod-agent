@@ -1,11 +1,31 @@
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const SVG = "http://www.w3.org/2000/svg";
-const KINDS = ["note", "action", "sound", "heard", "said", "instinct", "hit", "status", "system"];
-const LABEL = { note: "intent", action: "input", sound: "sound", heard: "heard", said: "said", instinct: "instinct", hit: "hit", status: "status", system: "system" };
+const KINDS = ["note", "action", "sound", "heard", "said", "callout", "instinct", "hit", "status", "system"];
+const LABEL = { note: "intent", action: "input", sound: "sound", heard: "heard", said: "said", callout: "callout", instinct: "instinct", hit: "hit", status: "status", system: "system" };
+
+// pure helpers (tests/test_core.py runs this block in node) ---------------------------
+// Colour of a sound by its classes; labels name several ("gunshot: Deagle + footsteps"), the
+// first class listed here that is among them wins.
+const CLASS_COLOR = { gunshot: "var(--danger)", explosion: "var(--danger)", scream: "var(--danger)", footsteps: "var(--warning)", speech: "var(--success)" };
+function soundColor(label, fallback) {
+  const names = String(label || "").split("+").map(p => p.split(":")[0].trim().toLowerCase());
+  const hit = Object.keys(CLASS_COLOR).find(k => names.includes(k));
+  return hit ? CLASS_COLOR[hit] : fallback;
+}
+// Add a batch from /api/events. After a reconnect the server sends its recent events again:
+// only ids past the newest one seen are new. Ids that go backwards mean the server restarted.
+function mergeEvents(events, items, lastId) {
+  if (items.length && items[items.length - 1].id < lastId) { events = []; lastId = 0; }
+  const fresh = items.filter(e => e.id > lastId);
+  events = events.concat(fresh);
+  if (events.length > 1500) events = events.slice(events.length - 1500);
+  return { events, lastId: fresh.length ? fresh[fresh.length - 1].id : lastId };
+}
+// end of pure helpers --------------------------------------------------------------------
 const qsLayout = location.pathname.endsWith("/gmod-agent-overlay") ? "overlay"
   : new URLSearchParams(location.search).get("layout");
-const state = { events: [], filters: new Set(KINDS), s: null, layout: qsLayout || localStorage.layout || "console", modelId: -1, modelAt: 0 };
+const state = { events: [], lastId: 0, filters: new Set(KINDS), s: null, layout: qsLayout || localStorage.layout || "console", modelId: -1, modelAt: 0 };
 if (matchMedia("(max-width: 900px)").matches && !qsLayout) state.layout = "console";  // stacked on phones
 if (state.layout === "overlay" && !qsLayout) state.layout = "console";
 const els = {};
@@ -89,7 +109,6 @@ function buildRadar() {
   s.append(els.blips);
   els.radar.replaceChildren(s);
 }
-const CLASS_COLOR = { gunshot: "var(--danger)", explosion: "var(--danger)", scream: "var(--danger)", footsteps: "var(--warning)", speech: "var(--success)" };
 function renderRadar(s) {
   if (!els.blips) return;
   const now = performance.now();
@@ -100,7 +119,7 @@ function renderRadar(s) {
     const rad = x.bearing * Math.PI / 180;
     const r = Math.max(18, Math.min(96, 100 - (x.level_db + 60) * 1.4));
     const fade = x.live ? 1 : Math.max(0.15, 1 - x.age / 6);
-    const color = CLASS_COLOR[x.label] || "var(--accent)";
+    const color = soundColor(x.label, "var(--accent)");
     const size = x.live ? 6 : 4.5;
     const front = el("svg:circle", { cx: r * Math.sin(rad), cy: -r * Math.cos(rad), r: size, fill: color, opacity: fade });
     const ghost = el("svg:circle", { cx: r * Math.sin(rad), cy: r * Math.cos(rad), r: size, fill: "none", stroke: color, "stroke-dasharray": "2 2", opacity: fade * 0.6 });
@@ -121,7 +140,7 @@ function renderOverlay(s) {
   for (const x of s.live_sounds || []) {
     const off = Math.abs(x.bearing) > hfov / 2;
     const px = off ? (x.bearing > 0 ? 985 : 15) : toX(x.bearing);
-    const color = CLASS_COLOR[x.label] || "#7fb2ff";
+    const color = soundColor(x.label, "#7fb2ff");
     kids.push(el("svg:path", { d: `M${px - 9} 8 L${px + 9} 8 L${px} 22 Z`, fill: color, opacity: 0.9 }));
     kids.push(el("svg:text", { x: px, y: 36, "text-anchor": "middle", fill: "white", "font-size": 13, "paint-order": "stroke", stroke: "black", "stroke-width": 3 }, `${x.label === "unknown" ? "" : x.label} ${off ? (x.bearing > 0 ? "→" : "←") : ""}`));
   }
@@ -185,16 +204,14 @@ function row(e) {
 }
 function renderTimeline() {
   if (!els.timeline) return;
-  const always = new Set(["said", "system", "hit", "status"]);
+  const always = new Set(["said", "callout", "system", "hit", "status"]);
   const shown = state.events.filter(e => state.filters.has(e.kind) || always.has(e.kind)).slice(-300).reverse();
   els.timeline.replaceChildren(...shown.map(row));
 }
 
 const es = new EventSource("/api/events");
 es.onmessage = m => {
-  const items = JSON.parse(m.data);
-  state.events.push(...items);
-  if (state.events.length > 1500) state.events.splice(0, state.events.length - 1500);
+  ({ events: state.events, lastId: state.lastId } = mergeEvents(state.events, JSON.parse(m.data), state.lastId));
   renderTimeline();
 };
 

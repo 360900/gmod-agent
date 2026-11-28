@@ -3,10 +3,13 @@ and text-to-speech. Models download once into ~/.local/share/gmod-agent/models."
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
 import os
 import queue
 import re
+import shutil
 import sys
 import tarfile
 import threading
@@ -16,19 +19,48 @@ from pathlib import Path
 
 import numpy as np
 
+from .textfold import fold
+
 log = logging.getLogger(__name__)
 
 BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+# Pocket TTS english_2026-10 (Kyutai; weights CC-BY-4.0, credit "Pocket TTS by Kyutai") as an int8
+# export for sherpa-onnx. sherpa-onnx's own release has only the January model, which garbles
+# short lines; this third-party export (Hugging Face user Duf-1) is pinned to one revision and
+# checked against its SHA-256.
+POCKET_URL = ("https://huggingface.co/Duf-1/pocket-tts-sherpa-onnx/resolve/"
+              "d92afeb9a95280981a81ab4af17f5fd665312419/pocket-english-int8.tar.bz2")
+# Voices Pocket TTS speaks in: recordings from Kyutai's tts-voices repository, all CC0 (the
+# voice-donations set, and developer-1, one of Kyutai's own recordings for unmute.sh).
+_TTS_VOICES = "https://huggingface.co/kyutai/tts-voices/resolve/323332d33f997de8394f24a193e1a76df720e01a/"
+POCKET_VOICES = {   # lowercase name -> (display name, file in tts-voices, sha256)
+    "mrhat": ("MrHat", "voice-donations/MrHat_enhanced.wav",
+              "4e9ae0d0c761e5e840d7d2eb6bc130967de89ffe3cd5911402fefdd5b32d4e02"),
+    "greggy": ("Greggy", "voice-donations/Greggy_enhanced.wav",
+               "c9904c47a2755bf052219882e2c2c592b500a16678c3d3d4783711cbbd8d115a"),
+    "stone": ("STONE", "voice-donations/STONE_enhanced.wav",
+              "f602e360c74da80df23071d53c0b7c21e3303f47e05196b6e91afa990de23781"),
+    # unscripted, casual talk; the file is named .mp3 but is a 48 kHz WAV
+    "developer-1": ("developer-1", "unmute-prod-website/developer-1.mp3",
+                    "5144954e57db23d4ab3d695c0660cbc4f6012fcae434a4de6be51cdc677dc1be"),
+}
+DEFAULT_VOICE = "pocket"               # Pocket TTS english_2026-10 speaking as MrHat
+FALLBACK_VOICE = "kokoro:am_michael"   # when Pocket can't be downloaded or loaded
+
+# name -> (URL, or a path under BASE; local file or folder; SHA-256 of the download or None)
 MODELS = {
-    "vad": ("asr-models/silero_vad.onnx", "silero_vad.onnx"),
+    "vad": ("asr-models/silero_vad.onnx", "silero_vad.onnx", None),
     "asr": ("asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-            "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"),
-    "tts": ("tts-models/vits-piper-en_US-libritts_r-medium.tar.bz2", "vits-piper-en_US-libritts_r-medium"),
-    "kokoro": ("tts-models/kokoro-multi-lang-v1_0.tar.bz2", "kokoro-multi-lang-v1_0"),
-    "pocket": ("tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2", "sherpa-onnx-pocket-tts-int8-2026-01-26"),
-    "lexicon": ("tts-models/lexicon-en-us.txt", "lexicon-en-us.txt"),
+            "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", None),
+    "tts": ("tts-models/vits-piper-en_US-libritts_r-medium.tar.bz2", "vits-piper-en_US-libritts_r-medium", None),
+    "kokoro": ("tts-models/kokoro-multi-lang-v1_0.tar.bz2", "kokoro-multi-lang-v1_0", None),
+    "pocket": (POCKET_URL, "pocket-tts-english-2026-10-int8",
+               "ed60aa4f7ad21c4dd460c5324ba0ee8e2bb3a5dc4acb0dfeb04504c526fabb45"),
+    **{f"pocket-voice-{key}": (_TTS_VOICES + file, f"pocket-voices/{name}.wav", sha)
+       for key, (name, file, sha) in POCKET_VOICES.items()},
+    "lexicon": ("tts-models/lexicon-en-us.txt", "lexicon-en-us.txt", None),
     "tagger": ("audio-tagging-models/sherpa-onnx-ced-small-audio-tagging-2024-04-19.tar.bz2",
-               "sherpa-onnx-ced-small-audio-tagging-2024-04-19"),
+               "sherpa-onnx-ced-small-audio-tagging-2024-04-19", None),
 }
 
 
@@ -41,31 +73,47 @@ def models_dir() -> Path:
 
 
 def ensure(name: str) -> Path:
-    """Download and unpack a model if missing; return its path."""
-    url_path, local = MODELS[name]
+    """Download and unpack a model if missing (once: later starts work offline); return its
+    path. Downloads with a known SHA-256 are checked before anything is unpacked."""
+    url_path, local, sha256 = MODELS[name]
     root = models_dir()
     target = root / local
     if target.exists():
         return target
-    url = BASE + url_path
+    url = url_path if "://" in url_path else BASE + url_path
+    archive = url_path.endswith(".tar.bz2")
     tmp = root / (Path(url_path).name + ".part")
     log.info("Downloading %s ...", url)
-    with urllib.request.urlopen(url, timeout=60) as resp, open(tmp, "wb") as out:
-        total = int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        last = 0.0
-        while chunk := resp.read(1 << 20):
-            out.write(chunk)
-            done += len(chunk)
-            if total and time.monotonic() - last > 2:
-                last = time.monotonic()
-                log.info("  %s: %d%%", local, done * 100 // total)
-    if url_path.endswith(".tar.bz2"):
-        with tarfile.open(tmp) as tar:
-            tar.extractall(root, filter="data")
-        tmp.unlink()
-    else:
-        tmp.rename(target)
+    digest = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(url, timeout=60) as resp, open(tmp, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            last = 0.0
+            while chunk := resp.read(1 << 20):
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if total and time.monotonic() - last > 2:
+                    last = time.monotonic()
+                    log.info("  %s: %d%%", local, done * 100 // total)
+        if sha256 and digest.hexdigest() != sha256:
+            raise RuntimeError(f"{url} has SHA-256 {digest.hexdigest()}, expected {sha256}: not using it")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if archive:
+            # unpack next to the target, then move it in place: an interrupted unpack never
+            # looks like a finished model
+            unpack = root / (local + ".unpack")
+            shutil.rmtree(unpack, ignore_errors=True)
+            with tarfile.open(tmp) as tar:
+                tar.extractall(unpack, filter="data")
+            inner = [p for p in unpack.iterdir()]
+            (inner[0] if len(inner) == 1 and inner[0].is_dir() else unpack).rename(target)
+            shutil.rmtree(unpack, ignore_errors=True)
+        else:
+            tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
     if not target.exists():
         raise RuntimeError(f"{url} did not contain {local}")
     return target
@@ -206,9 +254,20 @@ def number_words(n: int) -> str:
     return str(n)
 
 
+_ORDINAL = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth",
+            "nine": "ninth", "twelve": "twelfth"}
+
+
+def ordinal_words(n: int) -> str:
+    """21 -> "twenty first"."""
+    *head, last = number_words(n).split()
+    last = _ORDINAL.get(last) or (last[:-1] + "ieth" if last.endswith("y") else last + "th")
+    return " ".join([*head, last])
+
+
 GAME_WORDS = {
     "ttt": "T T T", "gmod": "gee mod", "rdm": "R D M", "kos": "K O S", "afk": "A F K", "gg": "G G",
-    "lol": "lol", "c4": "C four", "dna": "D N A", "hp": "H P", "traitor": "traitor", "detective": "detective",
+    "lol": "L O L", "c4": "C four", "dna": "D N A", "hp": "H P", "traitor": "traitor", "detective": "detective",
     "innocent": "innocent", "kos'd": "K O S'd", "pls": "please", "ty": "thank you", "np": "no problem",
     "wtf": "what the heck", "omg": "oh my god", "idk": "I don't know", "btw": "by the way",
 }
@@ -223,7 +282,10 @@ KOKORO_EXTRA = {
     "rdm'd": "ˈ ɑ ɹ d ˈ i ˈ ɛ m d", "rdmed": "ˈ ɑ ɹ d ˈ i ˈ ɛ m d", "kos'd": "k ˈ A ˈ O ˈ ɛ s t",
     "kosed": "k ˈ A ˈ O ˈ ɛ s t",
     "id'd": "ˈ I d ˈ i d", "ided": "ˈ I d ˈ i d", "id'ing": "ˈ I d ˈ i ɪ ŋ",
+    # plurals of spelled letters the dictionary lacks ("NPCs" is said "N P C's")
+    "i's": "ˈ I z", "r's": "ˈ ɑ ɹ z", "v's": "v ˈ i z", "w's": "d ˈ ʌ b ᵊ l j u z", "z's": "z ˈ i z",
 }
+NOT_ACRONYMS = {"as", "is", "us"}   # capitalized words that look like a letter's plural ("Ts")
 
 
 VOICELESS = {"p", "t", "k", "f", "θ"}
@@ -283,33 +345,55 @@ def derive(word: str, lex: dict[str, str], depth: int = 0) -> str | None:
     return None
 
 
-class Voice:
-    """Text to speech through sherpa-onnx: Kokoro (default), Pocket TTS (Kyutai, most natural:
-    it speaks in the voice of a short reference recording) or Piper (fastest on CPU).
-    `spec` is "kokoro:<voice>" (e.g. kokoro:am_michael), "pocket" (the Kokoro am_michael voice as
-    the reference), "pocket:<wav file>" or "piper:<speaker id>". Kokoro and Piper drop unknown
-    words silently, so those are derived from known ones or spelled out; game words get
-    pronunciations. Pocket TTS reads any word itself."""
+def pocket_reference(voice: str = "") -> Path:
+    """The recording Pocket TTS speaks in: a donated voice by name (MrHat when empty), or a WAV file."""
+    key = (voice or "mrhat").lower()
+    if key in POCKET_VOICES:
+        return ensure(f"pocket-voice-{key}")
+    path = Path(voice).expanduser()
+    if not path.is_file():
+        raise ValueError(f"unknown Pocket TTS voice {voice!r}: use one of "
+                         + ", ".join(v[0] for v in POCKET_VOICES.values()) + ", or the path of a WAV file")
+    return path
 
-    def __init__(self, spec: str = "kokoro:am_michael", speed: float = 1.26, threads: int = 4):
+
+class Voice:
+    """Text to speech through sherpa-onnx: Pocket TTS (Kyutai, the default and most natural: it
+    speaks in the voice of a short recording), Kokoro or Piper (fastest on CPU).
+    `spec` is "pocket" (Pocket TTS english_2026-10 as MrHat, a CC0 donated voice),
+    "pocket:<name>" (MrHat, Greggy, STONE or developer-1), "pocket:<wav file>",
+    "kokoro:<voice>" (e.g. kokoro:am_michael) or "piper:<speaker id>"; None or "" is the default.
+    `speed` applies to Kokoro and Piper; Pocket TTS ignores it (it keeps the pace of the
+    recording). Kokoro and Piper drop unknown words silently, so those are derived from known
+    ones or spelled out; game words get pronunciations. Pocket TTS reads any word itself, but
+    game acronyms are spelled for it (it says KOS as "coss", K O S right)."""
+
+    def __init__(self, spec: str | None = None, speed: float = 1.26, threads: int = 4):
         import sherpa_onnx as so
 
         self.so = so
         self.speed = speed
-        engine, _, voice = spec.partition(":")
+        self.spec = spec or DEFAULT_VOICE
+        engine, _, voice = self.spec.partition(":")
         self.engine = engine
         self.reference = None
         if engine == "pocket":
+            ref = pocket_reference(voice)   # an unknown voice fails before the big download
             d = ensure("pocket")
+            decoder = d / "decoder.int8.onnx" if (d / "decoder.int8.onnx").exists() else d / "decoder.onnx"
             model = so.OfflineTtsModelConfig(
                 pocket=so.OfflineTtsPocketModelConfig(
                     lm_flow=str(d / "lm_flow.int8.onnx"), lm_main=str(d / "lm_main.int8.onnx"),
-                    encoder=str(d / "encoder.onnx"), decoder=str(d / "decoder.int8.onnx"),
+                    encoder=str(d / "encoder.onnx"), decoder=str(decoder),
                     text_conditioner=str(d / "text_conditioner.onnx"), vocab_json=str(d / "vocab.json"),
                     token_scores_json=str(d / "token_scores.json")),
                 num_threads=threads, provider=_provider())
-            self.reference = _read_wav(Path(voice)) if voice else _kokoro_reference()
+            # at the model's 24 kHz, so sherpa-onnx doesn't resample (and log it) for every line
+            self.reference = _resample(*_read_wav(ref), 24000)
             self.sid, lexicons, self.learned = 0, [], None
+        elif engine not in ("kokoro", "piper"):
+            raise ValueError(f"unknown voice {self.spec!r}: use pocket, pocket:<name or wav>, "
+                             "kokoro:<voice> or piper:<speaker id>")
         elif engine == "kokoro":
             d = ensure("kokoro")
             extra = d / "lexicon-gmod-agent.txt"
@@ -360,31 +444,69 @@ class Voice:
         return [name for _, name in sorted(pairs, key=lambda kv: int(kv[0]))]
 
     def normalize(self, text: str) -> str:
+        """The line as the engine should get it: numbers, ordinals and percentages in words,
+        game acronyms spelled, accents and typographic quotes folded to ASCII, and (Kokoro,
+        Piper) every word in the dictionary, derived from known words, or spelled."""
+        text = fold(text)   # I’m -> I'm, José -> Jose, Привет -> Privet
         text = re.sub(r"H\.?U\.?G\.?E\.?(-?249)?", "huge", text, flags=re.I)
-        text = re.sub(r"(\d)\.(\d)", r"\1 point \2", text)   # Sonnet 5.5: "five point five"
-        text = re.sub(r"([a-z])([A-Z]{2,})", r"\1 \2", text)   # ChatGPT: "Chat GPT"
+        text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)            # 1,000 HP
+        text = re.sub(r"(\d)\.(\d)", r"\1 point \2", text)         # Sonnet 5.5: "five point five"
+        text = re.sub(r"(\d)\s*%", r"\1 percent", text).replace("%", " percent ").replace("&", " and ")
+        text = re.sub(r"\b(\d+)(st|nd|rd|th)\b", lambda m: ordinal_words(int(m[1])), text, flags=re.I)
+        text = re.sub(r"([a-z])([A-Z]{2,})", r"\1 \2", text)      # ChatGPT: "Chat GPT"
+        pocket = self.engine == "pocket"
         learned: dict[str, str] = {}
         out = []
-        for tok in re.findall(r"[A-Za-z']+|\d+|[.,!?;:]", text):
-            low = tok.lower()
+        for tok in re.findall(r"'?[A-Za-z]+(?:'[A-Za-z]+)*'?|\d+|[.,!?;:]", text):
+            bare = tok.strip("'")     # 'traitor', players': the quotes aren't part of the word
+            low = bare.lower()
             if tok.isdigit():
                 out.append(number_words(int(tok)))
-            elif tok in ("ID", "IDs"):  # identify (a body), not "id"
-                out.append("I D" + ("s" if tok.endswith("s") else ""))
-            elif self.engine == "pocket" or low in self.words or low.strip("'") in self.words or not tok[0].isalnum():
+            elif bare == "ID":        # identify (a body), not "id"
+                out.append("I D")
+            elif spelled := self._acronym_plural(bare):
+                out.append(spelled)   # NPCs, Ts, GPT's: "N P C's"
+            elif not bare[0].isalnum():
                 out.append(tok)
+            elif pocket:
+                out.append(GAME_WORDS.get(low, bare))
+            elif tok.lower() in self.words:
+                out.append(tok)       # 'em, 'cause: the dictionary has them with the quote
+            elif low in self.words:
+                out.append(bare)
             elif low in GAME_WORDS:
                 out.append(GAME_WORDS[low])
-            elif self.learned is not None and not (tok.isupper() and len(tok) <= 4) and (
+            elif self.learned is not None and not (bare.isupper() and len(bare) <= 4) and (
                     (ph := derive(low, self.lex)) or (ph := self._predict(low))):
                 learned[low] = ph   # someone's, danstorm: built from known words; names: predicted
                 out.append(low)
             else:
-                out.append(" ".join(c for c in tok.upper() if c.isalpha()))  # spell acronyms and gibberish
+                out.append(" ".join(c for c in bare.upper() if c.isalpha()))  # spell acronyms and gibberish
         if learned:
             self._learn(learned)
-        text = " ".join(out)
-        return re.sub(r"\s+([.,!?;:])", r"\1", text)
+        text = re.sub(r"\s+([.,!?;:])", r"\1", " ".join(out)).strip(" ,;:")
+        if pocket and re.search(r"[A-Za-z0-9]", text):
+            # as Pocket TTS's own front end does: a capital first letter and a final stop
+            text = text[0].upper() + text[1:]
+            if text[-1] not in ".!?":
+                text += "."
+        return text
+
+    def _acronym_plural(self, word: str) -> str | None:
+        """Plurals and possessives of acronyms, spelled with the last letter's plural: "NPCs",
+        "GPT's" -> "N P C's", "G P T's"; "Ts" (Traitors) -> "T's". None for other words."""
+        m = re.fullmatch(r"([A-Z]{1,5})('?s)", word)
+        if not m:
+            return None
+        core = m[1]
+        if len(core) == 1 and (word.lower() in NOT_ACRONYMS or word.lower() in self.words):
+            return None   # "Is", "As": a word that starts a sentence
+        if len(core) == 5 and core.lower() in self.words:
+            return None   # "TRAINs" is shouting, not an acronym
+        last = core[-1] + "'s"
+        if self.engine != "pocket" and last.lower() not in self.words:
+            return None
+        return " ".join([*core[:-1], last])
 
     def _predict(self, word: str) -> str | None:
         """Letter-to-sound for words no dictionary has (player names). None if unavailable."""
@@ -413,45 +535,78 @@ class Voice:
         log.info("Learned to say: %s", ", ".join(entries))
 
     def synth(self, text: str) -> tuple[np.ndarray, int]:
+        """Samples (float32 mono) and their rate; no samples (rate 0) when nothing in the line
+        can be spoken (only emoji, say)."""
+        line = self.normalize(text)
+        if not re.search(r"[A-Za-z0-9]", line):
+            return np.zeros(0, np.float32), 0
         g = self.so.GenerationConfig()
         g.sid = self.sid
         g.speed = self.speed
         if self.reference is not None:
             g.reference_audio, g.reference_sample_rate = self.reference
-        a = self.tts.generate(self.normalize(text), g)
+        if self.engine == "pocket":
+            # upstream's default for this model (sherpa-onnx's is 0.7: less steady). `extra` is
+            # handed out as a copy, so the whole dict has to be assigned.
+            g.extra = {"temperature": "0.3"}
+        a = self.tts.generate(line, g)
         return np.asarray(a.samples, np.float32), a.sample_rate
 
 
 def _read_wav(path: Path) -> tuple[np.ndarray, int]:
+    """A PCM WAV file (8, 16, 24 or 32 bit) as float32 mono samples and their rate."""
     import wave
 
-    with wave.open(str(path)) as w:
-        x = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
-        if w.getnchannels() > 1:
-            x = x.reshape(-1, w.getnchannels()).mean(1)
-        return x, w.getframerate()
+    try:
+        with wave.open(str(path)) as w:
+            width, channels, rate = w.getsampwidth(), w.getnchannels(), w.getframerate()
+            raw = w.readframes(w.getnframes())
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"{path}: not a PCM WAV file ({exc})") from None
+    if width == 1:
+        x = (np.frombuffer(raw, np.uint8).astype(np.float32) - 128) / 128
+    elif width == 2:
+        x = np.frombuffer(raw, "<i2").astype(np.float32) / 32768
+    elif width == 3:
+        b = np.frombuffer(raw[: len(raw) // 3 * 3], np.uint8).reshape(-1, 3).astype(np.int32)
+        v = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
+        x = (np.where(v >= 1 << 23, v - (1 << 24), v)).astype(np.float32) / (1 << 23)
+    elif width == 4:
+        x = np.frombuffer(raw, "<i4").astype(np.float32) / 2 ** 31
+    else:
+        raise ValueError(f"{path}: {width * 8}-bit samples are not supported")
+    if channels > 1:
+        x = x[: len(x) // channels * channels].reshape(-1, channels).mean(1)
+    return x, rate
 
 
-def _kokoro_reference(voice: str = "am_michael") -> tuple[np.ndarray, int]:
-    """A few seconds of a Kokoro voice for Pocket TTS to speak in (made once, then cached)."""
-    import wave
+def _resample(x: np.ndarray, rate: int, to: int) -> tuple[np.ndarray, int]:
+    """Band-limited resampling of a short clip through the FFT."""
+    if rate == to or len(x) == 0:
+        return x, rate
+    n = int(round(len(x) * to / rate))
+    spec = np.fft.rfft(x)
+    keep = min(len(spec), n // 2 + 1)
+    y = np.fft.irfft(spec[:keep], n) * (n / len(x))
+    return y.astype(np.float32), to
 
-    path = models_dir() / f"pocket-reference-{voice}.wav"
-    if not path.exists():
-        v = Voice(f"kokoro:{voice}", speed=1.0)
-        parts = []
-        for line in ("Hey everyone, good to see you all here tonight.",
-                     "I'll check the building on the left, and then meet you by the stairs.",
-                     "That was close! Nice shot, by the way."):
-            x, rate = v.synth(line)
-            parts += [x, np.zeros(int(rate * 0.3), np.float32)]
-        audio = np.clip(np.concatenate(parts), -1, 1)
-        with wave.open(str(path), "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(rate)
-            w.writeframes((audio * 32767).astype(np.int16).tobytes())
-    return _read_wav(path)
+
+def load_voice(spec: str | None = None) -> tuple[Voice, str]:
+    """The voice for `spec`, warmed up. A Pocket TTS voice that can't be downloaded or loaded
+    falls back to Kokoro am_michael. Returns (voice, a warning when it fell back, else "")."""
+    spec = spec or DEFAULT_VOICE
+    try:
+        voice = Voice(spec)
+        voice.synth("Ready.")   # warm up (the first run takes most of a second)
+        return voice, ""
+    except Exception as exc:
+        if not spec.startswith("pocket"):
+            raise
+        log.warning("Pocket TTS voice %s unavailable (%s); speaking with %s instead", spec, exc, FALLBACK_VOICE,
+                    exc_info=not isinstance(exc, (OSError, ValueError)))
+        voice = Voice(FALLBACK_VOICE)
+        voice.synth("Ready.")
+        return voice, f"Voice {spec} unavailable ({exc}); speaking with {FALLBACK_VOICE} instead"
 
 
 def _provider() -> str:
@@ -526,8 +681,12 @@ class SpeechSystem:
                     log.warning("voice conversion unavailable: %s", exc)
                     g.events.add("system", f"Voice conversion unavailable: {exc}")
             try:
-                self.voice = Voice(g.cfg.voice)
-                self.voice.synth("Ready.")  # warm up (the GPU's first run takes most of a second)
+                self.voice, warning = load_voice(g.cfg.voice)
+                if warning:
+                    g.events.add("system", warning)
+                focus = getattr(g, "focus", None)
+                if focus is not None and hasattr(focus, "listeners"):
+                    focus.listeners.append(self._on_focus)
                 threading.Thread(target=self._speak_loop, daemon=True, name="tts").start()
             except Exception as exc:
                 self.why_not = str(exc)
@@ -580,15 +739,19 @@ class SpeechSystem:
                 return generic[:1]
         return [("unknown", 0.0)]
 
-    def _wait_for_quiet(self, gap: float = 0.6, max_wait: float = 6.0) -> None:
+    def _wait_for_quiet(self, gap: float = 0.6, max_wait: float = 6.0) -> bool:
         """Don't talk over people: wait until nobody has spoken for `gap` seconds (at most
-        `max_wait`, so constant chatter can't silence us forever)."""
+        `max_wait`, so constant chatter can't silence us forever). Returns whether it got quiet;
+        if not, the line goes out over the chatter and isn't cut off by it (see _speak_loop)."""
         tr = self.transcriber
         if tr is None:
-            return
+            return True
         deadline = time.monotonic() + max_wait
-        while time.monotonic() < deadline and (tr.active or time.monotonic() - tr.last_active < gap):
+        while tr.active or time.monotonic() - tr.last_active < gap:
+            if time.monotonic() >= deadline:
+                return False
             time.sleep(0.05)
+        return True
 
     def _heard(self, text: str, seconds: float) -> None:
         self.game.events.add("heard", text, seconds=round(seconds, 1))
@@ -607,50 +770,116 @@ class SpeechSystem:
         self._q.put((text, team))
         return ahead
 
-    def _speak_loop(self) -> None:
+    TYPING_WAIT = 20.0   # seconds a line waits for text chat to finish typing
+    BARGE_IN_AFTER = 0.4  # seconds into a line before someone talking stops it
+
+    def _typing(self) -> bool:
+        """Text chat is typing (the game's flag, or the input backend's own during chat())."""
         g = self.game
+        return any(ev is not None and ev.is_set()
+                   for ev in (getattr(g, "typing", None), getattr(g.input, "typing", None)))
+
+    def _press_ptt(self, ptt: int) -> None:
+        """Push-to-talk down, but never while chat types (the key would land in the chat box).
+        Pressed as a protected key: chat, `up all` and the hold watchdog leave it alone."""
+        g = self.game
+        guard = getattr(g.input, "typing_guard", None) or contextlib.nullcontext()
+        deadline = time.monotonic() + self.TYPING_WAIT
+        while True:
+            while self._typing():
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"text chat was still typing after {self.TYPING_WAIT:g} s")
+                time.sleep(0.05)
+            g.check_input()
+            with guard:   # chat() sets `typing` under the same guard: no key between check and press
+                if not self._typing():
+                    g.input.press(ptt, protected=True)
+                    return
+
+    def _release_ptt(self, ptt: int) -> None:
+        self.game.input.release(ptt, protected=True)
+
+    def _on_focus(self, focused: bool) -> None:
+        """The game lost focus: let go of push-to-talk at once (it would type into the other
+        window); the line playing stops on its next check."""
+        inp = getattr(self.game, "input", None)
+        if not focused and inp is not None:
+            for code in list(getattr(inp, "protected", ())):
+                inp.release(code, protected=True)
+
+    def _speak_loop(self) -> None:
         while True:
             text, team = self._q.get()
             pause = self.GAP - (time.monotonic() - getattr(self, "_last_end", 0.0))
             if pause > 0:
                 time.sleep(pause)
-            # Traitor voice: holding Shift (+speed) as a Traitor talks to Traitors only.
-            ptt = g.input.code("shift" if team else g.cfg.ptt_key)
             try:
-                samples, rate = self.voice.synth(text)
+                self._speak(text, team)
             except Exception:
-                log.exception("TTS failed")
-                continue
-            if self.rvc is not None and self.rvc.ready:
-                try:
-                    samples, rate = self.rvc.convert(samples, rate)
-                except Exception as exc:
-                    log.warning("voice conversion failed, speaking unconverted: %s", exc)
-
-            self._wait_for_quiet()
-
-            def before():
-                g.check_input()
-                g.check_overlay_now()   # push-to-talk into an open Steam overlay would type there
-                g.input.press(ptt)
-                time.sleep(0.2)  # the voice channel opens a moment after the key goes down
-
-            def after():
-                g.input.release(ptt)
-
-            self.speaking = True
-            try:
-                tr = self.transcriber
-                g.speaker.play(samples, rate, before, after,
-                               interrupt=(lambda: tr.active) if tr is not None else None)
-                cut = " (cut off: someone started talking, so you stopped)" if getattr(g.speaker, "interrupted", False) else ""
-                g.events.add("said", ("(to Traitors) " if team else "") + text + cut)
-            except Exception as exc:
-                g.input.release(ptt)
-                g.events.add("system", f"Could not speak: {exc}")
+                log.exception("speaking failed")
             finally:
                 self.speaking = False
                 self._last_end = time.monotonic()
+
+    def _speak(self, text: str, team: bool) -> None:
+        """Say one line. The event says how it went: "said" only when all of it went out (or
+        "said ... (cut off ...)" with what stopped it), a system event when nothing did."""
+        g = self.game
+        who = "(to Traitors) " if team else ""
+        try:
+            samples, rate = self.voice.synth(text)
+        except Exception as exc:
+            log.exception("TTS failed")
+            g.events.add("system", f"Could not say {text!r}: text-to-speech failed ({exc})")
+            return
+        if len(samples) == 0 or rate <= 0:
+            g.events.add("system", f"Nothing to say in {text!r}: it has no words that can be spoken")
+            return
+        if self.rvc is not None and self.rvc.ready:
+            try:
+                samples, rate = self.rvc.convert(samples, rate)
+            except Exception as exc:
+                log.warning("voice conversion failed, speaking unconverted: %s", exc)
+        # Traitor voice: holding Shift (+speed) as a Traitor talks to Traitors only.
+        ptt = g.input.code("shift" if team else g.cfg.ptt_key)
+        quiet = self._wait_for_quiet()
+        tr = self.transcriber
+        state = {"t0": None, "why": ""}
+
+        def before():
+            g.check_overlay_now()   # push-to-talk into an open Steam overlay would type there
+            self._press_ptt(ptt)
+            time.sleep(0.2)  # the voice channel opens a moment after the key goes down
+            state["t0"] = time.monotonic()
+
+        def after():
+            self._release_ptt(ptt)
+
+        def interrupt() -> bool:
+            if not g.input_allowed():
+                state["why"] = "the game lost focus or input was paused"
+            elif ptt not in getattr(g.input, "protected", (ptt,)):
+                state["why"] = "push-to-talk was released"
+            elif (quiet and tr is not None and tr.active and state["t0"] is not None
+                  and time.monotonic() - state["t0"] > self.BARGE_IN_AFTER):
+                # Someone talks over us: stop, like a person would. Not when the line had to go
+                # out over constant chatter: that would cut every line off at once.
+                state["why"] = "someone started talking, so you stopped"
+            return bool(state["why"])
+
+        self.speaking = True
+        total = len(samples) / rate
+        try:
+            played = g.speaker.play(samples, rate, before, after, interrupt=interrupt)
+        except Exception as exc:
+            self._release_ptt(ptt)
+            g.events.add("system", f"Could not say {who}{text!r}: {exc}")
+            return
+        if getattr(g.speaker, "interrupted", False):
+            g.events.add("said", f"{who}{text} (cut off after {min(played, total):.1f} of {total:.1f} s: "
+                                 f"{state['why'] or 'playback stopped'})")
+        else:
+            g.events.add("said", who + text)
 
     def stop(self) -> None:
         if self.rvc is not None:

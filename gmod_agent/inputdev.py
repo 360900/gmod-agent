@@ -12,6 +12,8 @@ import time
 import evdev
 from evdev import ecodes as e
 
+from .textfold import droppable, fold
+
 MOUSE_BUTTONS = {
     "mouse1": e.BTN_LEFT, "lmb": e.BTN_LEFT,
     "mouse2": e.BTN_RIGHT, "rmb": e.BTN_RIGHT,
@@ -73,6 +75,11 @@ class VirtualInput:
         self.layout = layout
         self.keymap: dict | None = None
         self.held: set[int] = set()
+        # Keys held apart from `held` (push-to-talk while a line plays): release_all() and the
+        # hold watchdog leave them alone; only their owner, or release_all(protected=True), lets go.
+        self.protected: set[int] = set()
+        self.typing = threading.Event()        # set while chat() types into the chat box
+        self.typing_guard = threading.Lock()   # held to check `typing` and press a key atomically
         self.pitch = 0.0  # estimated view pitch, degrees, positive = up
         self.yaw = 0.0  # heading turned since start, degrees (+right); exact: every turn is ours
         self._lock = threading.RLock()
@@ -84,29 +91,39 @@ class VirtualInput:
     def _dev(self, code: int):
         return self.mouse if code in MOUSE_BUTTONS.values() else self.keyboard
 
-    def press(self, code: int) -> None:
+    def press(self, code: int, protected: bool = False) -> None:
         with self._lock:
             dev = self._dev(code)
             dev.write(e.EV_KEY, code, 1)
             dev.syn()
-            self.held.add(code)
+            (self.protected if protected else self.held).add(code)
 
-    def release(self, code: int) -> None:
+    def release(self, code: int, protected: bool = False) -> None:
+        """Let go of a key. A key the other side (protected or not) still holds stays down:
+        Shift for Traitor voice and Shift for walking are the same physical key."""
         with self._lock:
+            mine, other = (self.protected, self.held) if protected else (self.held, self.protected)
+            mine.discard(code)
+            if code in other:
+                return
             dev = self._dev(code)
             dev.write(e.EV_KEY, code, 0)
             dev.syn()
-            self.held.discard(code)
 
     def tap(self, code: int, hold: float = 0.03) -> None:
         self.press(code)
         time.sleep(hold)
         self.release(code)
 
-    def release_all(self) -> None:
+    def release_all(self, protected: bool = False) -> None:
+        """Release every held key; protected ones (push-to-talk) only with protected=True, the
+        safety release when the game loses focus or input is paused."""
         with self._lock:
             for code in list(self.held):
                 self.release(code)
+            if protected:
+                for code in list(self.protected):
+                    self.release(code, protected=True)
 
     def _ensure_keymap(self) -> dict:
         if self.keymap is None:
@@ -131,12 +148,51 @@ class VirtualInput:
                 return hit[0]
         return key_code(n)
 
-    def type_text(self, text: str, delay: float = 0.008) -> None:
-        """Type text using the user's keyboard layout (characters it lacks raise ValueError)."""
-        self._ensure_keymap()
-        missing = sorted({ch for ch in text if ch not in self.keymap and ch != " "})
+    def typeable(self, text: str) -> str:
+        """The text as it can be typed with the user's layout: typographic quotes, dashes and
+        accented letters it lacks become ASCII, emoji are left out. Letters that still can't be
+        typed raise ValueError (before anything is typed)."""
+        km = self._ensure_keymap()
+
+        def ok(ch: str) -> bool:
+            return ch == " " or ch in km
+
+        text = "".join(ch for ch in fold(text, ok) if ok(ch) or not droppable(ch))
+        missing = sorted({ch for ch in text if not ok(ch)})
         if missing:
             raise ValueError(f"cannot type {''.join(missing)!r} with this keyboard layout")
+        return text
+
+    def chat(self, open_code: int, text: str, delay: float = 0.008) -> str:
+        """Open the chat box with `open_code`, type the message and send it. The text is
+        checked first, so nothing opens when it can't be typed; a failure while typing closes
+        the box with Esc. `typing` is set meanwhile (push-to-talk waits for it). Returns the
+        text as typed."""
+        text = self.typeable(text).strip()
+        if not text:
+            raise ValueError("nothing to type")
+        with self.typing_guard:
+            self.typing.set()
+        try:
+            self.tap(open_code, 0.04)
+            time.sleep(0.15)
+            self.type_text(text, delay)
+            time.sleep(0.05)
+            self.tap(e.KEY_ENTER, 0.04)
+        except BaseException:
+            try:
+                self.tap(e.KEY_ESC, 0.04)
+            except Exception:
+                pass
+            raise
+        finally:
+            self.typing.clear()
+        return text
+
+    def type_text(self, text: str, delay: float = 0.008) -> None:
+        """Type text using the user's keyboard layout (see typeable: letters it lacks raise
+        ValueError before anything is typed)."""
+        text = self.typeable(text)
         mod_keys = {"shift": e.KEY_LEFTSHIFT, "altgr": e.KEY_RIGHTALT}
         for ch in text:
             code, mods = (e.KEY_SPACE, ()) if ch == " " else self.keymap[ch]
@@ -221,7 +277,7 @@ class VirtualInput:
 
     def close(self) -> None:
         try:
-            self.release_all()
+            self.release_all(protected=True)
         finally:
             self.mouse.close()
             self.keyboard.close()

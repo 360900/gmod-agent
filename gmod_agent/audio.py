@@ -18,8 +18,10 @@ import itertools
 import json
 import logging
 import math
+import os
 import queue
 import re
+import select
 import subprocess
 import threading
 import time
@@ -119,7 +121,7 @@ class LinkKeeper(threading.Thread):
                         pair = (gp, op) if game_dir == "out" else (op, gp)
                         count += 1
                         if pair not in links:
-                            subprocess.run(["pw-link", str(pair[0]), str(pair[1])], capture_output=True, timeout=3)
+                            self._pw_link(str(pair[0]), str(pair[1]))
             self.by_app[(our_name, (app or self.app).pattern)] = count - counts.get(our_name, 0)
             counts[our_name] = count
         self.status.update(counts)
@@ -158,13 +160,29 @@ class LinkKeeper(threading.Thread):
                         for ch, in_port in _ports_of(ports, sink, "in").items():
                             linked = (out_port, in_port) in links
                             if sink == target and ch in ("FL", "FR", "MONO") and not linked:
-                                subprocess.run(["pw-link", str(out_port), str(in_port)], capture_output=True, timeout=3)
+                                self._pw_link(str(out_port), str(in_port))
                             elif sink != target and linked:
-                                subprocess.run(["pw-link", "-d", str(out_port), str(in_port)], capture_output=True, timeout=3)
+                                self._pw_link("-d", str(out_port), str(in_port))
+
+    def _pw_link(self, *args: str) -> bool:
+        """One pw-link call. Failures (a busy PipeWire timing out, pw-link missing) are logged,
+        and the next sync tries again."""
+        try:
+            subprocess.run(["pw-link", *args], capture_output=True, timeout=3)
+            return True
+        except (subprocess.SubprocessError, OSError) as exc:
+            now = time.monotonic()
+            if now - getattr(self, "_warned", 0.0) > 30:   # at most one warning per 30 s
+                self._warned = now
+                log.warning("pw-link %s failed: %s", " ".join(args), exc)
+            return False
 
     def run(self) -> None:
         while not self._stop.is_set():
-            self.sync()
+            try:
+                self.sync()
+            except Exception:   # never let one bad sync end the thread: links would never heal
+                log.exception("audio link sync failed")
             self._stop.wait(self.interval)
 
     def stop(self) -> None:
@@ -368,34 +386,71 @@ class Listener:
 
     NODE = "gmod-agent-listen"
 
+    RETRY = 3.0   # seconds before pw-record is started again after it exits
+
     def __init__(self, analyzer: Analyzer, links: LinkKeeper):
         self.analyzer = analyzer
         links.add(self.NODE, "Stream/Output/Audio", "out")
         self.proc: subprocess.Popen | None = None
+        self.restarts = 0
+        self._stop = threading.Event()
 
-    def start(self) -> None:
-        self.proc = subprocess.Popen(
+    def _spawn(self) -> subprocess.Popen:
+        return subprocess.Popen(
             ["pw-record", "--raw", "--format", "f32", "--rate", str(RATE), "--channels", "2",
              "--latency", "10ms", "-P",
              f'{{ node.name = "{self.NODE}" node.description = "gmod-agent listening" '
              f'node.autoconnect = false media.role = "Communication" }}', "-"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
         )
+
+    def start(self) -> None:
+        self.proc = self._spawn()
         threading.Thread(target=self._read, daemon=True, name="audio-read").start()
 
     def _read(self) -> None:
+        """Feed the analyzer; if pw-record exits (PipeWire restarted, the process was killed),
+        start it again. LinkKeeper links the new node to the game on its next sync."""
         chunk = HOP * 2 * 4
-        while self.proc and self.proc.poll() is None:
-            data = self.proc.stdout.read(chunk)
-            if not data:
+        while not self._stop.is_set():
+            proc = self.proc
+            if proc is not None:
+                self._pump(proc, chunk)
+            if self._stop.is_set():
                 break
-            block = np.frombuffer(data[: len(data) // 8 * 8], np.float32).reshape(-1, 2)
+            code = None
+            if proc is not None:
+                try:
+                    code = proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:   # its output closed but it lives on: replace it
+                    proc.kill()
+            log.warning("pw-record stopped (exit code %s); listening again in %.0f s", code, self.RETRY)
+            if self._stop.wait(self.RETRY):
+                break
+            try:
+                self.proc = self._spawn()
+                self.restarts += 1
+            except OSError as exc:
+                self.proc = None
+                log.warning("could not start pw-record: %s", exc)
+
+    def _pump(self, proc: subprocess.Popen, chunk: int) -> None:
+        rest = b""
+        while not self._stop.is_set():
+            data = proc.stdout.read(chunk)
+            if not data:
+                return
+            data = rest + data
+            n = len(data) // 8 * 8
+            rest = data[n:]
+            block = np.frombuffer(data[:n], np.float32).reshape(-1, 2)
             try:
                 self.analyzer.feed(block)
             except Exception:
                 log.exception("audio analysis failed")
 
     def stop(self) -> None:
+        self._stop.set()
         if self.proc:
             self.proc.terminate()
             self.proc = None
@@ -416,54 +471,112 @@ class Speaker:
             links.add_monitor(self.NODE)
         self.links = links
         self.proc: subprocess.Popen | None = None
+        self.restarts = 0
+        self.interrupted = False
         self._lock = threading.Lock()
 
-    def start(self) -> None:
-        self.proc = subprocess.Popen(
+    STALL = 2.0   # seconds pw-cat may take no audio before the line is given up
+
+    def _spawn(self) -> subprocess.Popen:
+        proc = subprocess.Popen(
             ["pw-cat", "--playback", "--raw", "--format", "f32", "--rate", str(self.rate), "--channels", "1",
              "--latency", "20ms", "-P",
              f'{{ node.name = "{self.NODE}" node.description = "gmod-agent voice" node.autoconnect = false }}',
              "-"],
             stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
         )
+        os.set_blocking(proc.stdin.fileno(), False)   # writes wait with a deadline, see _write
+        return proc
+
+    def start(self) -> None:
+        self.proc = self._spawn()
+
+    def _restart(self, why: str) -> None:
+        """A fresh pw-cat: after it exited, or when it stopped taking audio (a stalled one still
+        holds the rest of the line and would play it later, out of turn)."""
+        log.warning("voice output: %s; restarting pw-cat", why)
+        old, self.proc = self.proc, None
+        if old is not None:
+            try:
+                old.kill()
+            except OSError:
+                pass
+        self.proc = self._spawn()
+        self.restarts += 1
+
+    def _write(self, data: bytes) -> None:
+        """Write everything, waiting while the pipe is full. A playback node that PipeWire
+        doesn't schedule (no links) stops reading; after STALL seconds without progress this
+        raises TimeoutError instead of blocking forever with push-to-talk held."""
+        stdin = self.proc.stdin
+        try:
+            fd = stdin.fileno()
+        except (AttributeError, OSError, ValueError):   # not a real pipe (tests)
+            stdin.write(data)
+            return
+        view, progress = memoryview(data), time.monotonic()
+        while view:
+            try:
+                n = os.write(fd, view)
+            except BlockingIOError:
+                n = 0
+            if n:
+                view, progress = view[n:], time.monotonic()
+                continue
+            if time.monotonic() - progress > self.STALL:
+                raise TimeoutError(f"the voice output took no audio for {self.STALL:g} s")
+            select.select([], [fd], [], 0.05)
 
     def play(self, samples: np.ndarray, rate: int, before: Callable[[], None] | None = None,
              after: Callable[[], None] | None = None, interrupt: Callable[[], bool] | None = None) -> float:
-        """Play samples (float32 mono) and block until done, or until `interrupt` says someone
-        else started talking (checked every 0.1 s after the first 0.4 s). Returns seconds played;
-        `interrupted` says whether it was cut off."""
+        """Play samples (float32 mono) and block until done, or until `interrupt` returns true
+        (checked about every 0.1 s). Returns seconds played; `interrupted` says whether it was
+        cut off. `after` runs however playback ends."""
         self.interrupted = False
+        if len(samples) == 0 or rate <= 0:
+            return 0.0
         if rate != self.rate:
             n = int(len(samples) * self.rate / rate)
             samples = np.interp(np.linspace(0, len(samples) - 1, n), np.arange(len(samples)), samples)
         samples = np.clip(samples, -1, 1).astype(np.float32)
         with self._lock:
-            if before:
-                before()
-            # Push-to-talk is down: Steam opens its microphone stream now. Link it before speaking.
-            if not self.links.link_now(self.NODE, STEAM_APP, timeout=1.0):
-                log.info("No Steam microphone stream appeared; the voice goes only to the game's own input")
-            t0 = time.monotonic()
-            pad = np.zeros(int(self.rate * 0.05), np.float32)
-            data = np.concatenate([pad, samples, pad]).tobytes()
-            step = self.rate // 10 * 4
-            written = 0
-            for k in range(0, len(data), step):
-                if interrupt is not None and time.monotonic() - t0 > 0.4 and interrupt():
-                    self.interrupted = True   # someone talks over us: stop, like a person would
-                    break
-                self.proc.stdin.write(data[k:k + step])
-                written = k + step
-                # pace roughly at real time so push-to-talk timing is right
-                ahead = (k + step) / 4 / self.rate - (time.monotonic() - t0)
-                if ahead > 0.25:
-                    time.sleep(ahead - 0.25)
-            dur = min(len(data), written) / 4 / self.rate
-            left = dur - (time.monotonic() - t0) + 0.15
-            if left > 0:
-                time.sleep(left)
-            if after:
-                after()
+            if self.proc is None or (self.proc.poll() is not None):
+                self._restart(f"pw-cat exited (code {self.proc.poll() if self.proc else None})")
+            try:
+                if before:
+                    before()
+                # Push-to-talk is down: Steam opens its microphone stream now. Link it before speaking.
+                if not self.links.link_now(self.NODE, STEAM_APP, timeout=1.0):
+                    log.info("No Steam microphone stream appeared; the voice goes only to the game's own input")
+                if getattr(self.links, "status", {}).get(self.NODE) == 0:
+                    raise RuntimeError("the voice isn't connected: neither the game nor Steam has a "
+                                       "microphone stream open (is push-to-talk bound to +voicerecord?)")
+                t0 = time.monotonic()
+                pad = np.zeros(int(self.rate * 0.05), np.float32)
+                data = np.concatenate([pad, samples, pad]).tobytes()
+                step = self.rate // 10 * 4
+                written = 0
+                for k in range(0, len(data), step):
+                    if interrupt is not None and interrupt():
+                        self.interrupted = True   # someone talks over us: stop, like a person would
+                        break
+                    try:
+                        self._write(data[k:k + step])
+                    except (TimeoutError, OSError) as exc:   # stalled, or pw-cat died (BrokenPipe)
+                        self._restart(str(exc))
+                        raise RuntimeError(f"voice output failed after {written / 4 / self.rate:.1f} s: {exc}") from exc
+                    written = k + step
+                    # pace roughly at real time so push-to-talk timing is right
+                    ahead = (k + step) / 4 / self.rate - (time.monotonic() - t0)
+                    if ahead > 0.25:
+                        time.sleep(ahead - 0.25)
+                dur = min(len(data), written) / 4 / self.rate
+                left = dur - (time.monotonic() - t0) + 0.15
+                if left > 0:
+                    time.sleep(left)
+            finally:
+                if after:
+                    after()
         return dur
 
     def stop(self) -> None:

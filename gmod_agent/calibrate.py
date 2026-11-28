@@ -134,7 +134,9 @@ def run(game, log=print) -> dict:
             cal["yaw_scale"] = cal.get("yaw_scale", 1.0) * scale
             res["saved"].append("yaw")
     if yaw_minus:
-        true_step = 8 / cal.get("yaw_scale", 1.0) if "yaw" in res["saved"] else 8
+        # The probe was turned with the calibration of this run's start applied, so its true
+        # size is 8° over this run's correction alone, not over the new cumulative scale.
+        true_step = 8 / res["yaw_scale"] if "yaw" in res["saved"] else 8
         res["fov_check"] = (probe[0] - yaw_minus[0]) / 2 / true_step
     if pitch_up and pitch_down:
         up, down = pitch_up[0], -pitch_down[0]

@@ -71,17 +71,29 @@ class _Portal:
         sub = self.bus.signal_subscribe(
             PORTAL_BUS, REQUEST_IFACE, "Response", path, None, Gio.DBusSignalFlags.NO_MATCH_RULE, on_response
         )
+        # iteration(True) sleeps until a source in this context fires; without a timer of its
+        # own, a portal that never answers would block it forever.
+        timer = GLib.timeout_source_new(max(1, int(timeout * 1000)))
+        timed_out = threading.Event()
+
+        def on_timeout(*_):
+            timed_out.set()
+            return GLib.SOURCE_REMOVE
+
+        timer.set_callback(on_timeout)
+        timer.attach(self.context)
         try:
             self.bus.call_sync(
                 PORTAL_BUS, PORTAL_PATH, SCREENCAST_IFACE, method, args_builder(token),
                 None, Gio.DBusCallFlags.NONE, -1, None,
             )
-            deadline = time.monotonic() + timeout
             while not done.is_set():
-                if time.monotonic() > deadline:
-                    raise PortalError(f"{method}: timed out waiting for the portal")
+                if timed_out.is_set():
+                    raise PortalError(f"{method}: timed out after {timeout:g} s waiting for the portal "
+                                      "(was the screen-share dialog answered?)")
                 self.context.iteration(True)
         finally:
+            timer.destroy()
             self.bus.signal_unsubscribe(sub)
         if result["code"] != 0:
             reason = {1: "cancelled by the user", 2: "failed"}.get(result["code"], f"code {result['code']}")
