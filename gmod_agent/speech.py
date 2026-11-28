@@ -362,6 +362,7 @@ class Voice:
     def normalize(self, text: str) -> str:
         text = re.sub(r"H\.?U\.?G\.?E\.?(-?249)?", "huge", text, flags=re.I)
         text = re.sub(r"(\d)\.(\d)", r"\1 point \2", text)   # Sonnet 5.5: "five point five"
+        text = re.sub(r"([a-z])([A-Z]{2,})", r"\1 \2", text)   # ChatGPT: "Chat GPT"
         learned: dict[str, str] = {}
         out = []
         for tok in re.findall(r"[A-Za-z']+|\d+|[.,!?;:]", text):
@@ -374,8 +375,9 @@ class Voice:
                 out.append(tok)
             elif low in GAME_WORDS:
                 out.append(GAME_WORDS[low])
-            elif self.learned is not None and not (tok.isupper() and len(tok) <= 4) and (ph := derive(low, self.lex)):
-                learned[low] = ph   # someone's, explosions, danstorm: built from known words
+            elif self.learned is not None and not (tok.isupper() and len(tok) <= 4) and (
+                    (ph := derive(low, self.lex)) or (ph := self._predict(low))):
+                learned[low] = ph   # someone's, danstorm: built from known words; names: predicted
                 out.append(low)
             else:
                 out.append(" ".join(c for c in tok.upper() if c.isalpha()))  # spell acronyms and gibberish
@@ -383,6 +385,20 @@ class Voice:
             self._learn(learned)
         text = " ".join(out)
         return re.sub(r"\s+([.,!?;:])", r"\1", text)
+
+    def _predict(self, word: str) -> str | None:
+        """Letter-to-sound for words no dictionary has (player names). None if unavailable."""
+        if not re.fullmatch(r"[a-z]{2,}", word.strip("'")):
+            return None
+        if getattr(self, "_g2p", None) is None:
+            try:
+                from .g2p import G2P
+
+                self._g2p = G2P()
+            except Exception as exc:
+                log.warning("letter-to-sound unavailable, spelling unknown words: %s", exc)
+                self._g2p = False
+        return self._g2p.kokoro(word.strip("'")) if self._g2p else None
 
     def _learn(self, entries: dict[str, str]) -> None:
         """Add derived words to the learned lexicon and reload the engine (~0.7 s, once per word)."""

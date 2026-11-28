@@ -976,6 +976,27 @@ class DeadTest(unittest.TestCase):
         self.assertIn("you're dead", anyio.run(run))
 
 
+class LetterToSoundTest(unittest.TestCase):
+    def test_reads_unseen_names(self):
+        from gmod_agent import g2p
+
+        try:
+            model = g2p.G2P()
+        except Exception as exc:   # no network on first run
+            self.skipTest(f"letter-to-sound weights unavailable: {exc}")
+        self.assertEqual(model.arpabet("saffy"), ["S", "AE1", "F", "IY0"])
+        self.assertEqual(model.kokoro("loidis"), "l ˈ Y d ɪ s")
+        from gmod_agent.speech import Voice
+
+        v = Voice.__new__(Voice)
+        v.lex, v.words, v.engine, v._g2p = {}, {"hey"}, "kokoro", model
+        v.learned = "unused"
+        added = {}
+        v._learn = added.update
+        self.assertEqual(v.normalize("hey Loidis, ChatGPT"), "hey loidis, chat G P T")
+        self.assertIn("loidis", added)
+
+
 class TurnTakingTest(unittest.TestCase):
     def test_waits_for_others_to_finish(self):
         from gmod_agent.speech import SpeechSystem
