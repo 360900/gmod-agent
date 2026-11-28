@@ -117,6 +117,12 @@ background after the call returns, until you change them, so you never stand sti
                             toward the ledge while doing it). Never in a fight: the server bans it
   shoot [ms] [every_ms]     fire for ms (default 1500, max 4000): hold the trigger, or tap every every_ms
                             for semi-automatic guns (pistol ~380, deagle ~600, rifle ~1500)
+  attack <x> <y> [ms] [every_ms]   shoot the player at pixel (x,y) of the LAST image: a fast local
+                            loop keeps aiming at them and fires while they're under the crosshair
+                            (default 3000, max 8000 ms; every_ms for semi-automatic guns). It stops
+                            when they're lost and holds fire if another player gets in the way
+  track <x> <y> [ms]        follow that player with the crosshair without shooting
+  stoptrack                 stop attack/track (aim, aimat, goto and stop end it too)
   stopshoot / stop          stop firing / stop firing and moving
   aim <yaw> [pitch] [ms]    turn by degrees (+yaw right, +pitch up); ms>0 = smooth turn
   aimat <x> <y> [ms]        put pixel (x,y) of the LAST image under the crosshair
@@ -160,6 +166,8 @@ class Game:
         self.model_proj: view.Projection | None = None
         self.model_pitch = 0.0
         self.turned_since = [0.0, 0.0]
+        self.turn_log: deque = deque(maxlen=400)   # (time, yaw, pitch) of every turn, for the tracker
+        self.tracker = None
         self.model_markers: list[dict] = []
         self._cvars: dict[str, str] = {}
         self.fast_switch: bool | None = None   # ttt_weaponswitcher_fast; None = game config unknown
@@ -213,6 +221,10 @@ class Game:
 
         self.depth = DepthSense(self)
         self.depth.start()
+        from .track import Tracker
+
+        self.tracker = Tracker(self)
+        self.tracker.start()
         speech.attach(self)
         threading.Thread(target=self._watchdog, daemon=True, name="watchdog").start()
         self.events.add("system", f"Started: {self.capture.width}x{self.capture.height}, "
@@ -262,6 +274,8 @@ class Game:
     def stop(self) -> None:
         if getattr(self, "depth", None):
             self.depth.stop()
+        if self.tracker:
+            self.tracker.detector.stop()
         if getattr(self, "overlay_proc", None):
             from . import overlay
 
@@ -373,7 +387,22 @@ class Game:
         y, p = self.input.turn(yaw, pitch, ms / 1000)
         self.turned_since[0] += y
         self.turned_since[1] += p
+        self.turn_log.append((time.monotonic(), y, p))
         return y, p
+
+    def _engage(self, a: list[str], fire: bool) -> str:
+        """attack/track: hand the player at pixel (x, y) of the last image to the tracker."""
+        if self.tracker is None:
+            raise ValueError("tracking is unavailable")
+        x, y = float(a[0]), float(a[1])
+        ms = max(300.0, min(float(a[2]) if len(a) > 2 else 3000.0, 8000.0))
+        every = float(a[3]) if len(a) > 3 else 0.0
+        ty, tp = self._pixel_turn(x, y)   # from the current view, corrected for turns since the image
+        w, h = self.capture.width or 1920, self.capture.height or 1080
+        proj = view.Projection(self.fov, w, h)
+        self.tracker.engage(proj.yaw_to_x(ty), proj.pitch_to_y(tp), fire, ms, every)
+        what = "attacking" if fire else "tracking"
+        return f"{what} the player at {x:g},{y:g} for up to {ms:g} ms (a fast loop aims; check the events)"
 
     # observation --------------------------------------------------------------------
     def snapshot(self, after: float | None = None, record: bool = True) -> tuple[bytes, view.Projection]:
@@ -402,6 +431,8 @@ class Game:
         parts.append(f"walking {'+'.join(walking)}" if walking else "standing")
         if hasattr(self, "body") and self.body.shooting:
             parts.append("SHOOTING")
+        if self.tracker and (tracking := self.tracker.text()):
+            parts.append(tracking)
         parts.append(f"pitch {self.input.pitch:+.0f}°")
         if getattr(self, "depth", None) and (space := self.depth.text()):
             parts.append(space)
@@ -511,6 +542,15 @@ class Game:
             ms, every = f(0, 1500.0), f(1, 0.0)
             self.body.shoot(ms, every)
             return f"shooting for {min(ms, 4000):g} ms" + (f", every {every:g} ms" if every else "")
+        if op in ("attack", "track"):
+            return self._engage(a, op == "attack")
+        if op == "stoptrack":
+            self.tracker and self.tracker.stop()
+            return "stopped tracking"
+        if op in ("aim", "aimat", "goto", "sweep", "level", "stop") and self.tracker and self.tracker.active:
+            self.tracker.stop()   # the model aims by hand now
+        if op == "stopshoot" and self.tracker and self.tracker.active:
+            self.tracker.hold_fire()
         if op == "stopshoot":
             self.body.stop_shoot()
             return "stopped shooting"

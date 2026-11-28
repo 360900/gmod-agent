@@ -674,6 +674,136 @@ class WindowsAudioTest(unittest.TestCase):
         self.assertEqual(got[0], (audio_win.HOP, 2))
 
 
+class TrackerTest(unittest.TestCase):
+    """The attack loop against a simulated player: a fake detector reports where the player is
+    for the current view, and the game draws their name under the crosshair when aimed at."""
+
+    W, H = 2560, 1440
+
+    def world(self, g, target_yaw, names):
+        from PIL import ImageDraw, ImageFont
+
+        proj = view.Projection(100, self.W, self.H)
+        test = self
+
+        def rel():
+            return target_yaw[0] - sum(t[0] for t in g.input.turns)
+
+        class Cap:
+            width, height, frame_age = test.W, test.H, 0.0
+
+            def frame(self, after=None, timeout=1.0):
+                img = Image.new("RGB", (test.W, test.H), (200, 200, 190))
+                x = proj.yaw_to_x(rel())
+                if abs(x - test.W / 2) < 60:   # the crosshair is on them: TTT shows the name
+                    d = ImageDraw.Draw(img)
+                    font = ImageFont.load_default(size=24)
+                    tw = d.textlength(names[0], font=font)
+                    d.text((test.W / 2 - tw / 2 + 1, test.H / 2 + 31), names[0], fill=(0, 0, 0), font=font)
+                    d.text((test.W / 2 - tw / 2, test.H / 2 + 30), names[0], fill=(255, 255, 255), font=font)
+                return img
+
+        class Det:
+            available = True
+
+            def detect(self, frame, region):
+                x = proj.yaw_to_x(rel())
+                b = (x - 60, 620.0, x + 60, 920.0, 0.9)
+                cx = (b[0] + b[2]) / 2
+                return [b] if region[0] <= cx <= region[2] else []
+
+        g.capture = Cap()
+        g.fov = 100
+        return Det()
+
+    def run_ticks(self, tr, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and tr.target is not None:
+            tr.tick(tr.game.capture.frame(), time.monotonic())
+            time.sleep(1 / 30)
+
+    def test_attack_aims_like_a_person_and_checks_the_name(self):
+        from gmod_agent.track import Tracker
+
+        g = make_game()
+        target_yaw, names = [12.0], ["Bob"]
+        tr = Tracker(g, detector=self.world(g, target_yaw, names))
+        g.tracker = tr
+        g.snapshot()
+        x = g.model_proj.yaw_to_x(12.0)
+        lines, _ = g.run_commands(f"attack {x} {g.model_proj.height / 2} 5000")
+        self.assertIn("attacking", lines[0])
+        mouse1 = g.input.code("mouse1")
+        t0 = time.monotonic()
+        first_turn = None
+        while time.monotonic() - t0 < 1.5:
+            tr.tick(g.capture.frame(), time.monotonic())
+            if first_turn is None and g.input.turns:
+                first_turn = time.monotonic() - t0
+            if mouse1 in g.input.held:
+                break
+            time.sleep(1 / 30)
+        self.assertGreater(first_turn, 0.15)              # a reaction delay, no instant snap
+        self.assertIn(mouse1, g.input.held)               # fires once on them with their name showing
+        self.assertTrue(any("name noted" in e.text for e in g.events.since(0)))
+        self.assertLess(abs(12.0 - sum(t[0] for t in g.input.turns)), 2.5)
+        names[0] = "Eve"                                   # someone else steps under the crosshair
+        tr.tick(g.capture.frame(), time.monotonic())
+        self.assertNotIn(mouse1, g.input.held)
+        self.assertTrue(any("different name" in e.text for e in g.events.since(0)))
+        g.run_commands("aim 5")                            # aiming by hand ends the attack
+        self.assertFalse(tr.active)
+
+    def test_flick_is_not_perfect(self):
+        from gmod_agent.track import Tracker
+
+        misses = []
+        for _ in range(6):
+            g = make_game()
+            tr = Tracker(g, detector=self.world(g, [20.0], ["Bob"]))
+            g.tracker = tr
+            g.snapshot()
+            g.run_commands(f"track {g.model_proj.yaw_to_x(20.0)} {g.model_proj.height / 2}")
+            tr.target.react_at = 0
+            tr.tick(g.capture.frame(), time.monotonic())
+            misses.append(abs(20.0 - sum(t[0] for t in g.input.turns)))
+        self.assertTrue(all(m > 0.05 for m in misses), misses)    # never pixel-perfect
+        self.assertTrue(all(m < 6 for m in misses), misses)       # but in the right area
+
+    def test_never_switches_to_someone_else(self):
+        from gmod_agent.track import Tracker
+
+        pb = (1000.0, 600.0, 1100.0, 900.0)
+        far = [(1500.0, 600.0, 1600.0, 900.0, 0.9)]
+        self.assertEqual(Tracker.associate(far, pb, locked=True), (None, False))
+        close = [(1010.0, 600.0, 1110.0, 900.0, 0.9), (1040.0, 610.0, 1140.0, 910.0, 0.9)]
+        best, ambiguous = Tracker.associate(close, pb, locked=True)
+        self.assertEqual(best, close[0])
+        self.assertTrue(ambiguous)
+
+    def test_name_masks(self):
+        from PIL import ImageDraw, ImageFont
+
+        from gmod_agent.track import name_mask, same_name
+
+        def shot(name, bg=(230, 230, 230)):
+            img = Image.new("RGB", (self.W, self.H), bg)
+            if name:
+                d = ImageDraw.Draw(img)
+                font = ImageFont.load_default(size=24)
+                tw = d.textlength(name, font=font)
+                d.text((self.W / 2 - tw / 2 + 1, self.H / 2 + 31), name, fill=(0, 0, 0), font=font)
+                d.text((self.W / 2 - tw / 2, self.H / 2 + 30), name, fill=(255, 255, 255), font=font)
+            return img
+
+        self.assertIsNone(name_mask(shot("")))
+        self.assertIsNone(name_mask(shot("", bg=(255, 255, 255))))   # a white wall is no name
+        bob = name_mask(shot("Bob"))
+        self.assertTrue(same_name(bob, name_mask(shot("Bob", bg=(90, 60, 40)))))
+        for other in ("Eve", "Rob", "Bobby", "tar"):
+            self.assertFalse(same_name(bob, name_mask(shot(other))), other)
+
+
 class DepthTest(unittest.TestCase):
     def test_sectors_and_labels(self):
         from gmod_agent.depth import WALL, label, sectors
