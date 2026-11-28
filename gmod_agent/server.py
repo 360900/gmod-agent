@@ -491,7 +491,9 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             "space": game.depth.text().removeprefix("space: ") if getattr(game, "depth", None) else "",
             "last_call_ago": round(now - game.last_call, 1),
             "links": game.links.status if game.links else {},
-            "capture_fps_age": round(game.capture.frame_age, 3),
+            # no frame yet (Windows: the game isn't in front) is infinite age, which JSON can't carry
+            "capture_fps_age": (round(game.capture.frame_age, 3)
+                                if game.capture.frame_age != float("inf") else None),
         })
 
     @mcp.custom_route("/api/events", methods=["GET"])
