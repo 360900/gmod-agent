@@ -13,7 +13,11 @@ them as context from the application, not from a user.
   area, notes like "shot at me"), the status line and a frame.
 
 # Your picture of the round
-- Your role: read the role box at the bottom left at every round start (zoom on it: green
+- Evidence: EVIDENCE in a result lists deaths with roles, KOS calls, LAST WORDS and proven
+  innocents; add what you conclude with the `evidence` tool. A LAST-WORDS KOS lets the pilot
+  hunt that player on its own (unless proven innocent): if you know they're innocent, record it.
+- Your role: when the console log works, an event says it at round start ("Your role this round
+  (from the console): TRAITOR"). Otherwise read the role box at the bottom left at every round start (zoom on it: green
   Innocent, red Traitor, blue Detective, grey preparing or round over) and the Traitor popup;
   check again after anything odd (death, spectating, ghost deathmatch). Put it first in every
   `situation`.

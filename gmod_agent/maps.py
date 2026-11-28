@@ -5,6 +5,7 @@ which one is loaded. The exact eye positions from cl_showpos say it: an eye posi
 open space inside the world, with a floor under the feet, and a trail of them fits only one map.
 So this collects positions while playing, asks world.mapid which map they fit, and loads that
 map's navigation (world.mapnav: built in a background thread on first sight, then cached).
+With the console log (-condebug, conlog.py) the game names the map outright, and that wins.
 
 Until a map is identified with confidence, `nav` is None and `move` falls back to steering by
 the depth reading: an uncertain match never becomes hard collision truth. After that every
@@ -65,6 +66,34 @@ class MapManager:
             return
         if self.state in ("unknown", "failed") and len(self.samples) >= MIN_SAMPLES and not self._busy.locked():
             threading.Thread(target=self._identify, daemon=True, name="map-identify").start()
+
+    def set_name(self, name: str) -> None:
+        """The console named the map: load it, no guessing (in a background thread)."""
+        if not name or name == self.name and self.state in ("loading", "ready"):
+            return
+        if self.nav is not None:
+            self.forget("the map changed")
+
+        def run():
+            with self._busy:
+                try:
+                    self._load(name)
+                except Exception as exc:
+                    log.exception("map load")
+                    self.state, self.detail = "failed", str(exc)
+
+        threading.Thread(target=run, daemon=True, name="map-load").start()
+
+    def remember_place(self, name: str, feet) -> None:
+        """A place the model marked, kept for this map across rounds and restarts."""
+        st = self._state()
+        places = st.setdefault("places", {}).setdefault(self.name or "?", {})
+        places[name] = [round(float(v), 1) for v in feet]
+        self._save(st)
+
+    def _restore_places(self, name: str) -> None:
+        for label, p in self._state().get("places", {}).get(name, {}).items():
+            self.game.world.add("thing", tuple(p), name=label)
 
     def forget(self, why: str) -> None:
         """Map change or a match that stopped fitting: identify again from fresh samples."""
@@ -129,6 +158,7 @@ class MapManager:
             return
         self.nav, self.state, self.detail = nav, "ready", ""
         self._remember(name)
+        self._restore_places(name)
         self.game.events.add("system", f"Map {name} ready ({time.monotonic() - t0:.1f} s): goto plans paths "
                                        "on the map, around walls, lava and deadly drops")
 
@@ -138,10 +168,15 @@ class MapManager:
     def _remember(self, name: str) -> None:
         st = self._state()
         st["last_map"] = name
-        try:
-            from .winutil import state_dir
-            import json
+        self._save(st)
 
+    @staticmethod
+    def _save(st: dict) -> None:
+        import json
+
+        from .winutil import state_dir
+
+        try:
             (state_dir() / "maps.json").write_text(json.dumps(st))
         except OSError:
             pass

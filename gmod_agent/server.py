@@ -47,9 +47,10 @@ INSTRUCTIONS = {
 
 
 ROLE_TOOLS = {
-    "solo": {"look", "act", "zoom", "wait_for", "say", "chat", "remember", "guide", "focus_game", "wait_for_focus"},
-    "pilot": {"look", "act", "zoom", "wait_for", "guide", "focus_game", "wait_for_focus"},
-    "strategist": {"look", "zoom", "wait_for", "remember", "guide", "set_orders", "wait_for_focus"},
+    "solo": {"look", "act", "zoom", "wait_for", "say", "chat", "remember", "guide", "focus_game", "wait_for_focus",
+             "evidence"},
+    "pilot": {"look", "act", "zoom", "wait_for", "guide", "focus_game", "wait_for_focus", "evidence"},
+    "strategist": {"look", "zoom", "wait_for", "remember", "guide", "set_orders", "wait_for_focus", "evidence"},
     "voice": {"look", "zoom", "wait_for", "say", "chat", "guide", "wait_for_focus"},
 }
 
@@ -94,7 +95,8 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         text = "\n".join(lines)
         digest = game.digest(who=role)
         status = game.status_line()
-        mind = "\n".join(x for x in (game.brain.text(), game.world.summary()) if x)
+        evidence = game.evidence.text() if role != "voice" else ""
+        mind = "\n".join(x for x in (evidence, game.brain.text(), game.world.summary()) if x)
         orders = game.orders_text() if role == "pilot" else game.voice_brief() if role == "voice" else ""
         parts.append("\n".join(x for x in (orders, text, digest, mind, status) if x))
         if record and game.interact is not None:
@@ -271,6 +273,15 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         each note to one line."""
         game.remember(note)
         return f"Saved ({len(game.notes)} notes)."
+
+    @tool
+    async def evidence(kind: str, who: str = "", why: str = "") -> str:
+        """Record what this round has shown, so it isn't forgotten: kind is 'innocent' (proven:
+        tested, cleared by a body search), 'detective', 'traitor' (proven), 'kos' (a KOS you
+        call or hear), 'clear' (cancel a KOS on someone), 'dead', 'suspect' or 'note'. `who`: the
+        player name; `why`: the reason in a few words. Returns the round's evidence so far."""
+        msg = game.evidence.mark(kind, who, why)
+        return msg + "\n" + (game.evidence.text() or "(nothing yet this round)")
 
     @tool
     async def guide(topic: str = "") -> str:

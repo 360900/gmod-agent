@@ -571,9 +571,31 @@ class Jump:
     crouch-jumping as an exploit."""
 
     def step(self, brain: Brain, it: Intent, ctx: Ctx) -> Out:
-        crouch = it.args.get("crouch", True) and not ctx.game.fighting()
-        brain.finish(it, "done: " + ("crouch jump" if crouch else "jump (no crouch in a fight)"))
-        return Out(jump="crouch" if crouch else "plain")
+        st = it.state
+        if "t" not in st:
+            crouch = it.args.get("crouch", True) and not ctx.game.fighting()
+            st.update(t=ctx.now, crouch=crouch, start=ctx.pose.feet if ctx.pose is not None else None,
+                      peak=ctx.pose.feet[2] if ctx.pose is not None else None)
+            return Out(jump="crouch" if crouch else "plain")
+        # did it get anywhere? (with the exact position): up onto something, or over it
+        if ctx.pose is not None and st["start"] is not None:
+            st["peak"] = max(st["peak"], ctx.pose.feet[2])
+        if ctx.now - st["t"] < 1.0:
+            return Out()
+        what = "crouch jump" if st["crouch"] else "jump (no crouch in a fight)"
+        if ctx.pose is None or st["start"] is None:
+            brain.finish(it, f"done: {what}")
+            return Out()
+        rise = ctx.pose.feet[2] - st["start"][2]
+        moved = math.dist(ctx.pose.feet[:2], st["start"][:2])
+        legs = brain.winners.get(T.LEGS)
+        if legs is not None and rise < 10 and moved < 24:
+            ctx.game.events.add("instinct", f"{what} didn't get over (rose {max(rise, 0):.0f} units, moved {moved:.0f}): "
+                                            "too high. Go around, take a ladder, or stack a prop to climb on")
+            brain.finish(it, "failed: too high to get over")
+        else:
+            brain.finish(it, f"done: {what}" + (f", got up {rise:.0f} units" if rise >= 10 else ""))
+        return Out()
 
 
 @controller("fire")
@@ -688,9 +710,10 @@ def fire_guard(ctx: Ctx, it: Intent) -> str | None:
     why = g.may_shoot()
     if why:
         return "not allowed to shoot (orders/self-defence)"
+    only = g.shoot_only() if hasattr(g, "shoot_only") else None
     ref = it.target.get("entity")
     if not ref:
-        return None
+        return f"only {', '.join(only)} may be shot: attack them by name" if only else None
     w = ctx.world
     e = w.get(ref)
     if e is None:
@@ -704,6 +727,13 @@ def fire_guard(ctx: Ctx, it: Intent) -> str | None:
         return f"the name under the crosshair reads {w.crosshair_name!r}, not {e.name!r}"
     if getattr(w, "crowded", False):
         return "someone else is right next to the target"
+    if only:
+        # allowed only by a last-words KOS: the name under the crosshair must be one of them
+        shown = w.crosshair_name or e.name
+        if not shown:
+            return "can't read the name under the crosshair yet: not sure it's the hunted player"
+        if not any(names_match(shown, n) for n in only):
+            return f"{shown!r} isn't who the last words named ({', '.join(only)})"
     return None
 
 

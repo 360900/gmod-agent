@@ -761,6 +761,9 @@ class SpeechSystem:
         per = getattr(self.game, "perception", None)
         names = per.speakers(time.monotonic() - seconds - 0.5) if per is not None else []
         self.game.events.add("heard", text, seconds=round(seconds, 1), speakers=names)
+        ev = getattr(self.game, "evidence", None)
+        if ev is not None:
+            ev.heard(text)
 
     GAP = 4.0   # seconds of silence between our own lines: no wall of talk (the server bans spam)
 

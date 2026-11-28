@@ -106,7 +106,10 @@ Detective can scan.
 ## Shop
 
 Press C during the round (Traitor or Detective). Every item costs 1 credit, you can only buy what
-you have a free slot for, and some items are limited to one per round.
+you have a free slot for, and some items are limited to one per round. Servers often add many
+items: the item list (icons, left) may hold more than fits; scroll it with `scroll -3 x y` on the
+list (negative = down) and look again. Click an item to read it, then the buy button
+("Buy Equipment" / "Receive"), or double-click it. Close the menu with its Close button or C.
 
 Traitor items:
 - **Body Armor**: 30% less bullet damage.
@@ -136,6 +139,29 @@ Detective items:
 - **Teleporter**: same as the Traitor version.
 - The **DNA scanner** is always given: Mouse1 takes samples from bodies and weapons, Mouse2
   scans to show where the sample's owner is.
+
+## Magneto-stick
+
+Everyone carries it in slot 5. Right click (`grab x y`) picks up a prop you aim at within about 2 m
+if it weighs under 45 kg and you aren't standing on it; heavier props are pulled toward you a
+bit instead (`pull x y` repeats that to drag them). Left click (`push x y`) shoves a prop away.
+While holding something, either button drops it with a small shove where you look (`drop`).
+Bodies can be carried too (drag them with right click).
+
+Uses: block a doorway or a corridor with a crate or a table; stand a crate against a wall to climb
+onto what a crouch jump can't reach (drop it, jump on it, jump up); carry a crate as a shield;
+move an explosive barrel away from where people walk; clear props out of a doorway. As Traitor,
+carry a body out of sight (behind something, into a corner) and, holding it against a wall,
+left click pins it there. Rules: hitting people with props on purpose without a reason is
+prop-killing (RDM); never throw props at players you may not shoot.
+
+## Last words and KOS
+
+When someone dies while typing, their text is sent as their last words: "(LAST WORDS) Bob: kos
+mike" in chat. A KOS in last words names the killer: Innocents and Detectives hunt that player
+unless they are proven innocent (a Detective, a passed traitor tester, cleared by evidence). The
+EVIDENCE line in your results tracks it; when you prove someone innocent, record it with the
+`evidence` tool so nobody hunts them. As Traitor, never act on it against your own team.
 
 ## Bodies, DNA and C4
 

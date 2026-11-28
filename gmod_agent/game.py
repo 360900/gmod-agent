@@ -142,6 +142,7 @@ class Game:
         self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
         from .brain import Brain
         from .commands import Commands
+        from .evidence import Evidence
         from .interact import Interactions
         from .reflex import Reflexes
         from .worldmodel import WorldModel
@@ -151,6 +152,8 @@ class Game:
         self.commands = Commands(self)    # the models' commands as intents (commands.py)
         self.reflexes = Reflexes(self)
         self.interact = Interactions(self)
+        self.evidence = Evidence(self)    # who died, KOS calls, proven innocents (evidence.py)
+        self.conlog = None                # the console log: map, position, role, chat (conlog.py)
         self.maps = None
         self.pose = None
         self.perception = None
@@ -223,6 +226,11 @@ class Game:
         self.perception.start()
         self.roam = Roamer(self, enabled=self.cfg.always_move)
         self.roam.start()
+        from .conlog import ConsoleLog
+
+        self.conlog = ConsoleLog(self)
+        self.conlog.listeners.append(self._on_console)
+        self.conlog.start()
         self.brain.start()
         speech.attach(self)
         threading.Thread(target=self._watchdog, daemon=True, name="watchdog").start()
@@ -271,6 +279,8 @@ class Game:
         self.overlay_proc = overlay.launch(url, self.focus)
 
     def stop(self) -> None:
+        if self.conlog is not None:
+            self.conlog.stop()
         if getattr(self, "depth", None):
             self.depth.stop()
         if self.perception is not None:
@@ -365,6 +375,7 @@ class Game:
         starts lean; notes carry over."""
         self.round_no += 1
         self.body.dead = False
+        self.evidence.new_round()
         if self.orders.get("t"):
             # keep t non-zero (duo mode stays duo: may_shoot must not fall back to solo rules)
             self.orders = {"text": "", "situation": "", "goal": "", "shoot": "", "t": self.orders["t"]}
@@ -539,8 +550,14 @@ class Game:
             out += f"\nGOAL: {o['goal']}"
         if o.get("situation"):
             out += f"\nSITUATION: {o['situation']}"
-        out += (f"\nYOU MAY SHOOT: {o['shoot']}" if o.get("shoot") else
-                "\nYOU MAY SHOOT: nobody (only someone you hear AND see shooting at you)")
+        hunts = self.evidence.hunts()
+        hunt = ("LAST-WORDS KOS: " + ", ".join(f"{k.target} ({k.reason})" for k in hunts)
+                + " (only them: the brain checks the name under the crosshair)") if hunts else ""
+        if o.get("shoot"):
+            out += f"\nYOU MAY SHOOT: {o['shoot']}" + (f" + {hunt}" if hunt else "")
+        else:
+            out += f"\nYOU MAY SHOOT: {hunt}" if hunt else \
+                "\nYOU MAY SHOOT: nobody (only someone you hear AND see shooting at you)"
         return out
 
     def voice_brief(self) -> str:
@@ -561,9 +578,41 @@ class Game:
             return None
         if self.body.under_fire():
             return None
+        if self.evidence.hunts():
+            return None   # a last-words KOS: only that player (shoot_only() names them, the guard checks)
         return ("refused: the orders allow shooting nobody, and nobody is shooting at you (no gunshot "
                 "right before your last hit: damage without gunshots is the environment, like a cactus, "
                 "fire or a fall). Step away from the danger instead")
+
+    def shoot_only(self) -> list[str] | None:
+        """When the only reason we may shoot is a last-words KOS (no orders naming anyone, nobody
+        shooting at us): the names that may be shot. None when shooting isn't limited that way."""
+        if not self.orders.get("t") or self.orders.get("shoot") or self.body.under_fire():
+            return None
+        hunts = self.evidence.hunts()
+        return [k.target for k in hunts] if hunts else None
+
+    def _on_console(self, kind: str, data) -> None:
+        """What the console log tells (map, role, round, position): -condebug, see conlog.py."""
+        if kind == "map":
+            self.events.add("system", f"Map (from the console): {data}")
+            if self.maps is not None:
+                self.maps.set_name(str(data))
+        elif kind == "role":
+            self.events.add("status", f"Your role this round (from the console): {str(data).upper()}")
+        elif kind == "round":
+            st = int(data)
+            if st == 2:
+                self.evidence.new_round()
+                self.events.add("status", "Round preparing: a new round starts soon (evidence cleared)")
+            elif st == 3:
+                self.events.add("status", "Round started")
+            elif st == 4:
+                self.events.add("status", "Round over")
+                self.brain.cancel("move", why="round over")
+        elif kind == "setpos" and self.pose is not None:
+            x, y, z, pitch, yaw = data
+            self.pose.feed((x, y, z), pitch, yaw, time.monotonic())
 
     def addressed(self, text: str) -> bool:
         """Whether a voice line uses our in-game name (or a part of it, like "Sonnet")."""
@@ -740,8 +789,28 @@ class Game:
                 return self._weapon_slot(a[0], snaps)
             return f"tap {a[0]}"
         if op == "scroll":
-            self.input.scroll(int(f(0, 1)))
-            return f"scroll {a[0] if a else 1}"
+            # Outside menus the wheel runs the player's binds (here: wheel up = the traitor radio
+            # callout, wheel down = jump), so scrolling needs a spot on a menu to scroll.
+            if len(a) < 3:
+                raise ValueError("scroll <n> <x> <y>: give the spot on the menu list to scroll (n<0 scrolls "
+                                 "down, n>0 up). Outside menus the wheel triggers binds")
+            self.check_overlay_now()
+            if self.model_proj is None:
+                raise ValueError("no image yet; call look first")
+            x, y = f(1), f(2)
+            fx, fy = x / self.model_proj.width, y / self.model_proj.height
+            if not (0 <= fx <= 1 and 0 <= fy <= 1):
+                raise ValueError(f"({x:g},{y:g}) is outside the image")
+            try:
+                nx, ny = self.focus.to_desktop(fx, fy)
+            except RuntimeError as exc:
+                raise ValueError(str(exc)) from None
+            self.input.point(nx, ny)
+            time.sleep(0.05)
+            n = int(f(0, -3))
+            self.input.scroll(max(-20, min(20, n)))
+            self.model_markers.append({"x": x, "y": y})
+            return f"scrolled {'down' if n < 0 else 'up'} {abs(n)} at {x:g},{y:g} (look again to see the list)"
         if op == "wait":
             ms = min(f(0, 100.0), 5000)
             self._sleep_checked(ms / 1000)
@@ -781,12 +850,80 @@ class Game:
                     "only shows if YOU are a Traitor (or dead): never mention who is missing or dead "
                     "before their body is found; Confirmed Dead = bodies found; Spectators = not in "
                     "this round. See guide('scoreboard').")
+        if op in ("where", "mark", "map", "ladder"):
+            return self._map_cmd(op, a, snaps)
+        if op in ("grab", "push", "drop", "pull"):
+            return self._magneto(op, a, snaps)
         if op == "snap":
             if len(snaps) < 6:
                 data, _ = self.snapshot(after=time.monotonic(), record=False)
                 snaps.append(data)
             return "snap"
         raise ValueError(f"unknown command {op!r}")
+
+    def _map_cmd(self, op: str, a: list[str], snaps: list[bytes]) -> str:
+        """where / mark <name> / map [metres] / ladder: what the map knows about where we are."""
+        nav = self.maps.nav if self.maps is not None else None
+        pose = self.pose.current(1.0) if self.pose is not None else None
+        if nav is None or pose is None:
+            why = (self.maps.text() if self.maps else "") or "the map isn't known yet"
+            raise ValueError(f"{op} needs the exact position and a known map ({why})")
+        feet = pose.feet
+        if op == "where":
+            near = []
+            for e in list(self.world.entities.values()):
+                if e.pos is not None and e.kind != "player":
+                    near.append((math.dist(feet, e.pos), f"{e.label()} {e.kind} {math.dist(feet, e.pos) * 0.0254:.0f} m"
+                                                         f" in {nav.region_label(e.pos)}"))
+            near.sort()
+            return (f"where: {self.maps.name}, area {nav.region_label(feet)}, at ({feet[0]:.0f}, {feet[1]:.0f}, "
+                    f"{feet[2]:.0f}); " + ("; ".join(t for _, t in near[:8]) or "no marked places yet"))
+        if op == "mark":
+            name = " ".join(a).strip()
+            if not name:
+                raise ValueError("mark <name>")
+            e = self.world.add("thing", feet, name=name)
+            self.maps.remember_place(name, feet)
+            return f"marked {e.label()} here (area {nav.region_label(feet)}); `move {e.id}` comes back"
+        if op == "ladder":
+            ladders = nav.ladders()
+            if not ladders:
+                raise ValueError("this map has no ladders")
+            best = min(ladders, key=lambda l: min(math.dist(feet, l["bottom"]), math.dist(feet, l["top"])))
+            other = best["top"] if math.dist(feet, best["bottom"]) < math.dist(feet, best["top"]) else best["bottom"]
+            out = self.commands.run_chain(f"move {other[0]:.0f} {other[1]:.0f} {other[2]:.0f}")
+            return "ladder: " + "; ".join(out)
+        from .world import render
+
+        around = float(a[0]) / 0.0254 if a and a[0].replace(".", "").isdigit() else None
+        snaps.append(render.picture(nav, feet, pose.yaw, self.world, around=around))
+        return ("map (image): you are the white arrow, north is up; areas are labelled (use `move area C4`); "
+                "players and things you know are drawn with their ids")
+
+    def _magneto(self, op: str, a: list[str], snaps: list[bytes]) -> str:
+        """The Magneto-stick (slot 5): right click picks up a prop within ~2 m and under 45 kg
+        (heavier ones get pulled toward you), left click pushes one away; holding something,
+        either button drops it with a small shove (left click pins a body to a wall, as Traitor)."""
+        f = lambda i, d=None: float(a[i]) if len(a) > i else d  # noqa: E731
+        if op in ("grab", "push", "pull"):
+            self.input.tap(self.input.code("5"), 0.04)
+            msg = self._weapon_slot("5", snaps)
+            time.sleep(0.25)
+            if len(a) >= 2:
+                ty, tp = self._pixel_turn(f(0), f(1))
+                self.brain.manual(0.6)
+                self.turn(ty, tp, 120)
+                time.sleep(0.15)
+            button = self.input.code("mouse1" if op == "push" else "mouse2")
+            for _ in range(1 if op == "grab" else 4):
+                self.input.tap(button, 0.05)
+                time.sleep(0.12)
+            what = {"grab": "picked it up if it's light enough (it floats in front of you now; walk to carry "
+                            "it, drop lets go). A heavy one only got pulled a little: pull drags it",
+                    "push": "pushed it away from you", "pull": "pulled it toward you"}[op]
+            return f"{op}: Magneto-stick out ({msg.split(':')[0]}); {what}"
+        self.input.tap(self.input.code("mouse2"), 0.05)
+        return "drop: let go of what the Magneto-stick held (with a small shove where you look)"
 
     def _weapon_slot(self, key: str, snaps: list[bytes]) -> str:
         """After a number key: attach the weapon list it opens, and confirm the pick when TTT's

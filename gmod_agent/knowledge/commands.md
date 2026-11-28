@@ -50,10 +50,25 @@ walking into lava) and your intents continue afterwards by themselves.
                                  return the weapon list (shows everything you carry)
     hold <keys> <ms> | down <keys> | up <keys|all>
     click [x y] | rclick [x y] | hover x y      menus and popups (never Esc)
-    scroll <n> | level | snap (also return a frame from now) | scores (the scoreboard)
+    scroll <n> <x> <y>           mouse wheel over a menu list at that pixel (n<0 down): more shop
+                                 items. Never outside menus: there the wheel triggers binds
+    level | snap (also return a frame from now) | scores (the scoreboard)
     fire <n> [gap_ms]            click attack n times now
     sweep [n]                    look all around and back (a Traitor's witness check only)
     roam [on|off]                keep walking and looking around on your own at idle priority
+
+## Map
+    where                        the map, your area and position, and the places you marked
+    map [metres]                 a picture of the map from above: you (arrow), areas (labels for
+                                 `move area C4`), lava, ladders, the players and things you know
+    mark <name>                  save where you stand as a named place (kept for this map); it
+                                 becomes an entity you can `move` to
+    ladder                       climb the nearest ladder to its other end
+
+## Magneto-stick (slot 5)
+    grab [x y] | drop | push [x y] | pull [x y]   pick up a prop (within ~2 m, under 45 kg),
+                                 let go, shove it away, drag a heavy one. Stand a crate against a
+                                 wall to climb what a jump can't reach; never throw props at people
 
 ## Examples
     move 512 300; look p3                 walk there while watching p3

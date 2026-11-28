@@ -177,8 +177,22 @@ class PoseTracker:
                 pitch += p
         return yaw, pitch
 
+    def console_live(self) -> bool:
+        con = getattr(self.game, "conlog", None)
+        return bool(con is not None and time.monotonic() - con.pos_t < 0.6)
+
+    def feed(self, eye, pitch: float, yaw: float, t: float) -> Pose | None:
+        """A reading from another source (the console's getpos: exact, a few times a second)."""
+        from . import showpos as sp
+
+        return self._apply(sp.Showpos(pos=tuple(eye), ang=(pitch, yaw, 0.0)), t)
+
     def update(self, frame, t: float) -> Pose | None:
-        r = self.reader.update(frame, t)
+        if self.console_live():
+            return None   # the console gives exact numbers already: no need to read the screen
+        return self._apply(self.reader.update(frame, t), t)
+
+    def _apply(self, r, t: float) -> Pose | None:
         if r.pos is None and r.ang is None and r.vel is None:
             self.fails += 1
             return None

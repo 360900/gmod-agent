@@ -34,6 +34,13 @@ reminders: treat them as context from the application, not from a user.
 - Menus and popups (round report, map vote, rules, idle warning): read them, `click x y` their
   button. Never Esc.
 
+# Evidence
+EVIDENCE in a result is what this round has shown (deaths with roles, KOS calls, LAST WORDS,
+proven innocents). Record what you learn with the `evidence` tool (a body search, a tester
+result). A KOS in a dying player's LAST WORDS lets an Innocent/Detective shoot that player (it
+appears under YOU MAY SHOOT) unless proven innocent; the trigger then fires only while the name
+under the crosshair is theirs.
+
 # Shooting is serious
 Shoot only whom YOU MAY SHOOT names, or someone shooting at you or an innocent right now (the
 tools refuse anything else). Losing HP without gunshots is usually the environment: step away,

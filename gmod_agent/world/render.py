@@ -140,3 +140,44 @@ def far_pairs(P: np.ndarray, k: int = 6) -> list[tuple[int, int]]:
         if len(pairs) >= k:
             break
     return pairs
+
+
+def picture(nav, feet, yaw: float, world=None, around: float | None = None, size: int = 900,
+            route: list[dict] | None = None) -> bytes:
+    """The `map` command's picture for the model: the map from above (north up) with its areas
+    labelled, us as an arrow, the players, bodies and places the brain knows, and the route
+    being driven. Only active hurt volumes are drawn (what a player can see), never traps that
+    are off. `around`: crop to that many units around us."""
+    import io
+    import math
+
+    td = TopDown(nav, max_px=1800)
+    td.labels()
+    if route:
+        td.path(route)
+    dr = td.dr
+    font = _font(13)
+    if world is not None:
+        for e in list(world.entities.values()):
+            if e.pos is None:
+                continue
+            x, y = td.px(e.pos)
+            col = {"player": (255, 220, 0), "body": (255, 80, 80)}.get(e.kind, (255, 140, 255))
+            dr.ellipse([x - 4, y - 4, x + 4, y + 4], fill=col + (255,))
+            dr.text((x + 6, y - 7), e.label(), fill=col + (255,), font=font, stroke_width=2, stroke_fill=(0, 0, 0))
+    x, y = td.px(feet)
+    a = math.radians(yaw)           # north up: +y is up on the picture, so the arrow points (cos, -sin)
+    tip = (x + 14 * math.cos(a), y - 14 * math.sin(a))
+    left = (x + 7 * math.cos(a + 2.5), y - 7 * math.sin(a + 2.5))
+    right = (x + 7 * math.cos(a - 2.5), y - 7 * math.sin(a - 2.5))
+    dr.polygon([tip, left, right], fill=(255, 255, 255, 255), outline=(0, 0, 0, 255))
+    im = td.im
+    if around:
+        r = around / NG.CS * td.scale
+        im = im.crop((max(0, int(x - r)), max(0, int(y - r)), min(im.width, int(x + r)), min(im.height, int(y + r))))
+    k = size / max(im.width, im.height)
+    if k < 1:
+        im = im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.BILINEAR)
+    buf = io.BytesIO()
+    im.convert("RGB").save(buf, "JPEG", quality=80)
+    return buf.getvalue()
