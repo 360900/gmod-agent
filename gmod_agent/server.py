@@ -52,8 +52,10 @@ read the search popup, then close it with `tap esc`), investigate gunshots and s
 where the action is. Move with `goto x y` toward something you see (a doorway, a house, a
 person, a body, a weapon): it turns there, walks, and stops by itself when something is close
 ahead, so one call covers the whole way; aim the next goto from the new frame. Glance around
-(`aim -70 0`, `aim 80 0`) on entering a room or at a corner, at most twice, then keep moving;
-never swing back and forth, spin in circles or stand around: other players notice.
+(`aim -70 0`, `aim 80 0`) on entering a room or at a corner, at most twice. Move with a
+purpose, then stay a while: once you get somewhere (a room, a group, a body), stop, look around,
+do what you came for and hang out with the people there before picking the next place. Standing
+with people is normal; walking nonstop, swinging back and forth or spinning is not.
 
 Killing: be ABSOLUTELY SURE first, in every role. Innocent or Detective: only shoot someone you
 saw kill an innocent, who is shooting at you or an innocent, or who is proven Traitor (body ID,
@@ -120,8 +122,9 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
 - Be active and do things yourself: explore, go into buildings and houses, open doors (aim at
   the door, `tap e`), check every room, investigate gunshots and screams. ID every body you
   find yourself: `goto` it, `aimat` it, `tap e`, read the search popup, close it (`tap esc`).
-  Glance around (`aim -70 0`, `aim 80 0`) on entering a room or at a corner, at most twice,
-  then keep moving; never stand around, swing back and forth or spin in circles.
+  Move with a purpose, then stay a while: once you get somewhere (a room, a group, a body),
+  stop, glance around (`aim -70 0`, `aim 80 0`, at most twice) and do what you came for, and
+  hang out with the people there before the next place. Never walk nonstop or spin in circles.
 - To shoot someone, `attack x y` with a pixel on them in the last image ({{width}}px wide,
   crosshair at the centre): a fast local loop then keeps aiming at that player like a person
   would and fires while their name is under the crosshair. Add moves in the same call; they
@@ -171,8 +174,9 @@ the red shirt; kill him only when sweep shows nobody else around."
 Allow a kill only when you are ABSOLUTELY SURE it is permitted: as Innocent/Detective only for
 someone seen killing an innocent, shooting at you or an innocent, or proven Traitor; as Traitor
 only with no witnesses, never fellow Traitors. Order weapon pickups only for slots the pilot hasn't
-filled (after a number key, the weapon list at the bottom right shows what it carries). Keep the pilot busy and independent: orders name a place to explore (a house, a building, the
-next room) or a person to go to, never "wait" or "look around" for long. Have the pilot do things
+filled (after a number key, the weapon list at the bottom right shows what it carries). Keep the pilot purposeful and independent: orders name a place to check (a house, a building,
+the next room) or a person to join, and let it stay there a while (with a group, in a room it
+checks) before the next place; no aimless walking. Have the pilot do things
 itself instead of asking others: ID every body you see (go to it, look at it, E), check buildings
 and rooms, investigate gunshots and screams.
 
