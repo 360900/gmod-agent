@@ -25,6 +25,7 @@ MODELS = {
             "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"),
     "tts": ("tts-models/vits-piper-en_US-libritts_r-medium.tar.bz2", "vits-piper-en_US-libritts_r-medium"),
     "kokoro": ("tts-models/kokoro-multi-lang-v1_0.tar.bz2", "kokoro-multi-lang-v1_0"),
+    "pocket": ("tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2", "sherpa-onnx-pocket-tts-int8-2026-01-26"),
     "lexicon": ("tts-models/lexicon-en-us.txt", "lexicon-en-us.txt"),
     "tagger": ("audio-tagging-models/sherpa-onnx-ced-small-audio-tagging-2024-04-19.tar.bz2",
                "sherpa-onnx-ced-small-audio-tagging-2024-04-19"),
@@ -283,9 +284,12 @@ def derive(word: str, lex: dict[str, str], depth: int = 0) -> str | None:
 
 
 class Voice:
-    """Text to speech through sherpa-onnx: Kokoro (default, natural) or Piper (fastest on CPU).
-    `spec` is "kokoro:<voice>" (e.g. kokoro:am_michael) or "piper:<speaker id>". Unknown words
-    would be dropped silently, so they are spelled out instead; game words get pronunciations."""
+    """Text to speech through sherpa-onnx: Kokoro (default), Pocket TTS (Kyutai, most natural:
+    it speaks in the voice of a short reference recording) or Piper (fastest on CPU).
+    `spec` is "kokoro:<voice>" (e.g. kokoro:am_michael), "pocket" (the Kokoro am_michael voice as
+    the reference), "pocket:<wav file>" or "piper:<speaker id>". Kokoro and Piper drop unknown
+    words silently, so those are derived from known ones or spelled out; game words get
+    pronunciations. Pocket TTS reads any word itself."""
 
     def __init__(self, spec: str = "kokoro:am_michael", speed: float = 1.26, threads: int = 4):
         import sherpa_onnx as so
@@ -294,7 +298,19 @@ class Voice:
         self.speed = speed
         engine, _, voice = spec.partition(":")
         self.engine = engine
-        if engine == "kokoro":
+        self.reference = None
+        if engine == "pocket":
+            d = ensure("pocket")
+            model = so.OfflineTtsModelConfig(
+                pocket=so.OfflineTtsPocketModelConfig(
+                    lm_flow=str(d / "lm_flow.int8.onnx"), lm_main=str(d / "lm_main.int8.onnx"),
+                    encoder=str(d / "encoder.onnx"), decoder=str(d / "decoder.int8.onnx"),
+                    text_conditioner=str(d / "text_conditioner.onnx"), vocab_json=str(d / "vocab.json"),
+                    token_scores_json=str(d / "token_scores.json")),
+                num_threads=threads, provider=_provider())
+            self.reference = _read_wav(Path(voice)) if voice else _kokoro_reference()
+            self.sid, lexicons, self.learned = 0, [], None
+        elif engine == "kokoro":
             d = ensure("kokoro")
             extra = d / "lexicon-gmod-agent.txt"
             extra.write_text("".join(f"{w} {ph}\n" for w, ph in KOKORO_EXTRA.items()), encoding="utf-8")
@@ -354,7 +370,7 @@ class Voice:
                 out.append(number_words(int(tok)))
             elif tok in ("ID", "IDs"):  # identify (a body), not "id"
                 out.append("I D" + ("s" if tok.endswith("s") else ""))
-            elif low in self.words or low.strip("'") in self.words or not tok[0].isalnum():
+            elif self.engine == "pocket" or low in self.words or low.strip("'") in self.words or not tok[0].isalnum():
                 out.append(tok)
             elif low in GAME_WORDS:
                 out.append(GAME_WORDS[low])
@@ -381,8 +397,42 @@ class Voice:
         g = self.so.GenerationConfig()
         g.sid = self.sid
         g.speed = self.speed
+        if self.reference is not None:
+            g.reference_audio, g.reference_sample_rate = self.reference
         a = self.tts.generate(self.normalize(text), g)
         return np.asarray(a.samples, np.float32), a.sample_rate
+
+
+def _read_wav(path: Path) -> tuple[np.ndarray, int]:
+    import wave
+
+    with wave.open(str(path)) as w:
+        x = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+        if w.getnchannels() > 1:
+            x = x.reshape(-1, w.getnchannels()).mean(1)
+        return x, w.getframerate()
+
+
+def _kokoro_reference(voice: str = "am_michael") -> tuple[np.ndarray, int]:
+    """A few seconds of a Kokoro voice for Pocket TTS to speak in (made once, then cached)."""
+    import wave
+
+    path = models_dir() / f"pocket-reference-{voice}.wav"
+    if not path.exists():
+        v = Voice(f"kokoro:{voice}", speed=1.0)
+        parts = []
+        for line in ("Hey everyone, good to see you all here tonight.",
+                     "I'll check the building on the left, and then meet you by the stairs.",
+                     "That was close! Nice shot, by the way."):
+            x, rate = v.synth(line)
+            parts += [x, np.zeros(int(rate * 0.3), np.float32)]
+        audio = np.clip(np.concatenate(parts), -1, 1)
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes((audio * 32767).astype(np.int16).tobytes())
+    return _read_wav(path)
 
 
 def _provider() -> str:

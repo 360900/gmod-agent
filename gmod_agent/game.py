@@ -143,6 +143,10 @@ background after the call returns, until you change them, so you never stand sti
   snap                      also return a frame from this moment (max 3)
   sweep [n]                 look all around in n steps (default 4) and back; returns a frame per
                             heading. Only for a Traitor's witness check: others see you spin
+Keys and actions combine; one call can do several things at once, like a player's hands:
+  walk w+a 800 (diagonal), walk w+ctrl 1500 (crouch-walk), walk w 900; cjump (run, jump and
+  pull the legs up onto a ledge), walk w+space 1200 (jump while running), attack x y; walk d 700;
+  tap space (strafe and jump while fighting). Never crouch-jump in a fight.
 Held keys are released if you make no call for 15 s."""
 
 

@@ -889,7 +889,7 @@ class PronunciationTest(unittest.TestCase):
         from gmod_agent.speech import Voice
 
         v = Voice.__new__(Voice)
-        v.lex, v.words, v.learned = {}, {"claude", "sonnet", "point", "hi"}, None
+        v.lex, v.words, v.learned, v.engine = {}, {"claude", "sonnet", "point", "hi"}, None, "kokoro"
         self.assertEqual(v.normalize("hi Claude Sonnet 5.5"), "hi Claude Sonnet five point five")
 
 
