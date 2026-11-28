@@ -34,7 +34,7 @@ train = ["torch"]
 gmod-agent = "gmod_agent.server:main"
 
 [tool.setuptools]
-packages = ["gmod_agent"]
+packages = ["gmod_agent", "gmod_agent.world"]
 
 [tool.setuptools.package-data]
 gmod_agent = ["web/*", "knowledge/*"]
