@@ -205,9 +205,12 @@ class WorldModel:
     def _name(self, e: Entity, name: str) -> None:
         if e.name == name:
             return
-        # the same name on another entity: it was the same person all along
+        # the same name on another entity (case and look-alike letters aside, "Xeno"/"xeno"):
+        # it was the same person all along
+        from .ocr import same_player
+
         for other in list(self.entities.values()):
-            if other is not e and other.kind == "player" and other.name == name:
+            if other is not e and other.kind == "player" and other.name and same_player(other.name, name):
                 e.notes = other.notes + e.notes
                 del self.entities[other.id]
         e.name = name
