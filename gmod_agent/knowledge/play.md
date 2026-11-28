@@ -23,7 +23,9 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
 7. Weapons: `tap 3` (or 2) holds that slot and returns your weapon list. Check it before going
    for a weapon on the floor: a taken slot means you already have one and can't pick up another.
 8. Set continuous intent: `walk w` keeps you moving and `shoot 1500` keeps firing while you think.
-   `stopmove`, `stopshoot` and `stop` end them. Example engagement: `aimat 530 290; shoot 800`.
+   `stopmove`, `stopshoot` and `stop` end them. To shoot a player, `attack x y` (a pixel on them):
+   a fast local loop aims at them and fires while their name shows; move in the same call:
+   `attack 530 290 4000; walk d 600; tap space`.
 9. Fast reactions to sounds, hits, empty clips and walls happen without you (instincts). The
    digest tells you what they did. Choosing targets and shooting is always your call.
 10. Read your role from the role box (bottom left; zoom on it) at every round start and after
