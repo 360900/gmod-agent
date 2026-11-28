@@ -41,13 +41,10 @@ class Hud:
     t: float = 0.0
 
     def text(self) -> str:
+        """HP and clip for the status line. The role is left out on purpose: a colour sample
+        can't tell a spectated player's box or a dark scene from a role, so the model reads the
+        role box itself."""
         parts = []
-        if self.role == "ghost":
-            parts.append("DEAD (ghost deathmatch)")
-        elif self.role == "none":
-            parts.append("no active round")
-        elif self.role:
-            parts.append(self.role.upper() if self.role == "traitor" else self.role.capitalize())
         if self.hp is not None:
             parts.append(f"HP {self.hp}")
         if self.ammo is not None:
@@ -225,9 +222,7 @@ class Body:
         now = time.monotonic()
         self._round_tick(hud.role, now)
         if hud.role != prev.role and hud.role is not None and prev.t:
-            names = {"none": "round not active", "traitor": "you are a TRAITOR", "innocent": "you are Innocent",
-                     "detective": "you are a Detective", "ghost": "you are dead (ghost deathmatch)"}
-            g.events.add("status", f"Role: {names[hud.role]}", role=hud.role)
+            log.debug("HUD role box reads %s", hud.role)  # only for round boundaries; the model reads the role
         if hud.hp is not None and prev.hp is not None and hud.hp < prev.hp - 1:
             dmg = prev.hp - hud.hp
             g.events.add("hit", f"took {dmg} damage, HP {hud.hp}", damage=dmg, hp=hud.hp)

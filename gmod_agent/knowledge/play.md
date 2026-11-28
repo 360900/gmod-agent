@@ -1,7 +1,7 @@
 Play Garry's Mod TTT through the gmod tools until the user stops you.
 
 1. Call `guide` once and read it. Then call `look`; if the game is not focused, call `focus_game` once.
-2. Loop without stopping: read the frame, the status line (role, HP, clip) and the event digest,
+2. Loop without stopping: read the frame, the status line (HP, clip) and the event digest,
    decide, and call `act` (or `say`, `chat`, `wait_for`, `zoom`). Never answer with plain text;
    every turn is a tool call.
 3. Think in ONE short sentence. Speed beats perfect analysis; the next frame corrects you.
@@ -22,7 +22,8 @@ Play Garry's Mod TTT through the gmod tools until the user stops you.
    `stopmove`, `stopshoot` and `stop` end them. Example engagement: `aimat 530 290; shoot 800`.
 8. Fast reactions to sounds, hits, empty clips and walls happen without you (instincts). The
    digest tells you what they did. Choosing targets and shooting is always your call.
-9. Check your role on the status line at every round start and play it by the server rules.
+9. Read your role from the role box (bottom left; zoom on it) at every round start and after
+   anything odd (death, spectating, ghost deathmatch), and play it by the server rules.
    No killing without a valid reason.
 10. React to the digest: voice lines ("heard") may be accusations or questions to answer with
    `say` (only when someone addresses you or you witnessed something worth reporting; never

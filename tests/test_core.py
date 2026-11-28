@@ -290,6 +290,11 @@ class BodyTest(unittest.TestCase):
         h = read_hud(Image.new("RGB", (2560, 1440), (70, 80, 90)))  # no HUD: spectating, custom HUD
         self.assertEqual((h.role, h.hp, h.ammo), (None, None, None))
 
+    def test_status_line_leaves_role_to_the_model(self):
+        from gmod_agent.body import Hud
+        text = Hud(role="traitor", hp=43, ammo=0.5).text()
+        self.assertEqual(text, "HP 43 | clip 50%")
+
     def test_walk_and_shoot_continue_in_background(self):
         g = make_game()
         g.run_commands("walk w+a 50; shoot 200 30")  # taps are spaced at least 50 ms

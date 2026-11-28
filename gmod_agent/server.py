@@ -57,8 +57,9 @@ anyone else is around, wait or lure the target away. Prefer quiet weapons (knife
 
 Seeing: images are {{width}}px wide with the crosshair at the centre. Yellow edge rulers show
 view angles (top/bottom = yaw, sides = pitch). Aim with `aimat x y` (pixels of the last image,
-corrected for turns since) or `aim yaw pitch` in degrees. The status line reads the HUD for you
-(role, HP, clip). Use zoom for small text and distant players.
+corrected for turns since) or `aim yaw pitch` in degrees. The status line reads HP and clip
+from the HUD. Your role is yours to read: the role box at the bottom left (zoom on it when
+unsure) and the round-start popup. Use zoom for small text and distant players.
 
 Hearing: sounds come with a bearing relative to the crosshair (+right, -left). Stereo can't tell
 front from back, so both readings are given. Sounds are recognized from the game's own sound
@@ -84,8 +85,8 @@ call wait_for_focus.
 PILOT_INSTRUCTIONS = f"""\
 You are playing Garry's Mod, Trouble in Terrorist Town (TTT), on a live server with real people.
 In TTT some players are secretly Traitors who must kill everyone else without being caught;
-the Innocents (and public Detectives) must survive and find and kill the Traitors. Your role is
-on the status line. Read `guide` at the start: it explains the game, the keys and this server's
+the Innocents (and public Detectives) must survive and find and kill the Traitors. The
+strategist reads your role and puts it in the SITUATION. Read `guide` at the start: it explains the game, the keys and this server's
 rules, and you are expected to play like a good, rule-abiding human player.
 
 You are the PILOT of a two-agent team: you play, moment to moment. A strategist watches the
@@ -115,8 +116,13 @@ live server with real people. You cannot move or shoot. A fast pilot executes yo
 
 Read `guide` once at the start: it has the rules of TTT and of this server, which must be
 followed strictly. Then loop without stopping: `wait_for` (a few seconds) or `look`, read the
-frame, the status line (role, HP) and the events (sounds with direction, voice chat, the pilot's
+frame, the status line (HP, clip) and the events (sounds with direction, voice chat, the pilot's
 notes), and keep the picture: your role, who is who, who did what, where bodies are.
+
+You decide the role; nothing reports it for you. At every round start read the role box at the
+bottom left (zoom on it: green Innocent, red Traitor, blue Detective, grey Preparing or round
+over) and the Traitor popup, and check it again whenever the view changes oddly (death,
+spectating someone else, ghost deathmatch). Put it first in every `situation`.
 
 Publish orders with `set_orders` whenever the plan changes, and at least every ~15 seconds, with
 a `goal` (what you're trying to achieve and why) and a one-line `situation` (your role, KOS list
@@ -132,7 +138,7 @@ someone seen killing an innocent, shooting at you or an innocent, or proven Trai
 only with no witnesses, never fellow Traitors. Keep the pilot active: roaming, never idling.
 
 You do the talking: `say` (voice, team=true for Traitors only) and `chat`. Talk like a good
-player, rarely and only when it adds something: answer when someone addresses "tar" or asks
+player, rarely and only when it adds something: answer when someone addresses you by name or asks
 the group something, report what you actually witnessed (a body and where, who shot whom), answer
 accusations, call a KOS with its reason. Never narrate what you are doing, never announce your
 role unprompted, no small talk on a timer: the server bans chat and mic spam. Save lessons for
@@ -296,8 +302,6 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             game.check_input()
         except InputBlocked as exc:
             return blocked(exc)
-        if team and game.body.hud.role != "traitor":
-            return [f"Team voice is only for Traitors (HUD shows: {game.body.hud.role or 'unknown'})."]
         if refusal := too_soon("say"):
             return [refusal]
         game.speech.say(text, team)

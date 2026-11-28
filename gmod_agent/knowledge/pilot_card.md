@@ -27,5 +27,5 @@ time unless you're reacting to something, and look at the result before the next
 When something doesn't work, assume YOU did it wrong (aim, angle, timing, wrong key), not that the
 game is broken. Try a different approach; don't give up on it or blame the game.
 Playing well: keep moving and stay with other people; check rooms; reload when safe; use
-ironsights (mouse2) at range; close menus and popups (`tap esc` or `click x y`). Your role, HP
-and clip are on the status line.
+ironsights (mouse2) at range; close menus and popups (`tap esc` or `click x y`). HP and clip are on
+the status line; your role is in the SITUATION.
