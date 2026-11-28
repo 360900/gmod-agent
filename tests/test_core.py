@@ -886,6 +886,28 @@ class PronunciationTest(unittest.TestCase):
         self.assertIsNone(derive("xqzzv", lex))   # gibberish still gets spelled
 
 
+class TurnTakingTest(unittest.TestCase):
+    def test_waits_for_others_to_finish(self):
+        from gmod_agent.speech import SpeechSystem
+
+        sp = SpeechSystem.__new__(SpeechSystem)
+        sp.transcriber = type("T", (), {"active": True, "last_active": time.monotonic()})()
+
+        def stop_talking():
+            time.sleep(0.3)
+            sp.transcriber.active = False
+            sp.transcriber.last_active = time.monotonic()
+
+        threading.Thread(target=stop_talking).start()
+        t0 = time.monotonic()
+        sp._wait_for_quiet(gap=0.2, max_wait=3)
+        self.assertGreater(time.monotonic() - t0, 0.45)   # 0.3 s of talking + 0.2 s of quiet
+        sp.transcriber.active = True                      # someone who never stops
+        t0 = time.monotonic()
+        sp._wait_for_quiet(gap=0.2, max_wait=0.4)
+        self.assertLess(time.monotonic() - t0, 0.6)
+
+
 class SpeechTextTest(unittest.TestCase):
     def test_numbers(self):
         self.assertEqual(number_words(42), "forty two")

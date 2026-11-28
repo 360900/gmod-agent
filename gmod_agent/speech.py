@@ -150,6 +150,7 @@ class Transcriber:
         self.q: queue.Queue = queue.Queue(maxsize=500)
         self.buf = np.zeros(0, np.float32)
         self.active = False
+        self.last_active = 0.0   # when someone in voice chat was last talking
         threading.Thread(target=self._loop, daemon=True, name="asr").start()
 
     def feed(self, samples: np.ndarray) -> None:
@@ -165,6 +166,8 @@ class Transcriber:
                 self.vad.accept_waveform(self.buf[:512])
                 self.buf = self.buf[512:]
             self.active = self.vad.is_speech_detected()
+            if self.active:
+                self.last_active = time.monotonic()
             while not self.vad.empty():
                 seg = np.array(self.vad.front.samples, np.float32)
                 self.vad.pop()
@@ -507,6 +510,16 @@ class SpeechSystem:
                 return generic[:1]
         return [("unknown", 0.0)]
 
+    def _wait_for_quiet(self, gap: float = 0.6, max_wait: float = 6.0) -> None:
+        """Don't talk over people: wait until nobody has spoken for `gap` seconds (at most
+        `max_wait`, so constant chatter can't silence us forever)."""
+        tr = self.transcriber
+        if tr is None:
+            return
+        deadline = time.monotonic() + max_wait
+        while time.monotonic() < deadline and (tr.active or time.monotonic() - tr.last_active < gap):
+            time.sleep(0.05)
+
     def _heard(self, text: str, seconds: float) -> None:
         self.game.events.add("heard", text, seconds=round(seconds, 1))
 
@@ -529,6 +542,8 @@ class SpeechSystem:
                     samples, rate = self.rvc.convert(samples, rate)
                 except Exception as exc:
                     log.warning("voice conversion failed, speaking unconverted: %s", exc)
+
+            self._wait_for_quiet()
 
             def before():
                 g.check_input()
