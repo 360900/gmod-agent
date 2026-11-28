@@ -552,3 +552,29 @@ class ShowposTextTest(unittest.TestCase):
         self.assertEqual(s.pos, (-1880.19, 220.75, 129.82))
         self.assertEqual(s.ang, (-1.30, -105.29, 0.00))
         self.assertIsNone(r.read(Image.new("RGB", (2560, 1440), (70, 60, 50))).pos)
+
+
+class UnstickTest(World):
+    def test_crouch_jumps_over_a_brick_it_walked_into(self):
+        g = self.game(start=(0.0, 0.0, 0.0))
+        g.maps = types.SimpleNamespace(nav=None, text=lambda: "")
+
+        def brick(x, y):            # crossable only in the air (a crouch jump clears it)
+            return 30 <= x <= 50 and g.brain.crouch_jump_until <= self.clock.t
+
+        g.brain.add("unstick", T.LEGS | T.HANDS | T.GAZE, P.SURVIVAL - 1, "unstick", ttl=5)
+        self.step(g, 0.2, obstacle=brick)
+        self.assertIn(g.input.code("space"), g.input.taps)          # jumped, holding W
+        self.step(g, 2.0, obstacle=brick)
+        self.assertGreater(g.pose.feet[0], 40)                       # up over its front edge
+        it = next(i for i in g.brain.intents.values() if i.kind == "unstick")
+        self.assertEqual(it.status, "done: free")
+
+    def test_tries_other_ways_when_straight_on_fails(self):
+        g = self.game(start=(0.0, 0.0, 0.0))
+        g.maps = types.SimpleNamespace(nav=None, text=lambda: "")
+        wall = lambda x, y: x >= 30     # noqa: E731  too high straight on: only sideways works
+        it = g.brain.add("unstick", T.LEGS | T.HANDS | T.GAZE, P.SURVIVAL - 1, "unstick", ttl=6)
+        self.step(g, 4.0, obstacle=wall)
+        self.assertEqual(it.status, "done: free")
+        self.assertGreater(abs(g.pose.feet[1]), 40)                  # got away to a side

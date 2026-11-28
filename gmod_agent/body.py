@@ -16,7 +16,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import audio
-from .brain import T
+from .brain import P, T
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +110,8 @@ class Body:
         self.last_instinct_turn = 0.0
         self._last_gunshot: tuple[float, float] | None = None  # (time, bearing)
         self._still_since: float | None = None
+        self._unstuck_t = 0.0
+        self._unstick_log: list[float] = []
         self.last_blocked = 0.0                  # when walking last got blocked (roam reads it)
         self._prev_small: np.ndarray | None = None
         self.walking_blocked = False
@@ -265,15 +267,19 @@ class Body:
             self.game.on_round_boundary()
 
     def _check_blocked(self, frame, now: float) -> None:
-        """Raw walking (the model's `walk` keys, not a route) that doesn't get anywhere: we're
-        pressed against something. With the exact position: the position doesn't change; without
-        it: the view barely changes. Routes detect and handle this themselves."""
+        """One progress check for every way the legs are driven (a route, roaming, the model's
+        own keys): pushing but not moving means something is in the way (a kerb, a fence, the
+        side of a pit). With the exact position: the position doesn't change; without it: the
+        view barely changes. The body then gets itself out (reflex.Unstick: crouch jumps, the
+        way it was pushing first, then toward the highest floor in reach, then the sides and
+        back) and whoever drives the legs carries on or replans. If even that fails twice, the
+        driver is told it's stuck there and must choose something else."""
         small = np.asarray(frame.convert("L").resize((96, 54)), np.float32)[10:44, 24:72]
         prev, self._prev_small = self._prev_small, small
         brain = getattr(self.game, "brain", None)
         legs = brain.winners.get(T.LEGS) if brain is not None else None
         if (prev is None or not self.walking() or not self.instincts or not self.game.model_playing()
-                or legs is None or legs.kind != "keys"):
+                or legs is None or legs.kind == "unstick"):
             self._still_since = None
             return
         pose = self.game.pose.current(0.4) if getattr(self.game, "pose", None) else None
@@ -282,11 +288,24 @@ class Body:
             self._still_since = None
             return
         self._still_since = self._still_since or now
-        if now - self._still_since > 0.6:
-            self._still_since = None
-            self.last_blocked = now
-            brain.finish(legs, "failed: walking but not moving (blocked)")
-            self.game.events.add("instinct", "walking but not moving (blocked): stopped walking")
+        if now - self._still_since < 0.6:
+            return
+        self._still_since = None
+        self.last_blocked = now
+        if now - self._unstuck_t < 2.0:
+            return                     # just tried: give the driver a moment to choose differently
+        self._unstuck_t = now
+        self._unstick_log = [t for t in self._unstick_log if now - t < 20] + [now]
+        if len(self._unstick_log) > 2:
+            self._unstick_log.clear()
+            brain.finish(legs, "failed: stuck here, jumping out didn't work; choose another way")
+            self.game.events.add("instinct", "stuck: jumping out failed twice; that way is closed")
+            return
+        if legs.kind == "keys":
+            brain.finish(legs, "failed: walking but not moving (stuck)")   # raw keys don't replan
+        brain.add("unstick", T.LEGS | T.HANDS | T.GAZE, P.SURVIVAL - 1, "body", args={"push": brain.pushing_rel},
+                  why=f"pushing but not moving ({legs.kind} #{legs.id})", ttl=5.0)
+        self.game.events.add("instinct", "pushing but not moving: getting out")
 
     # sound instincts ------------------------------------------------------------------
     # sound category -> how loud it must be to count (C4 warnings)

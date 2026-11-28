@@ -77,6 +77,8 @@ class Out:
     turn_ms: float = 0.0
     travel: float | None = None                  # world yaw (Source, CCW) to walk toward
     keys: tuple[str, ...] | None = None          # raw movement keys relative to the view
+    heading: float | None = None                 # or a direction in the daemon's own heading (input.yaw,
+                                                 # + right): keys chosen after this tick's turn
     crouch: bool = False
     jump: str = ""                               # "plain" | "crouch" (one shot)
     hold_jump: bool = False                      # swimming up, climbing out of water
@@ -141,6 +143,7 @@ class Brain:
         self.firing = False
         self.last_fire = 0.0
         self.crouch_jump_until = 0.0
+        self.pushing_rel = 0.0          # the way the legs last pushed, degrees right of the view
         self.winners: dict[T, Intent] = {}
         self.history: list[str] = []          # ended intents, for the models
         self.manual_until = 0.0               # raw view commands (sweep, level) own the view meanwhile
@@ -314,6 +317,7 @@ class Brain:
         turn_ms = 0.0
         travel = keys = None
         crouch = hold_jump = False
+        heading = None
         avoid: set[float] = set()
         fire = None
         jump = ""
@@ -326,6 +330,8 @@ class Brain:
                     travel = o.travel
                 if o.keys is not None:
                     keys = o.keys
+                if o.heading is not None:
+                    heading = o.heading
                 avoid |= set(o.avoid)
                 hold_jump |= o.hold_jump
             jump = jump or o.jump
@@ -339,12 +345,15 @@ class Brain:
         moves: tuple[str, ...] = ()
         if keys is not None:
             moves = keys
+        elif heading is not None:
+            moves = keys_for(wrap(heading - float(getattr(g.input, "yaw", 0.0))))
         elif travel is not None:
             view = g.pose.world_yaw() if ctx.pose is not None else None
             if view is not None:
                 moves = self._dither(-wrap(travel - view), avoid)
         if moves:
             moves = self._personal_space(moves, ctx)
+            self.pushing_rel = KEY_ANGLES.get(tuple(sorted(moves)), self.pushing_rel)
         now = ctx.now
         if jump:
             g.input.tap(g.input.code("space"), 0.03)
@@ -603,7 +612,8 @@ class Keys:
     """Walk with raw movement keys relative to the view (and jump/crouch with them)."""
 
     def step(self, brain: Brain, it: Intent, ctx: Ctx) -> Out:
-        o = Out(keys=tuple(k for k in it.args.get("keys", ()) if k in "wasd"),
+        o = Out(keys=tuple(k for k in it.args.get("keys", ()) if k in "wasd") if "heading" not in it.args else None,
+                heading=it.args.get("heading"),
                 crouch="ctrl" in it.args.get("keys", ()), hold_jump="space" in it.args.get("keys", ()))
         if it.args.get("jump") and not it.state.get("jumped"):
             it.state["jumped"] = True

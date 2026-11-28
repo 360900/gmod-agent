@@ -22,7 +22,7 @@ import math
 import threading
 import time
 
-from .brain import P, T, fire_guard
+from .brain import Out, P, T, controller, fire_guard
 
 log = logging.getLogger(__name__)
 
@@ -251,3 +251,73 @@ class Reflexes:
             g.events.add("instinct", f"{why}: getting out the shortest way")
         finally:
             self._escaping.release()
+
+
+# --- stuck: get out, the way a player would ----------------------------------------------------
+@controller("unstick")
+class Unstick:
+    """The legs push but the body doesn't move (a brick, a kerb, a pit, a train track): try
+    crouch jumps while holding W, first straight on, then toward the way out. With the map, the
+    way out is the highest floor nearby that a crouch jump reaches (18-56 units up); without it,
+    left, right and back in turn. Done as soon as we rose or got away."""
+
+    TRIES = 4
+
+    def step(self, brain, it, ctx) -> Out:
+        st = it.state
+        pose = ctx.pose
+        g = ctx.game
+        if "dirs" not in st:
+            st.update(dirs=self._directions(g, pose, ctx, float(it.args.get("push", 0.0))), k=0, phase="turn", t=ctx.now,
+                      start=pose.feet if pose is not None else None)
+        start = st["start"]
+        if pose is not None and start is not None and (
+                pose.feet[2] - start[2] > 14 or math.dist(pose.feet[:2], start[:2]) > 48):
+            brain.finish(it, "done: free")
+            g.events.add("instinct", "stuck: got out")
+            return Out()
+        if st["k"] >= len(st["dirs"]):
+            brain.finish(it, "failed: still stuck after jumping every way")
+            g.events.add("instinct", "stuck and couldn't jump out: pick another way, or use a ladder or a prop")
+            return Out()
+        rel = st["dirs"][st["k"]]           # degrees right of the view at the start of this try
+        if st["phase"] == "turn":
+            st.update(phase="face", t=ctx.now, aim=g.yaw_total + rel)
+        err = wrap(st["aim"] - g.yaw_total)
+        if st["phase"] == "face":
+            if abs(err) > 8 and ctx.now - st["t"] < 0.6:
+                return Out(turn=(max(-25.0, min(25.0, err)), 0.0), keys=())
+            st.update(phase="jump", t=ctx.now)
+            return Out(keys=("w",), jump="crouch")
+        if ctx.now - st["t"] < 0.9:          # in the air, still pushing forward
+            return Out(keys=("w",))
+        st.update(k=st["k"] + 1, phase="turn")
+        return Out(keys=())
+
+    @staticmethod
+    def _directions(g, pose, ctx, push: float = 0.0) -> list[float]:
+        """Where to try, as turns right of the current view: the way we were pushing, the
+        highest floor a crouch jump reaches, then the sides and back."""
+        dirs = [push]
+        nav = g.maps.nav if getattr(g, "maps", None) is not None else None
+        if nav is not None and pose is not None and ctx.view_yaw is not None:
+            try:
+                import numpy as np
+
+                P_ = nav.M.P
+                d = np.hypot(P_[:, 0] - pose.feet[0], P_[:, 1] - pose.feet[1])
+                rise = P_[:, 2] - pose.feet[2]
+                ok = (d > 24) & (d < 160) & (rise > 18) & (rise <= 56)
+                if ok.any():
+                    # the highest reachable floor, nearest first among the high ones
+                    idx = np.nonzero(ok)[0]
+                    best = idx[np.lexsort((d[idx], -np.round(rise[idx] / 8)))][0]
+                    yaw = math.degrees(math.atan2(P_[best, 1] - pose.feet[1], P_[best, 0] - pose.feet[0]))
+                    dirs.insert(0, -wrap(yaw - ctx.view_yaw))
+            except Exception:
+                log.exception("unstick: map candidates")
+        for r in (push + 90.0, push - 90.0, push + 180.0):
+            r = wrap(r)
+            if all(abs(wrap(r - x)) > 30 for x in dirs):
+                dirs.append(r)
+        return dirs[:Unstick.TRIES]
