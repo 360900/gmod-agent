@@ -660,9 +660,9 @@ class Game:
         if op == "stoptrack":
             self.tracker and self.tracker.stop()
             return "stopped tracking"
-        if (op in ("aim", "aimat", "goto", "sweep", "level", "stop", "stopmove", "walk", "attack", "cjump")
+        if (op in ("aim", "aimat", "sweep", "level", "stop", "stopmove", "walk", "attack", "cjump")
                 and self.navigator and self.navigator.active):
-            self.navigator.stop()   # the model moves by hand now (a new goto starts afresh)
+            self.navigator.stop()   # the model moves by hand now (a new goto just re-targets)
         if op in ("aim", "aimat", "goto", "sweep", "level", "stop") and self.tracker and self.tracker.active:
             self.tracker.stop()   # the model aims by hand now
         if op == "stopshoot" and self.tracker and self.tracker.active:

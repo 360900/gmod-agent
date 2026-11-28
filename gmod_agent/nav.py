@@ -100,7 +100,7 @@ class Navigator:
         sx, sy = fx * scale, fy * scale
         tpl = small[int(sy) - PATCH:int(sy) + PATCH, int(sx) - PATCH:int(sx) + PATCH].copy()
         now = time.monotonic()
-        with self._lock:
+        with self._lock:   # replaces any goal: walking goes on, now toward the new one
             self.goal = {"yaw": g.yaw_total + yaw_to_goal, "y": sy, "tpl": tpl if tpl.size == (2 * PATCH) ** 2 else None,
                          "tpl_t": now, "until": now + ms / 1000, "t0": now, "seen": now, "tries": 0,
                          "door_t": 0.0, "hit0": g.body.last_hit, "walk_t": 0.0}
