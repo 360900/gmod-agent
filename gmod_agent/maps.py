@@ -55,7 +55,11 @@ class MapManager:
 
     # input ---------------------------------------------------------------------------------------
     def on_pose(self, pose) -> None:
-        """Called by the pose tracker for every new position."""
+        """Called by the pose tracker for every new position. Only positions of our own living
+        body count: a spectator's camera flies through walls and fits any map."""
+        body = getattr(self.game, "body", None)
+        if body is not None and (body.dead or body.hud.role in (None, "ghost")):
+            return
         eye = pose.eye
         if not self.samples or math.dist(eye, self.samples[-1]) >= SAMPLE_SPACING:
             self.samples.append(eye)
@@ -98,6 +102,12 @@ class MapManager:
     def _restore_places(self, name: str) -> None:
         for label, p in self._state().get("places", {}).get(name, {}).items():
             self.game.world.add("thing", tuple(p), name=label)
+
+    def new_round(self) -> None:
+        """Round over (maybe a map change too): positions from before don't vouch for what comes."""
+        if self.state != "ready":
+            self.samples.clear()
+            self._tried_with = 0
 
     def forget(self, why: str) -> None:
         """Map change or a match that stopped fitting: identify again from fresh samples."""

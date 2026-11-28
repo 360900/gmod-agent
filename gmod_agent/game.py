@@ -377,6 +377,8 @@ class Game:
         self.round_no += 1
         self.body.dead = False
         self.evidence.new_round()
+        if self.maps is not None:
+            self.maps.new_round()
         if self.orders.get("t"):
             # keep t non-zero (duo mode stays duo: may_shoot must not fall back to solo rules)
             self.orders = {"text": "", "situation": "", "goal": "", "shoot": "", "t": self.orders["t"]}
