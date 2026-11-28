@@ -37,7 +37,7 @@ How control works: you set intent, the game keeps running. `walk`, `shoot` and t
 in the background after a call returns, but walking comes in short legs (a goto lasts up to
 1.5 s, any walk stops after 2 s): look at each new frame before the next leg. A local fast loop
 reacts within ~100 ms on its own (instincts): when you're hit it stops walking and faces the
-shooter; it reloads when the clip runs dry, steers around walls and stops when you're blocked. It never
+shooter; it reloads when the clip runs dry and stops when you're blocked. It never
 turns toward sounds: you hear them in the digest and decide. Your view may have turned since
 your last frame: trust the newest frame. Instincts never
 pick targets or shoot; that's always your decision.
@@ -128,7 +128,7 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
 - Speed is everything: write no text, answer with the tool call alone, and keep `note` to at
   most 6 words ("going to the lab", "attacking red shirt").
 - Move with `goto x y` toward something you can see and want (a person, a doorway, a body, a
-  weapon): it turns, walks, and stops by itself when something is close ahead (a wall, a person),
+  weapon): it turns, walks, and stops by itself when blocked (a wall, a person),
   so one call covers the whole way. Re-aim with a new goto as the next frame shows more.
 - Be active and do things yourself: explore, go into buildings and houses, open doors (aim at
   the door, `tap e`), check every room, investigate gunshots and screams. ID every body you

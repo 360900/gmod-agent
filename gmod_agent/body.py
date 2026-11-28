@@ -115,9 +115,9 @@ class Body:
         self.last_blocked = 0.0                  # when walking last got blocked (roam reads it)
         self._prev_small: np.ndarray | None = None
         self.walking_blocked = False
-        self._goto: dict | None = None  # {"t0", "until"} while walking to a goto target
         self._assist_turned = 0.0      # how far walk assist turned during the current walk
         self._assist_logged = 0.0
+        self._goto: dict | None = None  # {"t0", "until"} while walking to a goto target
         self.in_round = False          # a role was shown since the last round boundary
         self.dead = False              # died this round: out until the next one
         self._no_hp_since: float | None = None
@@ -154,7 +154,7 @@ class Body:
 
     def goto(self, ms: float) -> None:
         """Walk forward for up to ms toward what is under the crosshair; _goto_tick ends it
-        early when something is close ahead."""
+        early when blocked or hit."""
         with self._lock:
             self.walk(["w"], ms)
             now = time.monotonic()
@@ -168,15 +168,7 @@ class Body:
         if now >= gt["until"] or g.input.code("w") not in g.input.held:
             self._goto = None
             return
-        depth = getattr(g, "depth", None)
-        if not depth or depth.frame_t < gt["t0"]:
-            return  # no reading of the new heading yet
-        space = depth.fresh()
-        from .depth import NEAR
-
-        if space and space[2] >= NEAR:
-            self.stop_move()
-            g.events.add("instinct", "goto: something close ahead, stopped walking")
+        # It ends when time is up, when blocked (_check_blocked) or when hit (_on_hit).
 
     def stop_move(self) -> None:
         self._goto = None

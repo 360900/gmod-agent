@@ -414,17 +414,8 @@ class BodyTest(unittest.TestCase):
         self.assertAlmostEqual(natural_turn_ms(-90), 225)
         self.assertEqual(natural_turn_ms(360), 450)
 
-    def test_goto_walks_and_stops_when_something_is_close(self):
-        from gmod_agent.depth import NEAR
-
-        class FakeDepth:
-            space, frame_t = None, 0.0
-
-            def fresh(self):
-                return self.space
-
+    def test_goto_walks_through_doors_and_stops_when_time_is_up(self):
         g = make_game()
-        g.depth = FakeDepth()
         g.snapshot()
         out, _ = g.run_commands("goto 600 216")    # right of the centre of a 768x432 frame
         self.assertIn("walking up to 1500 ms", out[0])
@@ -432,12 +423,10 @@ class BodyTest(unittest.TestCase):
         self.assertEqual(g.input.turns[-1][1], 0)  # heading only, the view stays level
         w = g.input.code("w")
         self.assertIn(w, g.input.held)
-        g.depth.space, g.depth.frame_t = [0.5, 0.5, NEAR + 0.5, 0.5, 0.5], time.monotonic() - 10
         g.body._goto_tick(time.monotonic())
-        self.assertIn(w, g.input.held)             # that reading is from before the turn
-        g.depth.frame_t = time.monotonic()
+        self.assertIn(w, g.input.held)             # something close ahead (a door) is no reason to stop
+        g.body._goto["until"] = 0
         g.body._goto_tick(time.monotonic())
-        self.assertNotIn(w, g.input.held)          # close ahead: stopped
         self.assertIsNone(g.body._goto)
 
 

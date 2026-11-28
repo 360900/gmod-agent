@@ -132,7 +132,7 @@ background after the call returns, until you change them, so you never stand sti
   aim <yaw> [pitch] [ms]    turn by degrees (+yaw right, +pitch up); ms>0 = smooth turn
   aimat <x> <y> [ms]        put pixel (x,y) of the LAST image under the crosshair
   goto <x> <y> [ms]         turn toward pixel (x,y) of the LAST image and walk there (default 1500,
-                            max 3000 ms); stops on its own when something is close ahead, you're
+                            max 3000 ms); stops on its own when you're
                             blocked or you get hit. Walk in short legs and look at each new frame
   fire [n] [gap_ms]         click attack n times now (default 1, gap 120 ms)
   click [x y] / rclick [x y] / move x y   click/hover at a pixel of the last image (menus, popups);
