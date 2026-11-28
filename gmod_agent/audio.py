@@ -78,13 +78,14 @@ class LinkKeeper(threading.Thread):
         super().__init__(daemon=True, name="pw-links")
         self.app = re.compile(app_pattern, re.I)
         self.interval = interval
-        self.rules: list[tuple[str, str, str]] = []  # (our node name, game media.class, "in"/"out")
+        # (our node name, game media.class, "in"/"out", application regex or None for the game's)
+        self.rules: list[tuple[str, str, str, re.Pattern | None]] = []
         self.monitors: list[str] = []                # our nodes also played on the default output
         self.status: dict[str, int] = {}
         self._stop = threading.Event()
 
-    def add(self, our_node: str, game_class: str, game_side_direction: str) -> None:
-        self.rules.append((our_node, game_class, game_side_direction))
+    def add(self, our_node: str, game_class: str, game_side_direction: str, app: str | None = None) -> None:
+        self.rules.append((our_node, game_class, game_side_direction, re.compile(app, re.I) if app else None))
 
     def add_monitor(self, our_node: str) -> None:
         self.monitors.append(our_node)
@@ -97,11 +98,12 @@ class LinkKeeper(threading.Thread):
             log.warning("pw-dump failed: %s", exc)
             return
         self._sync_monitors(dump, nodes, ports, links)
-        for our_name, game_class, game_dir in self.rules:
+        counts: dict[str, int] = {}
+        for our_name, game_class, game_dir, app in self.rules:
             ours = [i for i, p in nodes.items() if p.get("node.name") == our_name]
             games = [i for i, p in nodes.items()
-                     if p.get("media.class") == game_class and self.app.search(p.get("application.name", ""))]
-            count = 0
+                     if p.get("media.class") == game_class and (app or self.app).search(p.get("application.name", ""))]
+            count = counts.get(our_name, 0)
             for o in ours:
                 our_ports = _ports_of(ports, o, "in" if game_dir == "out" else "out")
                 for g in games:
@@ -114,8 +116,8 @@ class LinkKeeper(threading.Thread):
                         count += 1
                         if pair not in links:
                             subprocess.run(["pw-link", str(pair[0]), str(pair[1])], capture_output=True, timeout=3)
-            self.status[our_name] = count
-        return
+            counts[our_name] = count
+        self.status.update(counts)
 
     def _sync_monitors(self, dump, nodes, ports, links) -> None:
         """Link our playback nodes to the default output (followed as the user switches it),
@@ -390,6 +392,9 @@ class Speaker:
     def __init__(self, links: LinkKeeper, rate: int = RATE, monitor: bool = True):
         self.rate = rate
         links.add(self.NODE, "Stream/Input/Audio", "in")
+        # Garry's Mod sends voice chat through Steam, and the Steam client records the microphone
+        # itself: its capture stream is the one that reaches other players.
+        links.add(self.NODE, "Stream/Input/Audio", "in", app=r"^steam$")
         if monitor:
             links.add_monitor(self.NODE)
         self.links = links
