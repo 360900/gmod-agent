@@ -285,6 +285,75 @@ class Tracker:
                                  react_at=now + random.uniform(*REACTION), gain=random.uniform(*GAIN))
         self._wake.set()
 
+    # self-defence -----------------------------------------------------------------------
+    DEFEND_S = 2.5          # how long return fire lasts after the last hit
+    LOOK_OFF = 18.0         # degrees from the crosshair a shooter may stand after we face the shots
+
+    def defend(self, bearing: float) -> None:
+        """Shot at (a hit right after a gunshot from `bearing`, + right): turn toward the shots,
+        look for who is there, and fire back only when exactly one person is there. With several
+        people there it holds fire and says so: then the model decides."""
+        now = time.monotonic()
+        t = self.target
+        if t is not None and t.fire:   # already fighting back: keep at it while the hits come
+            t.until = max(t.until, now + self.DEFEND_S)
+            return
+        if getattr(self, "_defending", False) or not self.detector.available:
+            return
+        self._defending = True
+        threading.Thread(target=self._defend, args=(bearing,), daemon=True, name="defend").start()
+
+    def _defend(self, bearing: float) -> None:
+        from .audio import bearing_text, mirror_behind
+        from .game import natural_turn_ms
+
+        g = self.game
+        try:
+            nav = getattr(g, "navigator", None)
+            if nav is not None and nav.active:
+                nav.stop("under fire, stopped")
+            g.body.stop_move()
+            # Stereo can't tell front from back: look where the shots seem to be, then behind.
+            turns = (bearing, mirror_behind(bearing) - bearing)
+            for i, turn in enumerate(turns):
+                g.body.last_model_aim = time.monotonic()
+                g.turn(turn, 0.0, natural_turn_ms(turn))
+                people = self._people_ahead()
+                if len(people) == 1:
+                    box = people[0]
+                    self.engage((box[0] + box[2]) / 2, box[1] + 0.3 * (box[3] - box[1]), True, self.DEFEND_S * 1000)
+                    g.events.add("instinct", f"under fire: turned to the shots ({bearing_text(bearing)}"
+                                 + (", from behind" if i else "") + ") and fired back at the one player there")
+                    return
+                if len(people) > 1:
+                    g.events.add("instinct", f"under fire from {bearing_text(bearing)}"
+                                 + (" (behind)" if i else "") + f": {len(people)} players there, holding fire "
+                                 "(can't tell who shot)")
+                    return
+            g.events.add("instinct", f"under fire from {bearing_text(bearing)}: turned there, but can't see "
+                                     "the shooter; take cover")
+        except Exception:
+            log.exception("defend")
+        finally:
+            self._defending = False
+
+    def _people_ahead(self) -> list[tuple]:
+        """People within LOOK_OFF degrees of the crosshair in a fresh frame (not our own hands)."""
+        g = self.game
+        frame = g.capture.frame(after=time.monotonic() + 0.02, timeout=0.3)
+        w, h = frame.size
+        proj = self._proj(frame)
+        half = proj.focal * math.tan(math.radians(self.LOOK_OFF))
+        region = (max(0, w / 2 - half * 1.6), 0, min(w, w / 2 + half * 1.6), h)
+        found = []
+        for d in self.detector.detect(frame, region):
+            if is_viewmodel(d, w, h):
+                continue
+            yaw, _ = proj.pixel_to_turn((d[0] + d[2]) / 2, (d[1] + d[3]) / 2)
+            if abs(yaw) <= self.LOOK_OFF:
+                found.append(d)
+        return found
+
     def stop(self, why: str = "") -> None:
         with self._lock:
             t, self.target = self.target, None

@@ -797,7 +797,11 @@ class TrackerTest(unittest.TestCase):
             time.sleep(1 / 30)
 
     def test_attack_aims_like_a_person_and_checks_the_name(self):
+        import random
+
         from gmod_agent.track import Tracker
+
+        random.seed(3)
 
         g = make_game()
         target_yaw, names = [12.0], ["Bob"]
@@ -827,6 +831,43 @@ class TrackerTest(unittest.TestCase):
         self.assertTrue(any("different name" in e.text for e in g.events.since(0)))
         g.run_commands("aim 5")                            # aiming by hand ends the attack
         self.assertFalse(tr.active)
+
+    def test_shot_at_faces_the_shooter_and_fires_back(self):
+        from gmod_agent.track import Tracker
+
+        for shooter_yaw, heard in ((40.0, 40.0), (150.0, 30.0)):   # in front; behind (stereo mirror)
+            g = make_game()
+            tr = Tracker(g, detector=self.world(g, [shooter_yaw], ["Bob"]))
+            g.tracker = tr
+            g.body.last_shot_hit = time.monotonic()        # really under fire: the shooting gate allows it
+            tr._defend(heard)
+            self.assertAlmostEqual(sum(t[0] for t in g.input.turns), shooter_yaw, delta=3)
+            self.assertIsNotNone(tr.target)
+            self.assertTrue(tr.target.fire)
+            self.assertTrue(any("fired back" in e.text for e in g.events.since(0)))
+
+    def test_shot_at_holds_fire_when_it_cant_tell_who(self):
+        from gmod_agent.track import Tracker
+
+        g = make_game()
+        proj = view.Projection(100, self.W, self.H)
+
+        class TwoPeople:
+            available = True
+
+            def detect(self, frame, region):
+                rel = 40.0 - sum(t[0] for t in g.input.turns)
+                x = proj.yaw_to_x(rel)
+                return [(x - 60, 620.0, x + 60, 920.0, 0.9), (x + 90, 620.0, x + 210, 920.0, 0.9)]
+
+        g.capture = type("C", (), {"width": self.W, "height": self.H, "frame_age": 0.0,
+                                   "frame": lambda self, after=None, timeout=1.0: Image.new("RGB", (2560, 1440))})()
+        g.fov = 100
+        tr = Tracker(g, detector=TwoPeople())
+        g.tracker = tr
+        tr._defend(40.0)
+        self.assertIsNone(tr.target)                       # nobody gets shot
+        self.assertTrue(any("holding fire" in e.text for e in g.events.since(0)))
 
     def test_flick_is_not_perfect(self):
         from gmod_agent.track import Tracker

@@ -446,7 +446,11 @@ class Body:
         if self.walking():   # walking on while being shot is how you die
             self.stop_move()
             self.game.events.add("instinct", "hit: stopped walking")
-        t, bearing = self._last_gunshot
+        tracker = getattr(self.game, "tracker", None)
+        if tracker is not None and tracker.detector.available:
+            tracker.defend(self._last_gunshot[1])   # face the shots, find the shooter, fire back if clear
+            return
+        t, bearing = self._last_gunshot   # no person detector: at least face the shots
         if time.monotonic() - t < 0.6 and abs(bearing) > 10:
             self._turn(bearing, f"hit: faced the shots {audio.bearing_text(bearing)}", verify="gunshot")
 

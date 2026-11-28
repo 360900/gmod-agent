@@ -125,6 +125,10 @@ SITUATION, shown at the top of every result. Carry them out FAST, understanding 
 
 - You have a player's hands: combine keys and actions in one call (`walk w+ctrl 1500`,
   `walk w+space 900` to get over something, `attack x y; walk a 600; tap space`); see below.
+- Shot at, a local reflex reacts within a fraction of a second: it stops, turns toward the
+  shots and fires back when exactly one player is there ("under fire: ... fired back"). Keep
+  that fight going (attack the same player) or take cover; when it says it can't tell who shot
+  or can't see the shooter, find them yourself and only then attack.
 - You may only shoot whom YOU MAY SHOOT names, or someone you hear and see shooting at you
   (gunshots and hits). attack/shoot/fire are refused otherwise. Losing HP without gunshots is
   the environment (cactus, fire, a fall, water): step away from it, never shoot anyone over it.
@@ -194,7 +198,9 @@ for shooting. Examples: "Go to the group in the lab, stay with them. Do not shoo
 the red shirt; kill him only when sweep shows nobody else around."
 
 The pilot can only shoot whom the `shoot` field of set_orders names (or someone shooting at it
-right now, gunshots and hits). Fill it in, by name and look with the reason, only for a proven
+right now, gunshots and hits). When it's shot at, a reflex turns to the shooter and fires back at
+once if exactly one player is there; that's self-defense: put the shooter in `shoot` so the
+pilot can finish the fight, and call it out ("X is shooting me!"). Fill it in, by name and look with the reason, only for a proven
 Traitor or a target you are ABSOLUTELY SURE about, and clear it when that's over. Losing HP
 without gunshots is the environment (cactus, fire, fall), never a reason to shoot.
 Allow a kill only when you are ABSOLUTELY SURE it is permitted: as Innocent/Detective only for
