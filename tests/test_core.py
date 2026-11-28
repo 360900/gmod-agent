@@ -2176,5 +2176,51 @@ console.log(JSON.stringify({
         self.assertIn('"callout"', src.split("// pure helpers")[0])   # callouts have a kind of their own
 
 
+class CalibrateTest(unittest.TestCase):
+    def test_fov_check_on_a_second_run(self):
+        """The game's true degrees per count are 0.9x the config's. The first run saved
+        yaw_scale 0.95; the second must measure the rest and still report an exact FOV."""
+        from unittest import mock
+
+        true_scale = 0.9         # the right yaw_scale: the game turns nominal / 0.9 per count
+        nominal = 0.022
+        view = [0.0, 0.0]        # yaw, pitch
+        saved = {}
+
+        class Inp:
+            yaw_per_count = nominal / 0.95       # the first run's calibration applied
+            pitch_per_count = nominal
+
+            def level(self):
+                pass
+
+            def turn(self, yaw, pitch, duration=0.0):
+                view[0] += yaw / self.yaw_per_count * nominal / true_scale   # what the game does
+                view[1] += pitch
+
+        g = type("G", (), {})()
+        g.input, g.fov, g.act_lock = Inp(), 90.0, threading.Lock()
+        g.check_input = lambda: None
+        g.apply_calibration = lambda cal: None
+        g.capture = type("C", (), {"width": 1600, "height": 900, "frame": lambda self, **k: tuple(view)})()
+        from gmod_agent.view import Projection
+
+        focal = Projection(90.0, calibrate.WORK_W, round(900 * calibrate.WORK_W / 1600)).focal
+
+        def phase(a, b):   # image shift of a pure turn, as phase correlation would find it
+            dx = -focal * math.tan(math.radians((b[0] - a[0] + 180) % 360 - 180))
+            dy = focal * math.tan(math.radians(b[1] - a[1]))
+            return dx, dy, 50.0
+
+        with mock.patch.object(calibrate, "_gray", lambda f: f), \
+                mock.patch.object(calibrate, "phase_shift", phase), \
+                mock.patch.object(calibrate, "load", lambda: {"yaw_scale": 0.95}), \
+                mock.patch.object(calibrate, "save", saved.update), \
+                mock.patch.object(calibrate.time, "sleep", lambda s: None):
+            res = calibrate.run(g, lambda line: None)
+        self.assertAlmostEqual(saved["yaw_scale"], true_scale, places=3)
+        self.assertAlmostEqual(res["fov_check"], 1.0, places=3)
+
+
 if __name__ == "__main__":
     unittest.main()
