@@ -141,6 +141,7 @@ class Game:
         self.turned_since = [0.0, 0.0]
         self.turn_log: deque = deque(maxlen=400)   # (time, yaw, pitch) of every turn, for the tracker
         self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
+        self._mouse_was_free = False
         from .brain import Brain
         from .commands import Commands
         from .evidence import Evidence
@@ -462,12 +463,24 @@ class Game:
 
     # turning bookkeeping --------------------------------------------------------------
     def turn(self, yaw: float, pitch: float = 0.0, ms: float = 0.0) -> tuple[float, float]:
+        """Every view turn goes through here. None while the game doesn't hold the mouse (a
+        menu, the desktop overview): the turn would drag the desktop cursor, into hot corners."""
+        if self.mouse_free():
+            return 0.0, 0.0
         y, p = self.input.turn(yaw, pitch, ms / 1000)
         self.turned_since[0] += y
         self.turned_since[1] += p
         self.turn_log.append((time.monotonic(), y, p))
         self.yaw_total += y
         return y, p
+
+    def mouse_free(self) -> bool:
+        free = bool(getattr(self.focus, "cursor_free", None) and self.focus.cursor_free())
+        if free != self._mouse_was_free:
+            self._mouse_was_free = free
+            self.events.add("system", "The game let go of the mouse (a menu or the desktop): not turning"
+                            if free else "The game holds the mouse again: turning")
+        return free
 
     def fighting(self) -> bool:
         """Firing, or a fire intent is waiting for its target: no crouch-jumping (server rule)."""
@@ -819,7 +832,8 @@ class Game:
             return f"wait {ms:g}"
         if op == "level":
             self.brain.manual(0.3)
-            self.input.level()
+            if not self.mouse_free():
+                self.input.level()
             self.turned_since[1] = -self.model_pitch  # pitch is now 0, so the total change is -start
             return "level"
         if op == "sweep":

@@ -29,9 +29,13 @@ XML = f"""
 <node><interface name="{IFACE}">
   <method name="Active"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="i" direction="in"/>
     <arg type="s" direction="in"/><arg type="s" direction="in"/></method>
+  <method name="Cursor"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
 </interface></node>
 """
 SCRIPT_NAME = "gmod-agent-focus"
+# KWin effects that take over the whole screen: the game window stays "active" underneath, but
+# input goes to the effect (keys type into the overview's search)
+SCREEN_EFFECTS = {"overview", "windowview", "desktopgrid", "expo", "present", "cube", "screenshot"}
 
 
 class FocusGuard:
@@ -48,13 +52,19 @@ class FocusGuard:
         self.window_rect: tuple[float, float, float, float] | None = None
         self.desktop_rect: tuple[float, float, float, float] | None = None
         self._event = threading.Condition()
+        # the desktop cursor: while the game holds the mouse it doesn't move; when it does, the
+        # game has let go of it (a menu, the scoreboard, the map vote) or something else has the
+        # screen (the desktop overview): our turns would move the cursor, into a hot corner
+        self.cursor: tuple[float, float] | None = None
+        self.cursor_t = 0.0
+        self.effects: set[str] = set()    # KWin effects active now
 
     # state --------------------------------------------------------------------------
     @property
     def focused(self) -> bool:
         if self.backend == "none":
             return True
-        return bool(self.pattern.search(self.active_class))
+        return bool(self.pattern.search(self.active_class)) and not (self.effects & SCREEN_EFFECTS)
 
     def _set(self, cls: str, caption: str) -> None:
         was = self.focused
@@ -173,6 +183,9 @@ class FocusGuard:
                 if len(win) == 4 and self.pattern.search(cls):
                     self.window_rect = tuple(map(float, win))
                 self._set(cls, caption)
+            elif method == "Cursor":
+                x, y = params.unpack()
+                self.cursor, self.cursor_t = (float(x), float(y)), time.monotonic()
             invocation.return_value(None)
 
         self._bus.register_object(OBJ_PATH, node.interfaces[0], on_call, None, None)
@@ -192,6 +205,14 @@ function onActivated(w) {{
     report(w);
 }}
 function onMoved() {{ report(tracked); }}
+let cursorT = 0;
+workspace.cursorPosChanged.connect(function () {{
+    const now = Date.now();
+    if (now - cursorT < 40) return;
+    cursorT = now;
+    const p = workspace.cursorPos;
+    callDBus("{me}", "{OBJ_PATH}", "{IFACE}", "Cursor", p.x, p.y);
+}});
 workspace.windowActivated.connect(onActivated);
 workspace.virtualScreenGeometryChanged.connect(function () {{ report(workspace.activeWindow); }});
 onActivated(workspace.activeWindow);
@@ -209,7 +230,40 @@ onActivated(workspace.activeWindow);
             if self.changed_at_report:
                 break
             log.warning("KWin focus script sent nothing; loading it again")
+        self._watch_effects()
         log.info("Focus guard: KWin (active window: %s)", self.active_class or "unknown")
+
+    def _watch_effects(self) -> None:
+        """Follow KWin's active effects (the overview, the window switcher grid...)."""
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+            def on_changed(_c, _s, _p, _i, _sig, params):
+                iface, changed, _inv = params.unpack()
+                if iface == "org.kde.kwin.Effects" and "activeEffects" in changed:
+                    was = self.focused
+                    self.effects = set(changed["activeEffects"])
+                    if was != self.focused:
+                        log.info("Desktop effect %s: input %s", ", ".join(sorted(self.effects & SCREEN_EFFECTS)) or "closed",
+                                 "held" if not self.focused else "resumed")
+                        with self._event:
+                            self.changed_at = time.monotonic()
+                            self._event.notify_all()
+                        for cb in list(self.listeners):
+                            try:
+                                cb(self.focused)
+                            except Exception:
+                                log.exception("focus listener")
+
+            self._effects_sub = bus.signal_subscribe(
+                "org.kde.KWin", "org.freedesktop.DBus.Properties", "PropertiesChanged", "/Effects",
+                "org.kde.kwin.Effects", Gio.DBusSignalFlags.NONE, on_changed)
+            res = bus.call_sync("org.kde.KWin", "/Effects", "org.freedesktop.DBus.Properties", "Get",
+                                GLib.Variant("(ss)", ("org.kde.kwin.Effects", "activeEffects")), None,
+                                Gio.DBusCallFlags.NONE, 2000, None)
+            self.effects = set(res.unpack()[0])
+        except GLib.Error as exc:
+            log.warning("Can't follow KWin's effects (%s): the overview won't pause input", exc.message)
 
     def _start_x11(self) -> None:
         self.backend = "x11"
@@ -234,6 +288,17 @@ onActivated(workspace.activeWindow);
                 time.sleep(0.1)
 
         threading.Thread(target=poll, daemon=True, name="focus-x11").start()
+
+    def cursor_free(self, within: float = 1.0) -> bool:
+        """The desktop cursor moved lately away from the middle of the game window: the game
+        isn't holding the mouse, so turning would drag the cursor around the desktop."""
+        if self.cursor is None or time.monotonic() - self.cursor_t > within:
+            return False
+        if not self.window_rect:
+            return True
+        wx, wy, ww, wh = self.window_rect
+        cx, cy = self.cursor
+        return abs(cx - (wx + ww / 2)) > 0.12 * ww or abs(cy - (wy + wh / 2)) > 0.12 * wh
 
     def to_desktop(self, fx: float, fy: float) -> tuple[float, float]:
         """Fraction (0..1) of the game window -> fraction of the desktop, for the absolute pointer."""

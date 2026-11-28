@@ -578,3 +578,50 @@ class UnstickTest(World):
         self.step(g, 4.0, obstacle=wall)
         self.assertEqual(it.status, "done: free")
         self.assertGreater(abs(g.pose.feet[1]), 40)                  # got away to a side
+
+
+class MouseFreeTest(unittest.TestCase):
+    def guard(self):
+        from gmod_agent.focus import FocusGuard
+
+        f = FocusGuard(r"steam_app_4000")
+        f.backend, f.active_class = "kwin", "steam_app_4000"
+        f.window_rect = (0.0, 0.0, 2560.0, 1440.0)
+        return f
+
+    def test_cursor_free_only_when_it_moved_off_the_middle_lately(self):
+        import time as _t
+
+        f = self.guard()
+        self.assertFalse(f.cursor_free())                       # never reported: the game holds it
+        f.cursor, f.cursor_t = (1280.0, 720.0), _t.monotonic()
+        self.assertFalse(f.cursor_free())                       # parked in the middle: held
+        f.cursor = (300.0, 200.0)
+        self.assertTrue(f.cursor_free())                        # dragged off: a menu or the desktop
+        f.cursor_t -= 5
+        self.assertFalse(f.cursor_free())                       # quiet since: held again
+
+    def test_overview_takes_the_input(self):
+        f = self.guard()
+        self.assertTrue(f.focused)
+        f.effects = {"blur", "overview"}
+        self.assertFalse(f.focused)
+        f.effects = {"blur"}
+        self.assertTrue(f.focused)
+
+    def test_no_turning_while_the_mouse_is_free(self):
+        import time as _t
+
+        from test_core import make_game
+
+        g = make_game()
+        f = self.guard()
+        g.focus = f
+        moved = []
+        g.input.turn = lambda y, p, d: moved.append((y, p)) or (y, p)
+        f.cursor, f.cursor_t = (100.0, 100.0), _t.monotonic()
+        self.assertEqual(g.turn(10.0, 0.0), (0.0, 0.0))
+        self.assertEqual(moved, [])
+        f.cursor_t -= 5
+        self.assertEqual(g.turn(10.0, 0.0), (10.0, 0.0))
+        self.assertEqual(moved, [(10.0, 0.0)])
