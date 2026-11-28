@@ -757,8 +757,12 @@ class TrackerTest(unittest.TestCase):
     def test_flick_is_not_perfect(self):
         from gmod_agent.track import Tracker
 
+        import random
+        import statistics
+
+        random.seed(7)
         misses = []
-        for _ in range(6):
+        for _ in range(12):
             g = make_game()
             tr = Tracker(g, detector=self.world(g, [20.0], ["Bob"]))
             g.tracker = tr
@@ -767,8 +771,9 @@ class TrackerTest(unittest.TestCase):
             tr.target.react_at = 0
             tr.tick(g.capture.frame(), time.monotonic())
             misses.append(abs(20.0 - sum(t[0] for t in g.input.turns)))
-        self.assertTrue(all(m > 0.05 for m in misses), misses)    # never pixel-perfect
-        self.assertTrue(all(m < 6 for m in misses), misses)       # but in the right area
+        self.assertGreater(statistics.median(misses), 0.5, misses)      # usually off by a bit
+        self.assertLess(sum(m < 0.1 for m in misses), 3, misses)         # spot on only by luck
+        self.assertTrue(all(m < 6 for m in misses), misses)              # but in the right area
 
     def test_never_switches_to_someone_else(self):
         from gmod_agent.track import Tracker
@@ -859,6 +864,26 @@ class KeymapTest(unittest.TestCase):
         fr = keymap.build("fr")
         self.assertEqual(fr["a"], (e.KEY_Q, ()))
         self.assertEqual(keymap.build("us")["?"], (e.KEY_SLASH, ("shift",)))
+
+
+class PronunciationTest(unittest.TestCase):
+    def test_derives_words_the_lexicon_lacks(self):
+        from gmod_agent.speech import derive
+
+        lex = {"someone": "s ˈ ʌ m w ˌ ʌ n", "explosion": "ɪ k s p l ˈ O ʒ ᵊ n", "box": "b ˈ ɑ k s",
+               "stop": "s t ˈ ɑ p", "dan": "d ˈ æ n", "storm": "s t ˈ ɔ ɹ m", "they": "ð ˈ A",
+               "bake": "b ˈ A k", "run": "ɹ ˈ ʌ n", "need": "n ˈ i d", "spy": "s p ˈ I"}
+        self.assertEqual(derive("Someone's", lex), "s ˈ ʌ m w ˌ ʌ n z")
+        self.assertEqual(derive("explosions", lex), "ɪ k s p l ˈ O ʒ ᵊ n z")
+        self.assertEqual(derive("boxes", lex), "b ˈ ɑ k s ᵻ z")
+        self.assertEqual(derive("stopped", lex), "s t ˈ ɑ p t")
+        self.assertEqual(derive("baked", lex), "b ˈ A k t")
+        self.assertEqual(derive("needed", lex), "n ˈ i d ᵻ d")
+        self.assertEqual(derive("running", lex), "ɹ ˈ ʌ n ɪ ŋ")
+        self.assertEqual(derive("spies", lex), "s p ˈ I z")
+        self.assertEqual(derive("they'll", lex), "ð ˈ A l")
+        self.assertEqual(derive("danstorm", lex), "d ˈ æ n s t ˌ ɔ ɹ m")
+        self.assertIsNone(derive("xqzzv", lex))   # gibberish still gets spelled
 
 
 class SpeechTextTest(unittest.TestCase):

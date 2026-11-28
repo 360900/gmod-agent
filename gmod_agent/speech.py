@@ -222,6 +222,63 @@ KOKORO_EXTRA = {
 }
 
 
+VOICELESS = {"p", "t", "k", "f", "θ"}
+SIBILANTS = {"s", "z", "ʃ", "ʒ", "ʧ", "ʤ"}
+
+
+def _last_phone(ph: str) -> str:
+    return next((t for t in reversed(ph.split()) if t not in ("ˈ", "ˌ", "ː")), "")
+
+
+def _s_ending(ph: str) -> str:
+    """The -s of plurals, possessives and "is": "ᵻ z" after a hiss, "s" after a voiceless sound."""
+    last = _last_phone(ph)
+    return "ᵻ z" if last in SIBILANTS else "s" if last in VOICELESS else "z"
+
+
+def _ed_ending(ph: str) -> str:
+    last = _last_phone(ph)
+    return "ᵻ d" if last in ("t", "d") else "t" if last in VOICELESS | {"s", "ʃ", "ʧ"} else "d"
+
+
+def derive(word: str, lex: dict[str, str], depth: int = 0) -> str | None:
+    """Phonemes for a word the lexicon lacks, built from words it has: possessives and
+    contractions (someone's, they'll), plurals (explosions), -ed and -ing forms, and compounds
+    of two known words (danstorm). None when nothing fits: then it gets spelled out."""
+    w = word.lower().strip("'")
+    if w in lex:
+        return lex[w]
+    if depth > 1 or len(w) < 3:
+        return None
+
+    def base(b: str) -> str | None:
+        return lex.get(b) or derive(b, lex, depth + 1)
+
+    for suf, end in (("'s", None), ("s'", None), ("'ll", "l"), ("'re", "ɹ"), ("'ve", "v"), ("'d", "d"), ("'m", "m")):
+        if w.endswith(suf) and (b := base(w[:-len(suf)])):
+            return f"{b} {end or _s_ending(b)}"
+    if w.endswith("ies") and (b := lex.get(w[:-3] + "y")):
+        return f"{b} z"
+    for cut in (2, 1):   # boxes / explosions
+        if w.endswith("es"[-cut:]) and (b := lex.get(w[:-cut])) and (cut == 1 or _last_phone(b) in SIBILANTS):
+            return f"{b} {_s_ending(b)}"
+    if w.endswith("ied") and (b := lex.get(w[:-3] + "y")):
+        return f"{b} d"
+    if w.endswith("ed"):
+        for stem in (w[:-2], w[:-1], w[:-3] if len(w) > 4 and w[-3] == w[-4] else None):
+            if stem and (b := lex.get(stem)):
+                return f"{b} {_ed_ending(b)}"
+    if w.endswith("ing"):
+        for stem in (w[:-3], w[:-3] + "e", w[:-4] if len(w) > 5 and w[-4] == w[-5] else None):
+            if stem and (b := lex.get(stem)):
+                return f"{b} ɪ ŋ"
+    for i in range(len(w) - 3, 2, -1):   # two known words, the longer first part preferred
+        left, right = lex.get(w[:i]), lex.get(w[i:])
+        if left and right:
+            return f"{left} {right.replace('ˈ', 'ˌ')}"
+    return None
+
+
 class Voice:
     """Text to speech through sherpa-onnx: Kokoro (default, natural) or Piper (fastest on CPU).
     `spec` is "kokoro:<voice>" (e.g. kokoro:am_michael) or "piper:<speaker id>". Unknown words
@@ -238,6 +295,8 @@ class Voice:
             d = ensure("kokoro")
             extra = d / "lexicon-gmod-agent.txt"
             extra.write_text("".join(f"{w} {ph}\n" for w, ph in KOKORO_EXTRA.items()), encoding="utf-8")
+            self.learned = d / "lexicon-gmod-agent-learned.txt"   # words derived while playing
+            self.learned.touch()
             names = self._kokoro_speakers(d / "model.onnx")
             voice = voice or "am_michael"
             if voice not in names:
@@ -247,9 +306,9 @@ class Voice:
             model = so.OfflineTtsModelConfig(
                 kokoro=so.OfflineTtsKokoroModelConfig(
                     model=str(d / "model.onnx"), voices=str(d / "voices.bin"), tokens=str(d / "tokens.txt"),
-                    lexicon=f"{extra},{d / 'lexicon-us-en.txt'}", lang="en-us"),
+                    lexicon=f"{extra},{self.learned},{d / 'lexicon-us-en.txt'}", lang="en-us"),
                 num_threads=threads, provider=_provider())
-            lexicons = [extra, d / "lexicon-us-en.txt"]
+            lexicons = [extra, self.learned, d / "lexicon-us-en.txt"]
         else:
             v = ensure("tts")
             lex = ensure("lexicon")
@@ -259,13 +318,17 @@ class Voice:
                 num_threads=threads, provider=_provider())
             self.sid = int(voice or 0)
             lexicons = [lex]
+            self.learned = None
+        self._model = model
         self.tts = so.OfflineTts(so.OfflineTtsConfig(model=model, max_num_sentences=1))
-        self.words: set[str] = set()
+        self.lex: dict[str, str] = {}   # word -> phonemes; earlier files win, as in sherpa-onnx
         for path in lexicons:
             with open(path, encoding="utf-8", errors="replace") as f:
                 for line in f:
-                    if line.strip():
-                        self.words.add(line.split(maxsplit=1)[0].lower())
+                    parts = line.split(maxsplit=1)
+                    if len(parts) == 2:
+                        self.lex.setdefault(parts[0].lower(), parts[1].strip().removeprefix("|| "))
+        self.words = set(self.lex)
 
     @staticmethod
     def _kokoro_speakers(model_path: Path) -> list[str]:
@@ -279,6 +342,7 @@ class Voice:
 
     def normalize(self, text: str) -> str:
         text = re.sub(r"H\.?U\.?G\.?E\.?(-?249)?", "huge", text, flags=re.I)
+        learned: dict[str, str] = {}
         out = []
         for tok in re.findall(r"[A-Za-z']+|\d+|[.,!?;:]", text):
             low = tok.lower()
@@ -290,10 +354,24 @@ class Voice:
                 out.append(tok)
             elif low in GAME_WORDS:
                 out.append(GAME_WORDS[low])
+            elif self.learned is not None and not (tok.isupper() and len(tok) <= 4) and (ph := derive(low, self.lex)):
+                learned[low] = ph   # someone's, explosions, danstorm: built from known words
+                out.append(low)
             else:
-                out.append(" ".join(c for c in tok.upper() if c.isalpha()))  # spell unknown words
+                out.append(" ".join(c for c in tok.upper() if c.isalpha()))  # spell acronyms and gibberish
+        if learned:
+            self._learn(learned)
         text = " ".join(out)
         return re.sub(r"\s+([.,!?;:])", r"\1", text)
+
+    def _learn(self, entries: dict[str, str]) -> None:
+        """Add derived words to the learned lexicon and reload the engine (~0.7 s, once per word)."""
+        with open(self.learned, "a", encoding="utf-8") as f:
+            f.writelines(f"{w} {ph}\n" for w, ph in entries.items())
+        self.lex.update(entries)
+        self.words.update(entries)
+        self.tts = self.so.OfflineTts(self.so.OfflineTtsConfig(model=self._model, max_num_sentences=1))
+        log.info("Learned to say: %s", ", ".join(entries))
 
     def synth(self, text: str) -> tuple[np.ndarray, int]:
         g = self.so.GenerationConfig()
