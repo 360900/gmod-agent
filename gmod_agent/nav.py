@@ -33,7 +33,7 @@ PATCH = 12           # half size of the goal patch, in small-frame pixels
 SEARCH = (48, 30)    # half size of the search window (x, y)
 MIN_SCORE = 0.55     # correlation needed to trust a match
 TURN_RATE = 200.0    # degrees per second while walking
-BODY_COLS = 1        # neighbouring columns that must be open too (the player is wide)
+BODY_COLS = 0        # neighbouring columns that must be open too (0: a distant doorway is one column)
 MAX_TRIES = 3        # stuck recoveries before giving up
 
 
