@@ -995,6 +995,8 @@ class LetterToSoundTest(unittest.TestCase):
         v._learn = added.update
         self.assertEqual(v.normalize("hey Loidis, ChatGPT"), "hey loidis, chat G P T")
         self.assertIn("loidis", added)
+        v.normalize("PUMBELEL's body")
+        self.assertTrue(added["pumbelel's"].endswith(" z"))
 
 
 class TurnTakingTest(unittest.TestCase):

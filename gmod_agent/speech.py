@@ -388,7 +388,10 @@ class Voice:
 
     def _predict(self, word: str) -> str | None:
         """Letter-to-sound for words no dictionary has (player names). None if unavailable."""
-        if not re.fullmatch(r"[a-z]{2,}", word.strip("'")):
+        word = word.strip("'")
+        if word.endswith("'s") and (base := self._predict(word[:-2])):
+            return f"{base} {_s_ending(base)}"   # PUMBELEL's
+        if not re.fullmatch(r"[a-z]{2,}", word):
             return None
         if getattr(self, "_g2p", None) is None:
             try:
@@ -398,7 +401,7 @@ class Voice:
             except Exception as exc:
                 log.warning("letter-to-sound unavailable, spelling unknown words: %s", exc)
                 self._g2p = False
-        return self._g2p.kokoro(word.strip("'")) if self._g2p else None
+        return self._g2p.kokoro(word) if self._g2p else None
 
     def _learn(self, entries: dict[str, str]) -> None:
         """Add derived words to the learned lexicon and reload the engine (~0.7 s, once per word)."""
