@@ -505,7 +505,11 @@ class OcrShowpos:
         self._anchor: dict[tuple[int, int], tuple[int, int]] = {}   # size -> (x, y) of the pos line
 
     def _line(self, frame, x: int, y: int) -> str:
-        text, conf = self.reader.read(frame.crop((x, y, x + self.WIDTH, y + self.LINE_H)))
+        from PIL import Image
+
+        c = frame.crop((x, y, x + self.WIDTH, y + self.LINE_H))
+        # the font is ~7 px tall at any window size: too small for the reader unless enlarged
+        text, conf = self.reader.read(c.resize((c.width * 3, c.height * 3), Image.LANCZOS))
         return text if conf >= 0.75 else ""
 
     def _triple(self, text: str):
@@ -524,7 +528,7 @@ class OcrShowpos:
                 text = self._line(frame, x, y)
                 # scanning from the left, the first place that holds the label and all three
                 # numbers is the tightest: least room for the kill feed on the right
-                if re.match(r"\W*[pf][o0]s", text) and self._triple(text):
+                if re.match(r"\W*[pfPF£]?[o0O][s35S]?\s*:", text) and self._triple(text):
                     return x, y
         return best
 
