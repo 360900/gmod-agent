@@ -128,6 +128,8 @@ class Body:
         self.last_round_boundary = 0.0
         self.last_fire = 0.0           # our own trigger: our gunshots are not someone shooting at us
         self.reloading_until = 0.0
+        self._reloaded_at = -1e9
+        self._reload_check = 0.0
         self.last_hurt_kind = ""       # how the last damage was explained (see _classify_hit)
 
     # what the body is doing (the brain drives it; see brain.py) ----------------------
@@ -198,14 +200,38 @@ class Body:
             g.events.add("hit", f"took {dmg} damage, HP {hp}", damage=dmg, hp=hp)
             self._on_hit()
         self._dead_tick(hud, old, now)
-        # clip ran dry while shooting: stop and reload, like anyone would
-        if (self.instincts and self.shooting and g.model_playing() and now >= self.reloading_until
-                and hud.ammo is not None and hud.ammo <= 0.01):
-            if g.input_allowed():
-                g.input.tap(g.input.code("r"), 0.04)
-                self.reloading_until = now + 2.0   # TTT reloads take ~1.5-3 s
-                g.events.add("instinct", "clip empty: stopped shooting and reloaded")
+        self._reload_tick(hud, now)
         self._check_blocked(frame, now)
+
+    RELOAD_LOW = 0.4      # below this, top up the clip once things are quiet
+
+    def _reload_tick(self, hud, now: float) -> None:
+        """Reload like a player: when the clip runs dry in a fight, and when it's low once things
+        are quiet (not shooting for a few seconds, nobody shooting at us). A clip still empty a
+        while after reloading means no reserve ammo: tell the models to switch weapons."""
+        g = self.game
+        if not (self.instincts and g.model_playing() and g.input_allowed()) or hud.ammo is None:
+            return
+        if self._reload_check and now > self._reload_check:
+            self._reload_check = 0.0
+            if hud.ammo <= 0.01:
+                g.events.add("instinct", "out of ammo for this gun (still empty after reloading): switch weapons "
+                                         "(tap 2 pistol, tap 3 primary) or pick up ammo")
+        if now < self.reloading_until:
+            return
+        why = None
+        if self.shooting and hud.ammo <= 0.01:
+            why = "clip empty: reloading"
+        elif (hud.ammo < self.RELOAD_LOW and not self.shooting and now - self.last_fire > 3.0
+              and not self.under_fire(3.0) and now - self._reloaded_at > 6.0):
+            why = f"clip at {hud.ammo:.0%} and things are quiet: reloading"
+        if why is None:
+            return
+        g.input.tap(g.input.code("r"), 0.04)
+        self.reloading_until = now + 2.0      # TTT reloads take ~1.5-3 s
+        self._reloaded_at = now
+        self._reload_check = now + 3.5
+        g.events.add("instinct", why)
 
     def _overlay_tick(self, frame) -> None:
         """The Steam overlay over the game: pause at once; resume after two clear frames."""

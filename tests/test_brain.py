@@ -686,3 +686,29 @@ class TriggerTest(unittest.TestCase):
         g.brain.add("fire", T.TRIGGER, P.MODEL, "model", args={"every": 0.0, "timed": True}, ttl=1.0)
         run_brain(g, 1.0)
         self.assertGreaterEqual(presses.count(m1), 6)       # ~10 pulls a second, not one long hold
+
+
+class ReloadTest(unittest.TestCase):
+    def test_reloads_when_dry_in_a_fight_and_tops_up_when_quiet(self):
+        import time as _t
+        import types as _ty
+
+        from test_core import make_game
+
+        g = make_game()
+        r = g.input.code("r")
+        hud = lambda ammo: _ty.SimpleNamespace(ammo=ammo)   # noqa: E731
+        b = g.body
+        g.brain.firing = True
+        b._reload_tick(hud(0.0), _t.monotonic())                  # dry mid-fight
+        self.assertIn(r, g.input.taps)
+        g.input.taps.clear()
+        g.brain.firing = False
+        now = _t.monotonic() + 10
+        b.last_fire = now - 1.0
+        b._reload_tick(hud(0.3), now)                              # just stopped: not yet
+        self.assertNotIn(r, g.input.taps)
+        b._reload_tick(hud(0.3), now + 5)                          # quiet for a while: top up
+        self.assertIn(r, g.input.taps)
+        b._reload_tick(hud(0.0), now + 9)                          # still empty after it: no reserve
+        self.assertTrue(any("out of ammo" in e.text for e in g.events.since(0)))
