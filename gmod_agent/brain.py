@@ -13,7 +13,7 @@ the world model, e.g. "the player under the crosshair is still p3") and a done
 condition. Intents can be chained: one starts when another has finished.
 
 Every tick (30 per second) the executive, alone, decides:
-1. which intents act: by priority (survival > combat > model > interaction > navigation > idle,
+1. which intents act: by priority (survival > reflex > combat > model > interaction > navigation > idle,
    newest first within a class), each needing all its tracks free and its guard passing.
    An intent that loses a track or fails its guard waits (and says why) and acts again as soon as
    it can: nothing is lost by being interrupted.
@@ -59,6 +59,7 @@ class P(IntEnum):
     INTERACT = 30
     MODEL = 35
     COMBAT = 40
+    REFLEX = 45       # shooting back: the one thing no model decides, so no model overrides it
     SURVIVAL = 50
 
 

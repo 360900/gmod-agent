@@ -77,7 +77,7 @@ class Reflexes:
             v0 = g.pose.world_yaw() if g.pose is not None and g.pose.current(1.0) is not None else None
             readings = None if v0 is None else (wrap(v0 - bearing), wrap(v0 - mirror_behind(bearing)))
             for i, turn in enumerate(turns):
-                look = brain.add("look", T.GAZE, P.COMBAT, "reflex", {"rel": (turn, 0.0)}, {"once": True, "combat": True},
+                look = brain.add("look", T.GAZE, P.REFLEX, "reflex", {"rel": (turn, 0.0)}, {"once": True, "combat": True},
                                  why=f"face {what}", ttl=1.2)
                 end = time.monotonic() + 1.2
                 while look.live and time.monotonic() < end:
@@ -183,9 +183,9 @@ class Reflexes:
         g = self.game
         brain = g.brain
         tgt = {"entity": e.id, "ref": e.label()}
-        self.fight_look = brain.add("look", T.GAZE, P.COMBAT, "reflex", tgt, {"combat": True}, why=f"aim at {e.label()}",
+        self.fight_look = brain.add("look", T.GAZE, P.REFLEX, "reflex", tgt, {"combat": True}, why=f"aim at {e.label()}",
                                     ttl=DEFEND_S)
-        self.fight = brain.add("fire", T.TRIGGER, P.COMBAT, "reflex", tgt, {"every": 0.0, "timed": True},
+        self.fight = brain.add("fire", T.TRIGGER, P.REFLEX, "reflex", tgt, {"every": 0.0, "timed": True},
                                why=f"fire back at {e.label()}", ttl=DEFEND_S, guard=fire_guard)
         g.events.add("instinct", f"under attack: {why}, firing back at {e.label()} (#{self.fight.id})")
 

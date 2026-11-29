@@ -188,6 +188,15 @@ class ExecutorTest(World):
         self.step(g, 1.0)
         self.assertFalse(self.held(g, "ctrl"))         # crouching lasts while answers ask for it
 
+    def test_the_actor_cannot_take_over_a_running_defence(self):
+        g = self.game()
+        self.see(g, {"p3": (500.0, 0.0, 0.0), "p5": (500.0, 300.0, 0.0)}, under="p3")
+        g.reflexes._fire_at(g.world.get("p3"), "shot from ahead")
+        self.apply(g, answer(shoot="1"), {"1": "p5"})      # the model picks someone else meanwhile
+        self.step(g, 1 / 30)
+        self.assertIs(g.brain.winners[T.GAZE], g.reflexes.fight_look)
+        self.assertIs(g.brain.winners[T.TRIGGER], g.reflexes.fight)
+
     def test_answers_decided_on_the_same_view_turn_once(self):
         g = self.game()
         seen = self.clock.t
