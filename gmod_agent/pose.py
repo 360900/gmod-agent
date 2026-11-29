@@ -119,9 +119,29 @@ class PoseTracker:
         return Pose(p.t, eye, p.yaw, p.pitch, p.speed, p.vel, p.crouched)
 
     def at(self, t: float, within: float = 0.12) -> Pose | None:
-        """The reading from the frame that arrived closest to t (the frame the model saw)."""
-        best = min(list(self.history), key=lambda p: abs(p.t - t), default=None)
-        return best if best is not None and abs(best.t - t) <= within else None
+        """The pose of the frame that arrived at t: the closest reading, moved on by what happened
+        between the two (readings come a few times a second, a turn is much faster). Our own turns
+        are known exactly; while only watching, the user turns the view, at the rate the readings
+        around t show."""
+        hist = list(self.history)
+        if not hist:
+            return None
+        i = min(range(len(hist)), key=lambda k: abs(hist[k].t - t))
+        p = hist[i]
+        dt = t - p.t
+        if abs(dt) > within:
+            return None
+        early, late = self._turned_since(min(t, p.t)), self._turned_since(max(t, p.t))
+        sign = 1.0 if dt > 0 else -1.0
+        yaw = p.yaw - sign * (early[0] - late[0])        # ours: + right; Source yaw grows left
+        pitch = p.pitch - sign * (early[1] - late[1])    # ours: + up; Source pitch grows down
+        j = i + 1 if dt > 0 and i + 1 < len(hist) else i - 1
+        if self.game.cfg.watch and j >= 0 and 0 < abs(hist[j].t - p.t) < 0.5:
+            a, b = sorted((p, hist[j]), key=lambda q: q.t)
+            yaw += wrap(b.yaw - a.yaw) / (b.t - a.t) * dt
+            pitch += (b.pitch - a.pitch) / (b.t - a.t) * dt
+        eye = (p.eye[0] + p.vel[0] * dt, p.eye[1] + p.vel[1] * dt, p.eye[2])
+        return Pose(t, eye, wrap(yaw), pitch, p.speed, p.vel, p.crouched)
 
     def world_yaw(self) -> float | None:
         """The view's Source yaw right now, including turns made since the last frame."""
@@ -236,10 +256,11 @@ class PoseTracker:
     def _anchor_yaw(self, shown: float, turned_since: float) -> None:
         """Offset such that world yaw = offset - yaw_total, from a reading taken `turned_since`
         degrees of our own turning ago. Small differences are smoothed (frame timing); a big
-        one (respawn, the user's own mouse) is taken once two readings agree."""
+        one (respawn, the user's own mouse) is taken once two readings agree, and at once while
+        only watching."""
         total_then = self.game.yaw_total - turned_since
         off = wrap(shown + total_then)
-        if self.yaw_offset is None:
+        if self.yaw_offset is None or self.game.cfg.watch:   # watching: the user turns, only the reading knows
             self.yaw_offset = off
             return
         diff = wrap(off - self.yaw_offset)

@@ -198,6 +198,36 @@ def vanilla_hud(role_rgb, hp, clip):
     return img
 
 
+class PoseTest(unittest.TestCase):
+    def game(self, watch=False):
+        from gmod_agent.pose import PoseTracker
+
+        g = make_game()
+        g.cfg.watch = watch
+        g.pose = PoseTracker(g)
+        return g
+
+    def test_a_frame_after_a_reading_gets_our_turns_since_it(self):
+        g = self.game()
+        g.pose.feed((0, 0, 64), 0.0, 0.0, 100.0)
+        g.turn_log.append((100.05, 30.0, -10.0))       # then we turned 30 right and 10 down
+        g.yaw_total += 30.0
+        p = g.pose.at(100.10)
+        self.assertAlmostEqual(p.yaw, -30.0)           # Source yaw grows to the left
+        self.assertAlmostEqual(p.pitch, 10.0)          # and its pitch downward
+        self.assertAlmostEqual(g.pose.at(100.0).yaw, 0.0)
+        self.assertIsNone(g.pose.at(100.5))            # no reading near that frame
+
+    def test_while_watching_the_users_turn_is_read_off_the_readings(self):
+        g = self.game(watch=True)
+        g.pose.feed((0, 0, 64), 0.0, 0.0, 100.0)
+        g.pose.feed((20, 0, 64), 0.0, 40.0, 100.2)     # the user turned 40 left and walked 20 units
+        p = g.pose.at(100.15)
+        self.assertAlmostEqual(p.yaw, 30.0, delta=0.5)
+        self.assertAlmostEqual(p.eye[0], 15.0, delta=0.5)
+        self.assertAlmostEqual(g.pose.at(100.25).yaw, 50.0, delta=0.5)   # carried on past the last reading
+
+
 class BodyTest(unittest.TestCase):
     def test_read_hud(self):
         from gmod_agent.body import read_hud
