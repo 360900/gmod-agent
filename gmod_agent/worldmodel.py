@@ -48,6 +48,7 @@ class Entity:
     notes: list[str] = field(default_factory=list)
     name_t: float = 0.0                     # when the name was last read off the screen (or announced)
     name_votes: tuple[str, int] = ("", 0)   # a reading that has to repeat before it becomes the name
+    missed: float = -1.0                    # `seen` as it was when a walk to where they were found nobody
 
     def __post_init__(self):
         if self.name and not self.name_t:

@@ -60,9 +60,9 @@ You answer several times every second. Each answer is what the player does now.
 
 GOAL comes from your boss. It is the long-term plan: who is who, where to go, whom to keep in sight.
 What happens on the screen right now (a fight, a kill, someone shooting, someone hurt) is YOUR job. Decide it yourself at once. Never wait for the GOAL to change.
-When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, walk and turn to find it.
+When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, find it: walk on (go = forward or point) and turn the eyes (look = left, right, behind or point). Standing still and looking the same way finds nothing.
 STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
-BLOCKED means the legs cannot go that way. When the text says BLOCKED, do not answer the same "go" again: go another way, go to a spot ("point") beside the thing in the way, or jump over it.
+BLOCKED means the legs did not get where you sent them, and why. When the text says BLOCKED, go another way: another direction, a spot ("point") beside the thing in the way, or jump over it.
 NEWS is what other players said in voice or chat and what the game announced in the last seconds.
 Everybody in this game carries a gun. A person who only holds or aims a gun is not shooting and is not an enemy.
 
@@ -90,6 +90,7 @@ key: one key to press now. "-" = no key.
   slot1 to slot6 = take the weapon in that slot. drop = drop the weapon in the hand.
   click = click the mouse on the spot in "point" (only when a menu or window is open)."""
 
+PLACE = 80.0    # units (2 m): moving less than this is staying in place
 GOS = ["stay", "forward", "back", "left", "right", "point"]
 LOOKS = ["keep", "left", "right", "behind", "up", "down", "point"]
 KEYS = ["-", "jump", "crouch", "use", "reload", "zoom", "slot1", "slot2", "slot3", "slot4", "slot5", "slot6",
@@ -133,7 +134,8 @@ class Actor:
         self.last_t = 0.0
         self.image = None                      # the newest marked image (the planner sees it too)
         self.reports: deque = deque(maxlen=40)   # what it saw in the last ~12 s, for the planner
-        self.history: deque = deque(maxlen=2)
+        self.history: deque = deque(maxlen=2)    # its last answers (go, look, key)
+        self.place: tuple | None = None          # (where, since when) the body has stayed within PLACE
         self.numbers: dict[str, int] = {}        # entity id -> the number that person keeps on the screen
         self.latency = 0.0
         self.timings: dict = {}                  # llama.cpp's own split of the last look
@@ -270,11 +272,12 @@ class Actor:
 
     def _remembered(self, marks) -> list[tuple[str, object]]:
         """(label, entity) of the people who keep a number but are not on this frame, newest
-        first: where each was last seen is a place to go back to."""
+        first: where each was last seen is a place to go back to, until a walk there found
+        nobody (or no way)."""
         on = {e.id for _, e, _ in marks}
         known = self.game.world.entities
         away = [(str(n), known[i]) for i, n in self.numbers.items() if i in known and i not in on
-                and known[i].pos is not None]
+                and known[i].pos is not None and known[i].missed != known[i].seen]
         return sorted(away, key=lambda m: -m[1].seen)[:4]
 
     def _where(self, e) -> str:
@@ -291,11 +294,16 @@ class Actor:
             ("to the right" if right > 0 else "to the left") + (" behind you" if abs(right) > 100 else "")
         return f"{ago}, {math.hypot(dx, dy) * 0.0254:.0f} m away {side}"
 
+    def in_place(self) -> float:
+        """Seconds the body has not left the spot it is on."""
+        return time.monotonic() - self.place[1] if self.place else 0.0
+
     def _context(self, marks, away=()) -> str:
         g = self.game
         goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
         lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
-        lines += [x for x in (g.heard_text(), g.blocked_text()) if x]
+        blocked = g.blocked_text()
+        lines += [x for x in (g.heard_text(), blocked) if x]
         on = {e.id: lab for lab, e, _ in marks}
         at = [on.get(i, "a person who is not on the screen") for i in g.firing_at()]
         lines.append("SHOOTING: " + (f"the player is shooting at {' and '.join(at)} now." if at else "nobody."))
@@ -308,8 +316,14 @@ class Actor:
                          + "; ".join(f"{self._who(lab, e)}, {self._where(e)}" for lab, e in away))
         if news := g.news_text():
             lines.append(news)
-        if self.history:
-            lines.append("YOUR LAST ANSWERS: " + " | ".join(self.history))
+        # It copies what it is shown of itself (measured). That carries a walk to someone over many
+        # looks; a "stand still" it locks in (82% of looks with nobody on the screen, 15% without it).
+        # So its last answers are shown only while they lead somewhere: not one that did nothing,
+        # that failed, or that names someone no longer on offer.
+        offered = {lab for lab, *_ in marks} | {lab for lab, _ in away}
+        last = self.history[-1] if self.history else ("stay", "keep", "-")
+        if last[:2] != ("stay", "keep") and not blocked and all(v in offered for v in last[:2] if v.isdigit()):
+            lines.append("YOUR LAST ANSWERS: " + " | ".join(f"go {go}, look {look}, key {key}" for go, look, key in self.history))
         if hurt := g.hurt_text():
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)
@@ -368,7 +382,10 @@ class Actor:
                 self.last, self.last_t, self.image = a, time.monotonic(), im
                 # without "shoot": whom the trigger is on is in SHOOTING, and a look that wanted someone
                 # shot must not talk the next one into it
-                self.history.append(f"go {a['go']}, look {a['look']}, key {a['key']}")
+                self.history.append((a["go"], a["look"], a["key"]))
+                pose = g.pose_tuple()
+                if pose is not None and (self.place is None or math.dist(pose[0], self.place[0]) > PLACE):
+                    self.place = (pose[0], time.monotonic())
                 who = {lab: f"{lab} ({e.name})" for lab, e in [m[:2] for m in marks] + away if e.name}   # the planner thinks in names
                 self.reports.append(f"{a['see']} (go {who.get(a['go'], a['go'])}, look {who.get(a['look'], a['look'])}, "
                                     f"shoot {who.get(a['shoot'], a['shoot'])})")

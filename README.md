@@ -50,7 +50,7 @@ Runs on **Windows** and **Linux**.
 
 - **Actor:** the newest frame with a number on every person (a person keeps theirs) and the
   name of each one it has looked at, the GOAL, its state (health, being hurt or not, sounds,
-  blocked legs), what was just said in voice and chat, and its last answers. Everything that
+  blocked legs), what was just said in voice and chat, and its last answers while they still lead somewhere. Everything that
   happens in the moment is its call; it never waits for the planner. Its trigger starts only
   when two looks in a row name the same person. Default model: Qwen3.5-4B (Q4 with its draft
   heads, just under 5 GB of VRAM), started by the daemon through llama.cpp and downloaded on first

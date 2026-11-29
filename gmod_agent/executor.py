@@ -154,9 +154,15 @@ class Executor:
         self.legs = (("heading",), it)
 
     def _walked(self, it) -> None:
-        """A walk that could not be finished is the actor's to know (no way there, they are gone)."""
+        """A walk that could not be finished is the actor's to know (no way there, they are gone),
+        and where it led is no place to go back to."""
         g = self.game
-        if it.status.startswith("failed") and (g.blocked is None or time.monotonic() - g.blocked[0] > 0.5):
+        if not it.status.startswith("failed"):
+            return
+        e = g.world.get(it.target.get("entity", ""))
+        if e is not None:
+            e.missed = e.seen
+        if g.blocked is None or time.monotonic() - g.blocked[0] > 0.5:
             g.note_blocked(it.status.split(": ", 1)[1])
 
     def _eyes(self, a, ids, frame, frame_t, brain):

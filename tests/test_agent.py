@@ -378,6 +378,9 @@ class PlannerTest(unittest.TestCase):
         self.assertIn("LOUD SOUNDS SINCE YOUR LAST TURN: gunshot: Deagle x3 (last 0s ago, 40° left (or behind))", text)
         self.assertIn("PEOPLE THE BODY HAS SEEN (newest first):\nBob: on screen now; shot at me\n"
                       "name not read: last seen 20 s ago", text)
+        self.assertNotIn("THE BODY HAS NOT LEFT", text)
+        g.actor.place = ((0.0, 0.0, 0.0), time.monotonic() - 14)    # it has stood there for a while
+        self.assertIn("THE BODY HAS NOT LEFT ITS PLACE FOR 14 s", g.planner._input([]))
 
     def call(self, lines, key=None):
         """planner._call against a fake `claude`: the planner, what it started, and the answer."""
@@ -586,6 +589,45 @@ class WhoIsWhoTest(unittest.TestCase):
         for k in range(2, 4):                               # he steps aside, still in view; another "Bob" under the crosshair
             self.seen(g, [aside, centre], t + 0.1 * k, "Bob")
         self.assertEqual(sorted(e.name for e in g.world.players()), ["Bob", "Bob"])
+
+
+class LastAnswersTest(unittest.TestCase):
+    """The actor copies what it is shown of itself: only answers that still lead somewhere are shown."""
+
+    def shown(self, g, marks=(), away=()):
+        return "YOUR LAST ANSWERS" in g.actor._context(list(marks), list(away))
+
+    def test_its_last_answers_are_shown_only_while_they_lead_somewhere(self):
+        g = make_game()
+        bob = Entity("p1", None, 0.0)
+        g.actor.history.extend([("stay", "keep", "-"), ("1", "1", "-")])
+        self.assertIn("YOUR LAST ANSWERS: go stay, look keep, key - | go 1, look 1, key -",
+                      g.actor._context([("1", bob, (0, 0, 9, 9))]))
+        self.assertTrue(self.shown(g, away=[("1", bob)]))
+        self.assertFalse(self.shown(g))                             # 1 is no longer on offer
+        g.note_blocked("no way there on the map; pick another target")
+        self.assertFalse(self.shown(g, [("1", bob, (0, 0, 9, 9))]))   # it just failed
+        g.blocked = None
+        g.actor.history.append(("stay", "keep", "-"))
+        self.assertFalse(self.shown(g, [("1", bob, (0, 0, 9, 9))]))   # standing still is not copied
+        g.actor.history.append(("forward", "keep", "-"))
+        self.assertTrue(self.shown(g))
+
+
+class RememberedTest(unittest.TestCase):
+    def test_a_place_walked_to_and_found_empty_is_not_offered_again(self):
+        g = make_game()
+        e = Entity("p1", (300.0, 0.0, 0.0), time.monotonic() - 5, "Bob")
+        g.world.entities[e.id] = e
+        g.actor.numbers[e.id] = 1
+        self.assertEqual([lab for lab, _ in g.actor._remembered([])], ["1"])
+        it = types.SimpleNamespace(status="failed: went to where they were last seen; they're gone from there",
+                                   target={"entity": e.id})
+        g.executor._walked(it)
+        self.assertEqual(g.actor._remembered([]), [])
+        self.assertIn("gone from there", g.blocked_text())
+        e.seen = time.monotonic()                           # seen again: a place to go back to again
+        self.assertEqual([lab for lab, _ in g.actor._remembered([])], ["1"])
 
 
 class FollowTest(unittest.TestCase):
