@@ -451,17 +451,21 @@ class MapNav:
 
     def cover(self, threat_eye, near, max_cost: float = 1200.0, crouch_ok: bool = True) -> dict | None:
         """Nearest reachable spot (by path cost from feet position `near`) hidden from
-        threat_eye: at standing eye height, or crouched if crouch_ok. {"p", "cost", "crouch",
-        "area"} or None."""
+        threat_eye (one point, or several where the shooter may be: hidden from all of them):
+        at standing eye height, or crouched if crouch_ok. {"p", "cost", "crouch", "area"} or None."""
         dist = self.distances(near, max_cost, use_exposure=False)
         if not dist:
             return None
         with self._lock:
             ids = list(dist)
             P = np.array([self.M.P[self.M.areas[a].nodes[len(self.M.areas[a].nodes) // 2]] for a in ids])
-        src = np.asarray(threat_eye, float)
-        vis_s = self.V.los(src, P + (0, 0, B.EYE_STAND))
-        vis_c = self.V.los(src, P + (0, 0, B.EYE_DUCK)) if crouch_ok else vis_s
+        srcs = np.atleast_2d(np.asarray(threat_eye, float))
+        vis_s = np.zeros(len(P), bool)
+        vis_c = np.zeros(len(P), bool)
+        for src in srcs:
+            s_ = self.V.los(src, P + (0, 0, B.EYE_STAND))
+            vis_s |= s_
+            vis_c |= self.V.los(src, P + (0, 0, B.EYE_DUCK)) if crouch_ok else s_
         best = None
         for k, aid in enumerate(ids):
             c = dist[aid][0]

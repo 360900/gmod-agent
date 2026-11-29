@@ -72,18 +72,24 @@ class Interactions:
         if nav is None or pose is None:
             raise ValueError("cover needs the exact position and the map")
         threat = self.attacker if time.monotonic() - self.attacker_t < 20 else None
+        threats = [threat] if threat is not None else []
         if threat is None:
             gs = g.body._last_gunshot
             yaw = g.pose.world_yaw()
             if gs is None or yaw is None or time.monotonic() - gs[0] > 10:
                 raise ValueError("no known attacker to hide from")
-            b = math.radians(wrap(yaw - gs[1]))   # the sound's bearing is + right
-            threat = (pose.eye[0] + math.cos(b) * 800, pose.eye[1] + math.sin(b) * 800, pose.eye[2])
-        res = nav.cover(threat, pose.feet)
+            from .audio import mirror_behind
+
+            # the shooter hit us or shot near us, so they see us: somewhere along the bearing,
+            # before the first wall. Stereo can't tell front from back: hide from both readings.
+            for bearing in (gs[1], mirror_behind(gs[1])):
+                threats.append(self.along(nav, pose.eye, wrap(yaw - bearing)))
+        res = nav.cover(threats, pose.feet)
         if res is None:
             raise ValueError("no cover found nearby")
         spot = tuple(float(v) for v in res["p"])
-        nav.exposure(threat, ttl=8.0)
+        for t in threats:
+            nav.exposure(t, ttl=8.0)
         it = g.brain.add("move", T.LEGS, P.COMBAT, owner, {"point": spot, "label": "cover"}, {"near": 20.0},
                          why="get out of the attacker's sight", ttl=8, after=after)
         if res.get("crouch"):   # hidden only when crouched there: crouch once arrived
@@ -91,6 +97,17 @@ class Interactions:
                         supersede=False, why="stay low in cover")
         return (f"#{it.id} taking cover {math.dist(pose.feet, spot) * 0.0254:.0f} m away, out of the attacker's "
                 f"sight{' (crouched)' if res.get('crouch') else ''}"), it
+
+    @staticmethod
+    def along(nav, eye, world_yaw: float, far: float = 800.0) -> tuple[float, float, float]:
+        """Where a shooter in direction world_yaw can be at most: `far` away, or just short of
+        the first wall that way (they can see us, so not behind it)."""
+        b = math.radians(world_yaw)
+        d = (math.cos(b), math.sin(b), 0.0)
+        hit = nav.raycast(eye, d, far, what="shot")
+        r = min(far, hit["dist"] - 24.0) if hit else far
+        r = max(r, 48.0)
+        return (eye[0] + d[0] * r, eye[1] + d[1] * r, eye[2])
 
     def explore(self, owner: str = "model", after: int | None = None):
         g = self.game

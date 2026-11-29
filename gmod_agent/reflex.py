@@ -70,9 +70,14 @@ class Reflexes:
         brain = g.brain
         what = {"shot": "the shots", "attacked": "the attacker", "unknown": "what hurt me"}.get(kind, "it")
         try:
-            if kind != "unknown":
-                brain.add("keys", T.LEGS, P.COMBAT, "reflex", args={"keys": [], "timed": True}, ttl=0.5,
-                          why="stand still to aim")
+            # shot at from somewhere: get out of the line of fire at once, while the eyes look
+            # (standing still to look first made us a target for seconds)
+            if kind == "shot" and g.interact is not None:
+                try:
+                    msg, _ = g.interact.cover(owner="reflex")
+                    g.events.add("instinct", f"shot at from {bearing_text(bearing)}: {msg}")
+                except Exception as exc:     # no map yet, or no cover around
+                    log.debug("reflex cover: %s", exc)
             sus = self.suspects
             if kind == "shot" and sus is not None and time.monotonic() - sus[0] < SUSPECT_S:
                 if self._pick(bearing, sus[1], bearing_text(bearing)):
@@ -116,7 +121,7 @@ class Reflexes:
                                              "in the line of fire)")
                     return
             g.events.add("instinct", f"turned to {what} ({bearing_text(bearing)}): nobody in sight"
-                         + ("; take cover (`cover`)" if kind != "unknown" else ""))
+                         + ("; heading for cover" if kind == "shot" else ""))
         except Exception:
             log.exception("defend")
         finally:

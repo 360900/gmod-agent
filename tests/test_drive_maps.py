@@ -200,3 +200,43 @@ class DriveOnRealMapsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(CATALOG is None, WHY)
+class CoverOnRealMapsTest(unittest.TestCase):
+    def test_cover_from_a_shot_is_hidden_from_both_readings_and_not_here(self):
+        import time as _t
+
+        from gmod_agent.audio import mirror_behind
+        from gmod_agent.world.gamefs import GameFS
+        from gmod_agent.world.mapnav import MapNav
+
+        with tempfile.TemporaryDirectory() as tmp:
+            nav = MapNav.load(MAPS[0], fs=GameFS(CATALOG.gmod), catalog=CATALOG, cache=Path(tmp))
+            try:
+                g = make_game()
+                checked = 0
+                for spawn in nav.spawns()[:12]:
+                    sim = SimPose(g, Clock(), tuple(spawn))
+                    g.pose = sim
+                    g.maps = types.SimpleNamespace(nav=nav)
+                    g.body._last_gunshot = (_t.monotonic(), 50.0)          # shots from 50° right
+                    yaw = sim.world_yaw()
+                    pose = sim.current()
+                    threats = [interact.Interactions.along(nav, pose.eye, (yaw - b + 180) % 360 - 180)
+                               for b in (50.0, mirror_behind(50.0))]
+                    if not any(nav.los(t, pose.eye) for t in threats):
+                        continue                                           # nobody could have hit us here
+                    try:
+                        msg, it = g.interact.cover(owner="reflex")
+                    except ValueError:
+                        continue                                           # no cover in reach: fine
+                    spot = it.target["point"]
+                    crouch = "crouched" in msg
+                    eye = (spot[0], spot[1], spot[2] + (28.0 if crouch else 64.0))   # hidden as promised
+                    self.assertFalse(any(nav.los(t, eye) for t in threats), (spawn, spot, msg))
+                    self.assertGreater(math.dist(spot[:2], pose.feet[:2]), 40, (spawn, msg))
+                    checked += 1
+                self.assertGreater(checked, 2)
+            finally:
+                nav.close()
