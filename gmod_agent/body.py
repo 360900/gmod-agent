@@ -112,6 +112,7 @@ class Body:
         self._still_since: float | None = None
         self._unstuck_t = 0.0
         self._gunfire_t = 0.0
+        self._grey_since: float | None = None
         self._unstick_log: list[float] = []
         self.last_blocked = 0.0                  # when walking last got blocked (roam reads it)
         self._prev_small: np.ndarray | None = None
@@ -284,11 +285,27 @@ class Body:
             self.game.events.add("status", "You're alive again (new round).")
 
     def _round_tick(self, role: str | None, now: float) -> None:
-        """Round boundary: the grey "no active round" box (round over, then preparing) after a
-        round we took part in. Debounced to one boundary per round."""
+        """Round boundary from the HUD: the grey "no active round" box (round over, then
+        preparing) after a round we took part in, held for a few seconds (a menu over the box,
+        the Traitor shop, reads grey for a moment). Only without the console log, which says
+        exactly when a round ends (round_over)."""
         if role in ("traitor", "innocent", "detective", "ghost"):
             self.in_round = True
-        elif role == "none" and self.in_round and now - self.last_round_boundary > 60:
+            self._grey_since = None
+            return
+        con = getattr(self.game, "conlog", None)
+        if con is not None and con.round_state is not None:
+            return
+        if role == "none":
+            self._grey_since = self._grey_since or now
+            if now - self._grey_since > 3.0:
+                self.round_over(now)
+        else:
+            self._grey_since = None
+
+    def round_over(self, now: float) -> None:
+        """The round ended (the console's round state, or the HUD): one boundary per round."""
+        if self.in_round and now - self.last_round_boundary > 60:
             self.in_round = False
             self.last_round_boundary = now
             self.game.on_round_boundary()

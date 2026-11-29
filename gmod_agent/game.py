@@ -576,6 +576,11 @@ class Game:
         parts = [foc]
         if hasattr(self, "body") and self.body.dead:
             parts.append("DEAD: out until the next round, just wait_for")
+        con = self.conlog
+        if con is not None and con.role and con.round_state == 3:
+            # the console says it exactly; reading the role box from the picture misreads it
+            # (the shop over it, a dark scene)
+            parts.append(f"ROLE {con.role.upper()}")
         hud = self.body.hud.text() if hasattr(self, "body") else ""
         if hud:
             parts.append(hud)
@@ -683,10 +688,11 @@ class Game:
                 self.evidence.new_round()
                 self.events.add("status", "Round preparing: a new round starts soon (evidence cleared)")
             elif st == 3:
+                self.body.in_round = True
                 self.events.add("status", "Round started")
             elif st == 4:
-                self.events.add("status", "Round over")
                 self.brain.cancel("move", why="round over")
+                self.body.round_over(time.monotonic())   # the exact end: compacts the agents once
         elif kind == "setpos" and self.pose is not None:
             x, y, z, pitch, yaw, t = data if len(data) == 6 else (*data, time.monotonic())
             self.pose.feed((x, y, z), pitch, yaw, t)

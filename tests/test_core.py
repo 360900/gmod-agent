@@ -451,11 +451,40 @@ class RoundTest(unittest.TestCase):
         hits = []
         g.on_round_boundary = lambda: hits.append(1)
         b = g.body
-        for role, t in [("none", 0), ("innocent", 10), (None, 20), ("none", 100), ("none", 101),
-                        ("traitor", 130), ("none", 140), ("none", 200), ("ghost", 300), ("none", 400)]:
+        g.conlog = None                          # no console log: the HUD decides
+        for role, t in [("none", 0), ("innocent", 10), (None, 20), ("none", 100), ("none", 104),
+                        ("traitor", 130), ("none", 140), ("none", 144), ("none", 200), ("none", 204),
+                        ("ghost", 300), ("none", 400), ("none", 404)]:
             b._round_tick(role, t)
-        # boundaries at 100 and 200 (140 is within 60 s of 100) and 400; never before playing
+        # grey held 3 s: boundaries at 104 and 204 (144 is within 60 s of 104) and 404; never
+        # before playing
         self.assertEqual(len(hits), 3)
+
+    def test_a_menu_over_the_role_box_is_no_round_end(self):
+        g = make_game()
+        hits = []
+        g.on_round_boundary = lambda: hits.append(1)
+        g.conlog = None
+        b = g.body
+        for role, t in [("traitor", 10), ("none", 70.0), ("none", 71.5), ("traitor", 72), ("none", 140)]:
+            b._round_tick(role, t)       # the shop over the box for 1.5 s, then once more briefly
+        self.assertEqual(hits, [])
+
+    def test_with_the_console_only_its_round_state_ends_a_round(self):
+        import types
+
+        g = make_game()
+        hits = []
+        g.on_round_boundary = lambda: hits.append(1)
+        g.conlog = types.SimpleNamespace(round_state=3, role="traitor")
+        b = g.body
+        b._round_tick("traitor", 10)
+        for t in range(70, 90):
+            b._round_tick("none", t)     # the HUD reads grey for 20 s: ignored
+        self.assertEqual(hits, [])
+        self.assertIn("ROLE TRAITOR", g.status_line())   # the console's role, for every fresh session
+        g._on_console("round", 4)
+        self.assertEqual(hits, [1])
 
     def test_notes_come_back_after_compaction(self):
         g = make_game()
