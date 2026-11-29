@@ -679,10 +679,7 @@ def steam_overlay_frame(w=1920, h=1080, button=True):
     s, m = round(h * 0.047), round(h * 0.018)
     bx1, by0 = w - m, m
     bx0, by1 = bx1 - s, by0 + s
-    try:
-        font = ImageFont.truetype("arialbd.ttf", round(h * 0.022))
-    except OSError:
-        font = ImageFont.load_default()
+    font = ImageFont.load_default(size=round(h * 0.022))   # the same on every OS (Arial is Windows-only)
     d.text((bx0 - round(h * 0.17), by0 + round(s * 0.05)), "Back to Game", font=font, fill=(255, 255, 255))
     if button:
         d.rectangle((bx0, by0, bx1, by1), fill=(48, 50, 54))
