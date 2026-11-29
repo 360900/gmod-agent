@@ -20,7 +20,8 @@ class ConsoleLinesTest(unittest.TestCase):
     def test_lines_become_map_role_round_position_and_events(self):
         g, events = fake_game()
         c = conlog.ConsoleLog(g)
-        for line in ["Map: ttt_lidl", "You are: TRAITOR", "Round state: 3",
+        for line in ["[LibK] Loading SHARED file: sh_util.lua",      # a map loads: no position yet, so no chat
+                     "Map: ttt_lidl", "You are: TRAITOR", "Round state: 3",
                      "setpos 936.091003 -630.585999 65.000000;setang 0.000000 90.000000 0.000000",
                      "Host_WriteConfiguration: Wrote cfg/config.cfg", "(TEAM) Bob: kos mike",
                      "*DEAD* Ann: lol", "(LAST WORDS) Mike: its bob--",
@@ -32,7 +33,7 @@ class ConsoleLinesTest(unittest.TestCase):
         self.assertIn("(TEAM) Bob: kos mike", chats)
         self.assertIn("*DEAD* Ann: lol", chats)
         self.assertIn("(LAST WORDS) Mike: its bob--", chats)
-        self.assertFalse(any("Host_" in t or "hi all" in t for t in chats))   # engine noise, our own line
+        self.assertFalse(any("Host_" in t or "hi all" in t or "LibK" in t for t in chats))   # noise, our own line
         self.assertIn(("game", "Cid found the body of Mike. They were Innocent."), events)
 
     def test_console_feeds_the_map_and_the_exact_position(self):

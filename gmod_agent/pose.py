@@ -170,6 +170,8 @@ class PoseTracker:
                     continue
                 last = arrived
                 self.update(frame, arrived)
+                if time.monotonic() - self.seen_text > 3.0:
+                    time.sleep(0.5)   # no position on the screen (a menu, a map loading): look for it twice a second
             except Exception as exc:
                 if type(exc).__name__ != "PortalError":
                     log.exception("pose")

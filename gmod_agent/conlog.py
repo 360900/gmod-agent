@@ -245,6 +245,8 @@ class ConsoleLog:
             text = line[4:].strip()
             self.game.events.add("game", text)
             return
+        if time.monotonic() - self.pos_t > 1.5:
+            return   # not in the world (a map loads: addons print "[LibK] Loading file: x.lua"): nobody is talking
         if (lw := LAST_WORDS.match(line)):
             name, text = lw.group("name").strip(), lw.group("text").strip()
             self.game.events.add("chat", f"(LAST WORDS) {name}: {text}", name=name, last_words=True)
