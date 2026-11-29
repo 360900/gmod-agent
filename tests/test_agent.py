@@ -14,6 +14,7 @@ from gmod_agent import executor as executor_mod
 from gmod_agent import game as game_mod
 from gmod_agent import planner as planner_mod
 from gmod_agent.brain import T
+from gmod_agent.worldmodel import Entity
 
 
 def answer(**kw):
@@ -23,21 +24,38 @@ def answer(**kw):
 
 
 class ActorTest(unittest.TestCase):
+    def people(self, g, boxes: dict, now):
+        for pid, box in boxes.items():
+            e = g.world.entities.setdefault(pid, Entity(pid, "player", None, now))
+            e.box, e.box_t, e.seen = box, now, now
+
     def test_marks_number_people_and_label_bodies_on_the_floor(self):
         g = make_game()
         now = time.monotonic()
-        for pid, box in (("p7", (1400, 300, 1500, 700)), ("p2", (200, 300, 300, 700)),
-                         ("p9", (900, 1100, 1300, 1250)), ("p4", (600, 300, 700, 700))):
-            e = g.world.add("player", None)
-            g.world.entities.pop(e.id)
-            e.id, e.box, e.box_t = pid, box, now
-            g.world.entities[pid] = e
-        stale = g.world.add("player", None)
-        stale.box, stale.box_t = (10, 10, 50, 90), now - 5      # not on this frame
-        labels, ids, boxes = g.actor._marks(Image.new("RGB", (2560, 1440)), now)
-        self.assertEqual(labels, ["1", "2", "B1", "3"])         # left to right; the wide low box is a body
-        self.assertEqual(ids, {"1": "p2", "2": "p4", "B1": "p9", "3": "p7"})
-        self.assertEqual(len(boxes), 4)
+        self.people(g, {"p7": (1400, 300, 1500, 700), "p2": (200, 300, 300, 700), "p9": (900, 1100, 1300, 1250),
+                        "p4": (600, 300, 700, 700)}, now)
+        self.people(g, {"p1": (10, 10, 50, 90)}, now - 5)             # not on this frame
+        marks = g.actor._marks(Image.new("RGB", (2560, 1440)), now)
+        self.assertEqual([(lab, e.id) for lab, e, _ in marks],          # left to right; the wide low box is a body
+                         [("1", "p2"), ("2", "p4"), ("B3", "p9"), ("4", "p7")])
+
+    def test_a_person_keeps_their_number(self):
+        g = make_game()
+        now = time.monotonic()
+        frame = Image.new("RGB", (2560, 1440))
+        self.people(g, {"p2": (200, 300, 300, 700), "p4": (600, 300, 700, 700)}, now)
+        g.actor._marks(frame, now)
+        # they cross, and someone new walks in on the far left
+        self.people(g, {"p2": (900, 300, 1000, 700), "p4": (500, 300, 600, 700), "p8": (50, 300, 150, 700)}, now + 1)
+        marks = g.actor._marks(frame, now + 1)
+        self.assertEqual({lab: e.id for lab, e, _ in marks}, {"1": "p2", "2": "p4", "3": "p8"})
+        del g.world.entities["p2"]                                      # forgotten: the number is free again
+        self.people(g, {"p9": (50, 300, 150, 700)}, now + 2)
+        self.assertEqual([(lab, e.id) for lab, e, _ in g.actor._marks(frame, now + 2)], [("1", "p9")])
+        for k in range(10, 22):                                         # a crowd: nine numbers, the oldest absent ones go
+            self.people(g, {f"p{k}": (k * 100, 300, k * 100 + 80, 700)}, now + 3)
+        labels = [lab for lab, _, _ in g.actor._marks(frame, now + 3)]
+        self.assertEqual((len(labels), len(set(labels))), (9, 9))
 
     def test_schema_offers_only_marks_on_the_screen(self):
         s = actor_mod.schema(["1", "B1"])["properties"]
@@ -53,7 +71,7 @@ class ActorTest(unittest.TestCase):
         g.body.last_hit, g.body.last_damage, g.body.last_hurt_kind = time.monotonic(), 46, "shot"
         g.events.add("sound", "gunshot: Deagle", label="gunshot: Deagle", bearing=70.0, level_db=-12.0)
         g.note_blocked("walking but not moving: something is in the way")
-        ctx = g.actor._context(["1"])
+        ctx = g.actor._context([("1", g.world.add("player", None), (0, 0, 9, 9))])
         self.assertIn("GOAL: Stay with Bob in the red shirt.", ctx)
         self.assertIn("alive, health 54, clip 50%", ctx)
         self.assertIn("YOU ARE BEING HURT by a gunshot: lost 46 health", ctx)

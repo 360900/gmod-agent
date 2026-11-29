@@ -1,7 +1,7 @@
 """The actor: a small local vision model that plays the body several times a second.
 
-Every look it gets the newest frame with a number on every person the world model tracks (B1, B2
-for bodies on the floor), the planner's GOAL, the player's state (alive, health, being hurt,
+Every look it gets the newest frame with a number on every person the world model tracks (a
+person keeps their number; B in front for a body on the floor), the planner's GOAL, the player's state (alive, health, being hurt,
 sounds, blocked legs) and its own last answers, and answers one fixed JSON: where to walk, where to
 look, whom to shoot, which key to press. The executor (executor.py) carries that out 30 times a
 second until the next answer. Everything that happens right now is the actor's call; the planner
@@ -44,7 +44,7 @@ NO_GOAL = "Find the other players and stay near them. Shoot nobody."
 
 SYSTEM = """You control one player in the video game Garry's Mod, game mode Trouble in Terrorist Town.
 The image is the player's screen right now. The crosshair is the exact centre of the image.
-Every person on the screen has a yellow box and a yellow number.
+Every person on the screen has a yellow box and a yellow number. A person keeps the same number.
 A number with B in front (B1) is a dead body lying on the floor, not a person.
 You answer several times every second. Each answer is what the player does now.
 
@@ -115,6 +115,7 @@ class Actor:
         self.image = None                      # the newest marked image (the planner sees it too)
         self.reports: deque = deque(maxlen=12)   # what it saw, for the planner
         self.history: deque = deque(maxlen=2)
+        self.numbers: dict[str, int] = {}        # entity id -> the number that person keeps on the screen
         self.latency = 0.0
         self.looks = 0
         self._grab = threading.Lock()
@@ -175,38 +176,44 @@ class Actor:
             threading.Thread(target=self._worker, args=(k,), daemon=True, name=f"actor{k}").start()
 
     # one look ----------------------------------------------------------------------------
-    def _marks(self, frame, frame_t: float) -> tuple[list[str], dict[str, str], list[tuple]]:
-        """Labels for the people the world model tracks in this frame: numbers for standing people,
-        B1, B2 for bodies on the floor. Returns (labels, label -> entity id, boxes)."""
-        W, H = frame.size
-        ents = [e for e in self.game.world.players() if e.box is not None and abs(e.box_t - frame_t) <= FRESH_S]
-        ents.sort(key=lambda e: (e.box[0] + e.box[2]) / 2)
-        labels, ids, boxes, n, b = [], {}, [], 0, 0
-        for e in ents[:9]:
+    def _marks(self, frame, frame_t: float) -> list[tuple[str, object, tuple]]:
+        """(label, entity, box) for the people the world model tracks in this frame. A person keeps
+        their number for as long as the world model knows them, so the "2" of the last answer is
+        the same person now; B in front marks a body on the floor."""
+        H = frame.height
+        world = self.game.world
+        seen = [e for e in world.players() if e.box is not None and abs(e.box_t - frame_t) <= FRESH_S]
+        seen.sort(key=lambda e: e.box[0] + e.box[2])           # new people are numbered left to right
+        known = world.entities
+        self.numbers = {i: n for i, n in self.numbers.items() if i in known}
+        marks = []
+        for e in seen:
+            n = self.numbers.get(e.id)
+            if n is None:
+                free = set(range(1, 10)) - set(self.numbers.values())
+                away = [i for i in self.numbers if all(i != x.id for x in seen)]
+                if not free and not away:
+                    continue                                    # ten on one screen: no number left
+                # all nine in use: take the one of whoever has been out of sight the longest
+                n = min(free) if free else self.numbers.pop(min(away, key=lambda i: known[i].seen if i in known else 0))
+                self.numbers[e.id] = n
             x1, y1, x2, y2 = e.box
-            if (x2 - x1) > 1.2 * (y2 - y1) and y2 > 0.5 * H:
-                b += 1
-                lab = f"B{b}"
-            else:
-                n += 1
-                lab = str(n)
-            labels.append(lab)
-            ids[lab] = e.id
-            boxes.append(e.box)
-        return labels, ids, boxes
+            body = (x2 - x1) > 1.2 * (y2 - y1) and y2 > 0.5 * H
+            marks.append((n, f"B{n}" if body else str(n), e, e.box))
+        return [m[1:] for m in sorted(marks, key=lambda m: m[0])]
 
-    def _image(self, frame, labels, boxes):
+    def _image(self, frame, marks):
         im = frame.convert("RGB").resize((IMAGE_W, round(IMAGE_W * frame.height / frame.width)))
         s = IMAGE_W / frame.width
         d = ImageDraw.Draw(im)
         font = ImageFont.load_default(size=22)
-        for lab, (x1, y1, x2, y2) in zip(labels, boxes):
+        for lab, _, (x1, y1, x2, y2) in marks:
             d.rectangle((x1 * s, y1 * s, x2 * s, y2 * s), outline=(255, 230, 0), width=2)
             d.text((x1 * s + 2, max(0, y1 * s - 24)), lab, fill=(255, 230, 0), font=font, stroke_width=2,
                    stroke_fill=(0, 0, 0))
         return im
 
-    def _context(self, labels: list[str]) -> str:
+    def _context(self, marks) -> str:
         g = self.game
         goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
         lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
@@ -214,7 +221,7 @@ class Actor:
         con = getattr(g, "conlog", None)
         if con is not None and con.role and con.round_state == 3:
             lines.append(f"ROLE: {con.role}")
-        lines.append(f"MARKED: {', '.join(labels) or 'nobody'}")
+        lines.append(f"MARKED: {', '.join(m[0] for m in marks) or 'nobody'}")
         if self.history:
             lines.append("YOUR LAST ANSWERS: " + " | ".join(self.history))
         return "\n".join(lines)
@@ -253,11 +260,12 @@ class Actor:
                 with self._grab:     # every look takes a frame newer than the last one handed out
                     frame = g.capture.frame(after=self._newest, timeout=1.0)
                     self._newest = time.monotonic()
-                frame_t = time.monotonic() - min(0.25, getattr(g.capture, "frame_age", 0.0))
-                labels, ids, boxes = self._marks(frame, frame_t)
-                im = self._image(frame, labels, boxes)
-                ctx = self._context(labels)
-                a = self.ask(im, ctx, labels)
+                    frame_t = self._newest - min(0.25, getattr(g.capture, "frame_age", 0.0))
+                    marks = self._marks(frame, frame_t)
+                ids = {lab: e.id for lab, e, _ in marks}
+                im = self._image(frame, marks)
+                ctx = self._context(marks)
+                a = self.ask(im, ctx, list(ids))
                 errors = 0
                 if a is None:
                     continue
