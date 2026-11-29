@@ -202,6 +202,12 @@ class Brain:
     def _end(self, it: Intent, status: str) -> None:
         if not it.live:
             return
+        if it.guard is not None and (it.state.get("acted") or it.state.get("held")):
+            # a guarded intent (a trigger) says how it went: how long it acted, why it held back
+            parts = [f"acted {it.state.get('acted', 0) / RATE:.1f} s"]
+            if it.state.get("held"):
+                parts.append(f"held {it.state.get('held_n', 0) / RATE:.1f} s, last because {it.state['held']}")
+            status = f"{status} ({'; '.join(parts)})"
         it.status = status
         self.history.append(f"#{it.id} {it.kind}: {status}")
         del self.history[:-20]
@@ -281,7 +287,11 @@ class Brain:
                 why = it.guard(ctx, it) if it.guard is not None else None
                 if why:
                     it.status = f"waiting: {why}"
+                    it.state["held"] = why
+                    it.state["held_n"] = it.state.get("held_n", 0) + 1
                     continue
+                if it.guard is not None:
+                    it.state["acted"] = it.state.get("acted", 0) + 1
                 free &= ~it.tracks
                 for t in T:
                     if it.tracks & t:
