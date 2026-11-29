@@ -1,5 +1,5 @@
-"""Folding text to plain ASCII where it has to be typed or spoken: typographic punctuation
-(’ “ — …), accented letters (José), Cyrillic names. Used by chat typing and text-to-speech."""
+"""Folding text to plain ASCII where it has to be spoken: typographic punctuation (’ “ — …),
+accented letters (José), Cyrillic names."""
 
 from __future__ import annotations
 
@@ -47,9 +47,3 @@ def fold(text: str, keep: Callable[[str], bool] = str.isascii) -> str:
         alt = ascii_of(ch)
         out.append(alt if alt is not None and all(keep(c) for c in alt) else ch)
     return "".join(out)
-
-
-def droppable(ch: str) -> bool:
-    """Emoji, symbols and invisible joiners: fine to leave out of a chat message."""
-    cat = unicodedata.category(ch)
-    return cat[0] == "S" or cat in ("Mn", "Me", "Cf", "Cs", "Co") or 0xFE00 <= ord(ch) <= 0xFE0F

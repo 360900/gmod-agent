@@ -51,7 +51,6 @@ class ConsoleLog:
         self.lines_t = 0.0                # when the file last grew
         self.pings = 0
         self.answers = 0
-        self.typing = False               # set while chat is typed: no getpos presses then
         self.listeners: list = []         # f(kind, data) for map, role, round, setpos
         self._catchup = False             # reading old lines at start: only the latest state counts
         self._stop = False
@@ -110,8 +109,7 @@ class ConsoleLog:
             slow = self.pings > 15 and self.answers == 0
             time.sleep(5.0 if slow else PING_S)
             try:
-                typing = self.typing or getattr(g, "typing", None) is not None and g.typing.is_set()
-                if self.path is None or not g.input_allowed() or typing or not g.playing():
+                if self.path is None or not g.input_allowed() or not g.playing():
                     continue
                 if slow and self.answers == 0 and self.pings > 40:
                     continue   # never answered: stop pressing keys for nothing

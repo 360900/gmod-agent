@@ -120,7 +120,6 @@ class Game:
         self._overshoot_t = 0.0
         self._far_t = 0.0
         self.blocked: tuple[float, str] | None = None   # (time, what) the legs ran into
-        self.typing = threading.Event()   # chat is being typed: nothing else may press keys
         from .actor import Actor
         from .brain import Brain
         from .executor import Executor

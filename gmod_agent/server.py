@@ -317,7 +317,8 @@ def main() -> None:
     p.add_argument("--rvc-model", help="Applio voice model (name under Applio's logs, or a .pth) the "
                                        "voice is converted to; 'none' turns it off (remembered)")
     p.add_argument("--rvc-pitch", type=int, help="pitch shift in semitones for --rvc-model (remembered)")
-    p.add_argument("--keyboard-layout", help="XKB layout for typing chat, e.g. de or fr(azerty) (default: detected)")
+    p.add_argument("--keyboard-layout", help="XKB layout of your keyboard, e.g. de or fr(azerty): letter keys go where the game binds them "
+                                           "(default: detected)")
     p.add_argument("--no-focus-guard", action="store_true", help="send input even if the game is not focused")
     p.add_argument("--no-instincts", action="store_true", help="disable the shoot-back reflex and the safety stops")
     p.add_argument("--no-listen", action="store_true")

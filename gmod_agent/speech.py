@@ -3,7 +3,6 @@ and text-to-speech. Models download once into ~/.local/share/gmod-agent/models."
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import logging
 import os
@@ -801,31 +800,12 @@ class SpeechSystem:
         elif st == "speaking":
             self._cancelled = ticket
 
-    TYPING_WAIT = 20.0   # seconds a line waits for text chat to finish typing
     BARGE_IN_AFTER = 0.4  # seconds into a line before someone talking stops it
 
-    def _typing(self) -> bool:
-        """Text chat is typing (the game's flag, or the input backend's own during chat())."""
-        g = self.game
-        return any(ev is not None and ev.is_set()
-                   for ev in (getattr(g, "typing", None), getattr(g.input, "typing", None)))
-
     def _press_ptt(self, ptt: int) -> None:
-        """Push-to-talk down, but never while chat types (the key would land in the chat box).
-        Pressed as a protected key: chat, `up all` and the hold watchdog leave it alone."""
-        g = self.game
-        guard = getattr(g.input, "typing_guard", None) or contextlib.nullcontext()
-        deadline = time.monotonic() + self.TYPING_WAIT
-        while True:
-            while self._typing():
-                if time.monotonic() > deadline:
-                    raise RuntimeError(f"text chat was still typing after {self.TYPING_WAIT:g} s")
-                time.sleep(0.05)
-            g.check_input()
-            with guard:   # chat() sets `typing` under the same guard: no key between check and press
-                if not self._typing():
-                    g.input.press(ptt, protected=True)
-                    return
+        """Push-to-talk down, as a protected key: the hold watchdog leaves it alone."""
+        self.game.check_input()
+        self.game.input.press(ptt, protected=True)
 
     def _release_ptt(self, ptt: int) -> None:
         self.game.input.release(ptt, protected=True)

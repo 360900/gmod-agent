@@ -204,7 +204,7 @@ freely.
 | `--watch` | Send no input: the models only decide and log. |
 | `--ptt-key` | Push-to-talk key (default `x`). |
 | `--fov`, `--sensitivity` | Override what's read from the game's config. |
-| `--keyboard-layout` | Linux: layout for typing chat, e.g. `de`. |
+| `--keyboard-layout` | Linux: your keyboard's layout, e.g. `de` (default: detected). |
 | `--no-listen`, `--no-speak`, `--no-instincts`, `--no-focus-guard` | Turn parts off (`--no-instincts`: no shoot-back reflex, no safety stops). |
 | `--lan`, `--auth`, `--host`, `--port` | Web UI access. |
 

@@ -12,7 +12,6 @@ import time
 import evdev
 from evdev import ecodes as e
 
-from .textfold import droppable, fold
 
 MOUSE_BUTTONS = {
     "mouse1": e.BTN_LEFT, "lmb": e.BTN_LEFT,
@@ -81,8 +80,6 @@ class VirtualInput:
         # Keys held apart from `held` (push-to-talk while a line plays): release_all() and the
         # hold watchdog leave them alone; only their owner, or release_all(protected=True), lets go.
         self.protected: set[int] = set()
-        self.typing = threading.Event()        # set while chat() types into the chat box
-        self.typing_guard = threading.Lock()   # held to check `typing` and press a key atomically
         self.pitch = 0.0  # estimated view pitch, degrees, positive = up
         self.yaw = 0.0  # heading turned since start, degrees (+right); exact: every turn is ours
         self._lock = threading.RLock()
@@ -197,61 +194,6 @@ class VirtualInput:
             if hit and not hit[1]:
                 return hit[0]
         return key_code(n)
-
-    def typeable(self, text: str) -> str:
-        """The text as it can be typed with the user's layout: typographic quotes, dashes and
-        accented letters it lacks become ASCII, emoji are left out. Letters that still can't be
-        typed raise ValueError (before anything is typed)."""
-        km = self._ensure_keymap()
-
-        def ok(ch: str) -> bool:
-            return ch == " " or ch in km
-
-        text = "".join(ch for ch in fold(text, ok) if ok(ch) or not droppable(ch))
-        missing = sorted({ch for ch in text if not ok(ch)})
-        if missing:
-            raise ValueError(f"cannot type {''.join(missing)!r} with this keyboard layout")
-        return text
-
-    def chat(self, open_code: int, text: str, delay: float = 0.008) -> str:
-        """Open the chat box with `open_code`, type the message and send it. The text is
-        checked first, so nothing opens when it can't be typed; a failure while typing closes
-        the box with Esc. `typing` is set meanwhile (push-to-talk waits for it). Returns the
-        text as typed."""
-        text = self.typeable(text).strip()
-        if not text:
-            raise ValueError("nothing to type")
-        with self.typing_guard:
-            self.typing.set()
-        try:
-            self.tap(open_code, 0.04)
-            time.sleep(0.15)
-            self.type_text(text, delay)
-            time.sleep(0.05)
-            self.tap(e.KEY_ENTER, 0.04)
-        except BaseException:
-            try:
-                self.tap(e.KEY_ESC, 0.04)
-            except Exception:
-                pass
-            raise
-        finally:
-            self.typing.clear()
-        return text
-
-    def type_text(self, text: str, delay: float = 0.008) -> None:
-        """Type text using the user's keyboard layout (see typeable: letters it lacks raise
-        ValueError before anything is typed)."""
-        text = self.typeable(text)
-        mod_keys = {"shift": e.KEY_LEFTSHIFT, "altgr": e.KEY_RIGHTALT}
-        for ch in text:
-            code, mods = (e.KEY_SPACE, ()) if ch == " " else self.keymap[ch]
-            for m in mods:
-                self.press(mod_keys[m])
-            self.tap(code, delay)
-            for m in mods:
-                self.release(mod_keys[m])
-            time.sleep(delay)
 
     def point(self, nx: float, ny: float) -> None:
         """Move the cursor to a position given as 0..1 of the area the compositor maps the

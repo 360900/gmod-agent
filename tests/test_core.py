@@ -1218,17 +1218,6 @@ class PushToTalkTest(unittest.TestCase):
         self.assertNotIn(self.ptt, g.input.protected)   # released at the end
         self.assertEqual(self.said(), [("said", "KOS on Bob, he killed Alice")])
 
-    def test_waits_for_chat_to_finish_typing(self):
-        g = self.g
-        g.typing = threading.Event()
-        g.typing.set()
-        pressed = []
-        g.speaker.during = lambda i: pressed.append(time.monotonic())
-        threading.Timer(0.3, g.typing.clear).start()
-        t0 = time.monotonic()
-        self.sp._speak("hello", False)
-        self.assertGreater(pressed[0] - t0, 0.29)   # push-to-talk only after the chat box closed
-
     def test_a_cut_or_failed_line_says_so(self):
         g = self.g
         g.speaker.during = lambda i: setattr(g.focus, "focused", False) if i == 2 else None
@@ -1281,7 +1270,6 @@ class LinuxInputTest(unittest.TestCase):
         vi = inputdev.VirtualInput.__new__(inputdev.VirtualInput)
         vi.mouse = vi.keyboard = vi.pointer = Dev()
         vi.held, vi.protected = set(), set()
-        vi.typing, vi.typing_guard = threading.Event(), threading.Lock()
         vi._lock = threading.RLock()
         vi.layout, vi.keymap = "us", keymap.build("us")
         return vi, sent, e
@@ -1300,83 +1288,6 @@ class LinuxInputTest(unittest.TestCase):
         vi.release_all(protected=True)                 # the focus/pause safety release
         self.assertEqual(vi.protected, set())
         self.assertIn((e.KEY_X, 0), sent)
-
-    def test_chat_checks_the_text_before_opening_the_box(self):
-        vi, sent, e = self.make()
-        self.assertEqual(vi.typeable("I’m here — “ok”… 👍"), 'I\'m here - "ok"... ')
-        self.assertEqual(vi.typeable("José Привет"), "Jose Privet")
-        with self.assertRaises(ValueError):
-            vi.chat(e.KEY_Y, "你好")
-        self.assertEqual(sent, [])                     # nothing typed, the box never opened
-        typing = []
-        orig = vi.tap
-        vi.tap = lambda code, hold=0.03: (typing.append(vi.typing.is_set()), orig(code, 0))[1]
-        self.assertEqual(vi.chat(e.KEY_Y, "gg wp ’"), "gg wp '")
-        self.assertTrue(all(typing))
-        self.assertFalse(vi.typing.is_set())
-        self.assertEqual(sent[0], (e.KEY_Y, 1))
-        self.assertEqual(sent[-2:], [(e.KEY_ENTER, 1), (e.KEY_ENTER, 0)])
-
-    def test_a_failure_while_typing_closes_the_box(self):
-        vi, sent, e = self.make()
-
-        def broken(text, delay=0.008):
-            raise OSError("device gone")
-
-        vi.type_text = broken
-        with self.assertRaises(OSError):
-            vi.chat(e.KEY_Y, "hello")
-        self.assertEqual(sent[-2:], [(e.KEY_ESC, 1), (e.KEY_ESC, 0)])
-        self.assertFalse(vi.typing.is_set())
-
-
-class WindowsInputTest(unittest.TestCase):
-    """The SendInput backend with user32 faked, so it runs anywhere."""
-
-    def test_emoji_go_as_surrogate_pairs(self):
-        import ctypes
-        import importlib
-        import sys
-        from unittest import mock
-
-        sent = []
-
-        class Fn:
-            def __init__(self, name):
-                self.name = name
-
-            def __call__(self, *args):
-                if self.name == "SendInput":
-                    n, arr = args[0], args[1]
-                    sent.extend((arr[i].ki.wScan, arr[i].ki.dwFlags) for i in range(n))
-                    return n
-                if self.name == "VkKeyScanW":
-                    if len(args[0].encode("utf-16-le")) > 2:   # what ctypes' WCHAR does
-                        raise ctypes.ArgumentError("one character expected")
-                    return -1
-                return 0x1E
-
-        class DLL:
-            def __init__(self, *a, **k):
-                pass
-
-            def __getattr__(self, name):
-                fn = Fn(name)
-                setattr(self, name, fn)
-                return fn
-
-        sys.modules.pop("gmod_agent.inputdev_win", None)
-        with mock.patch.object(ctypes, "WinDLL", DLL, create=True):
-            win = importlib.import_module("gmod_agent.inputdev_win")
-        try:
-            vi = win.VirtualInput.__new__(win.VirtualInput)
-            vi.held, vi.protected, vi._lock = set(), set(), threading.RLock()
-            vi.type_text("a😀’", delay=0)
-            unicode = [(scan, flags) for scan, flags in sent if flags & win.KEYEVENTF_UNICODE]
-            self.assertEqual([s for s, f in unicode if not f & win.KEYEVENTF_KEYUP], [ord("a"), 0xD83D, 0xDE00, ord("'")])
-        finally:
-            sys.modules.pop("gmod_agent.inputdev_win", None)
-
 
 class LinuxAudioTest(unittest.TestCase):
     def test_link_keeper_survives_pw_link_failures(self):
