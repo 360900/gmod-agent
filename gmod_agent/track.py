@@ -1,6 +1,6 @@
 """Seeing players: a small person detector and the name TTT prints under the crosshair.
 
-The detector (YOLOX-Tiny, Apache-2.0) runs on the CPU in its own process, away from the GPU the
+The detector (D-FINE-N, Apache-2.0) runs on the CPU in its own process, away from the GPU the
 game renders on; perceive.py feeds its boxes to the world model, which turns them into players
 with world positions and identities. Aiming and firing at them are intents (brain.py: `look`
 and `fire`), guarded every tick by who is under the crosshair: TTT prints the name of the player
@@ -21,21 +21,23 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx"
-SHA256 = "427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7"
-SIZE = 416                 # detector input (square)
-MIN_SCORE = 0.3
+URL = ("https://huggingface.co/onnx-community/dfine-nano-coco-ONNX/resolve/89df95b0e8575ff9879f13351bafe69bbe8e6823/"
+       "onnx/model.onnx")
+SHA256 = "f7febe9695cd6f71120abbeb0642d3d6b6c6bcc36f0ba1d79b66d302b5860814"
+FULL = (960, 544)          # the whole view goes in at this size: a far player is still a few dozen pixels
+NEAR = (512, 512)          # the area around one player
+MIN_SCORE = 0.5            # measured on game frames: below it come our own hands
 
 
 def model_path() -> Path:
     from .winutil import data_dir
 
-    d = data_dir() / "models" / "yolox-tiny"
+    d = data_dir() / "models" / "dfine-n"
     d.mkdir(parents=True, exist_ok=True)
-    p = d / "yolox_tiny.onnx"
+    p = d / "model.onnx"
     if p.exists():
         return p
-    log.info("Downloading the person detector (20 MB) ...")
+    log.info("Downloading the person detector (15 MB) ...")
     tmp = p.with_suffix(".part")
     h = hashlib.sha256()
     with urllib.request.urlopen(URL, timeout=60) as r, open(tmp, "wb") as f:
@@ -50,58 +52,41 @@ def model_path() -> Path:
 
 
 # --- the worker process --------------------------------------------------------------------
-def _decode(out: np.ndarray) -> np.ndarray:
-    grids, strides = [], []
-    for st in (8, 16, 32):
-        n = SIZE // st
-        yv, xv = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
-        grids.append(np.stack((xv, yv), 2).reshape(-1, 2))
-        strides.append(np.full((n * n, 1), st))
-    g, s = np.concatenate(grids), np.concatenate(strides)
-    out = out.copy()
-    out[:, :2] = (out[:, :2] + g) * s
-    out[:, 2:4] = np.exp(out[:, 2:4]) * s
-    return out
-
-
 def iou(a, b) -> float:
     x1, y1, x2, y2 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
     inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
     return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter + 1e-9)
 
 
-def people(raw: np.ndarray) -> np.ndarray:
-    """Person boxes (x1, y1, x2, y2, score) from the raw YOLOX output, after NMS."""
-    out = _decode(raw)
-    score = out[:, 4] * out[:, 5]          # objectness x "person" (COCO class 0)
-    keep = score > MIN_SCORE
-    b, sc = out[keep], score[keep]
-    boxes = np.stack([b[:, 0] - b[:, 2] / 2, b[:, 1] - b[:, 3] / 2,
-                      b[:, 0] + b[:, 2] / 2, b[:, 1] + b[:, 3] / 2, sc], 1)
-    chosen: list[np.ndarray] = []
-    for i in sc.argsort()[::-1]:
-        if all(iou(boxes[i], c) < 0.45 for c in chosen):
-            chosen.append(boxes[i])
-    return np.array(chosen, np.float32).reshape(-1, 5)
+def people(logits: np.ndarray, boxes: np.ndarray, w: int, h: int) -> np.ndarray:
+    """Person boxes (x1, y1, x2, y2, score) in pixels of a w x h image, from the model's 300
+    candidates: class scores as logits, boxes as centre and size in fractions of the image."""
+    score = 1 / (1 + np.exp(-logits[:, 0]))          # "person" is COCO class 0
+    keep = score >= MIN_SCORE
+    cx, cy, bw, bh = boxes[keep].T
+    out = np.stack([(cx - bw / 2) * w, (cy - bh / 2) * h, (cx + bw / 2) * w, (cy + bh / 2) * h, score[keep]], 1)
+    out[:, :4] = np.clip(out[:, :4], 0, (w, h, w, h))
+    return out.astype(np.float32)
 
 
 def worker() -> None:
-    """stdin: BGR uint8 images of SIZE x SIZE. stdout: a uint16 count, then that many
-    float32 boxes (x1, y1, x2, y2, score) in input pixels."""
+    """stdin: width and height (uint16 each), then that many RGB pixels. stdout: a uint16 count,
+    then that many float32 boxes (x1, y1, x2, y2, score) in the pixels of that image."""
     import onnxruntime as ort
 
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 3
     sess = ort.InferenceSession(str(model_path()), opts, providers=["CPUExecutionProvider"])
-    name = sess.get_inputs()[0].name
     inp, out = sys.stdin.buffer, sys.stdout.buffer
     out.write(b"R")
     out.flush()
-    n = SIZE * SIZE * 3
-    while (img := inp.read(n)) and len(img) == n:
-        x = np.frombuffer(img, np.uint8).reshape(SIZE, SIZE, 3).transpose(2, 0, 1)[None].astype(np.float32)
-        boxes = people(sess.run(None, {name: x})[0][0])
-        out.write(np.uint16(len(boxes)).tobytes() + boxes.tobytes())
+    while len(head := inp.read(4)) == 4:
+        w, h = (int(v) for v in np.frombuffer(head, np.uint16))
+        img = np.frombuffer(inp.read(w * h * 3), np.uint8).reshape(h, w, 3)
+        x = (img.transpose(2, 0, 1)[None] / np.float32(255)).astype(np.float32)
+        logits, boxes = sess.run(["logits", "pred_boxes"], {"pixel_values": x})
+        found = people(logits[0], boxes[0], w, h)
+        out.write(np.uint16(len(found)).tobytes() + found.tobytes())
         out.flush()
 
 
@@ -129,29 +114,26 @@ class Detector:
             log.warning("person detector unavailable: %s", exc)
             self.available = False
 
-    def detect(self, frame, box: tuple[float, float, float, float]) -> list[tuple]:
-        """People inside box (x1, y1, x2, y2) of frame, as frame-pixel boxes with scores."""
+    def detect(self, frame, box: tuple[float, float, float, float], size: tuple[int, int] = NEAR) -> list[tuple]:
+        """People inside box (x1, y1, x2, y2) of frame, looked at at `size`, as frame-pixel boxes
+        with scores."""
         from PIL import Image
 
         x1, y1, x2, y2 = (int(round(v)) for v in box)
-        crop = frame.crop((x1, y1, x2, y2))
-        r = min(SIZE / crop.width, SIZE / crop.height)
-        small = crop.resize((max(1, round(crop.width * r)), max(1, round(crop.height * r))), Image.BILINEAR)
-        pad = np.full((SIZE, SIZE, 3), 114, np.uint8)
-        a = np.asarray(small)[:, :, ::-1]   # the model was trained on BGR
-        pad[:a.shape[0], :a.shape[1]] = a
+        small = frame.crop((x1, y1, x2, y2)).resize(size, Image.BILINEAR, reducing_gap=2.0)
         with self._lock:
             if self.proc is None or self.proc.poll() is not None:
                 self._spawn()
             try:
-                self.proc.stdin.write(pad.tobytes())
+                self.proc.stdin.write(np.array(size, np.uint16).tobytes() + small.tobytes())
                 n = int(np.frombuffer(self.proc.stdout.read(2), np.uint16)[0])
                 boxes = np.frombuffer(self.proc.stdout.read(n * 20), np.float32).reshape(-1, 5) if n else []
             except Exception:
                 self.proc.kill()
                 self.proc = None
                 raise
-        return [(x1 + b[0] / r, y1 + b[1] / r, x1 + b[2] / r, y1 + b[3] / r, float(b[4])) for b in boxes]
+        fx, fy = (x2 - x1) / size[0], (y2 - y1) / size[1]
+        return [(x1 + b[0] * fx, y1 + b[1] * fy, x1 + b[2] * fx, y1 + b[3] * fy, float(b[4])) for b in boxes]
 
     def stop(self) -> None:
         self.available = False

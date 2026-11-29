@@ -1,10 +1,9 @@
 """Eyes for the world model: who is on screen, where, and who is under the crosshair.
 
-One loop runs the person detector (YOLOX-Tiny, in its own process; see track.Detector) on the
+One loop runs the person detector (D-FINE-N, in its own process; see track.Detector) on the
 newest frames and hands the boxes to the world model, which places them in the world and keeps
-their identities. It looks at the whole view a few times a second (two overlapping tiles, so far
-away players are still big enough to find) and, while an intent aims at or fires on a player,
-at the area around that player in every frame, so aiming keeps up with them.
+their identities. It looks at the whole view a few times a second and, while an intent aims at or
+fires on a player, at the area around that player in every frame, so aiming keeps up with them.
 
 Who is under the crosshair: TTT prints the name of the player you aim at under the crosshair.
 Each player's printed name is remembered the first time they're alone under the crosshair;
@@ -95,19 +94,19 @@ class Perception:
         regions = []
         if now - self.last_full >= FULL_PERIOD or not focus:
             self.last_full = now
-            half = W // 2
-            regions += [(0, 0, half + W // 10, H), (half - W // 10, 0, W, H)]
+            regions.append(((0, 0, W, H), track.FULL))
         else:
             for e in focus:
                 b = e.box
-                side = min(min(W, H), max(416.0, 3.0 * (b[3] - b[1])))
+                side = min(min(W, H), max(512.0, 3.0 * (b[3] - b[1])))
                 cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
-                regions.append((max(0, cx - side / 2), max(0, cy - side / 2), min(W, cx + side / 2), min(H, cy + side / 2)))
+                regions.append(((max(0, cx - side / 2), max(0, cy - side / 2), min(W, cx + side / 2), min(H, cy + side / 2)),
+                                track.NEAR))
             # what's under the crosshair matters to every trigger: always look there too
-            regions.append((W / 2 - 300, H / 2 - 400, W / 2 + 300, H / 2 + 400))
+            regions.append(((W / 2 - 300, H / 2 - 400, W / 2 + 300, H / 2 + 400), (384, 512)))
         boxes = []
-        for r in regions:
-            for b in self.detector.detect(frame, r):
+        for r, size in regions:
+            for b in self.detector.detect(frame, r, size):
                 if not track.is_viewmodel(b, W, H):
                     boxes.append(b)
         boxes = _dedupe(boxes)
