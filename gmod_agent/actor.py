@@ -9,7 +9,7 @@ press. The executor (executor.py) carries that out 30 times a second until the n
 Everything that happens right now is the actor's call; the planner only sets the long-term GOAL.
 
 The model runs in an OpenAI-compatible server: with `--actor auto` (the default) the daemon starts
-llama.cpp itself when it is installed.
+llama.cpp itself when it is installed (its output goes to actor/llama.log in the data folder).
 
 Fair play: it sees exactly the frame a player sees, plus what the player's own HUD and ears say.
 """
@@ -26,6 +26,7 @@ import subprocess
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
@@ -37,7 +38,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_URL = "http://127.0.0.1:9932/v1/chat/completions"
 DEFAULT_MODEL = "ggml-org/Qwen3.5-4B-GGUF:Q4_K_M"
-IN_FLIGHT = 2            # looks under way at once, each on a newer frame
+DRAFT = ["--spec-type", "draft-mtp"]    # speculative decoding with the model's own draft heads
+GIVE_UP = 5              # failed looks in a row before it is reported
 IMAGE_W = 768
 FRESH_S = 0.3            # a tracked box older than this isn't on the screen any more
 GOAL_S = 45.0            # a GOAL the planner hasn't renewed for this long is dropped: the planner is gone
@@ -125,13 +127,21 @@ class Actor:
         self.history: deque = deque(maxlen=2)
         self.numbers: dict[str, int] = {}        # entity id -> the number that person keeps on the screen
         self.latency = 0.0
+        self.timings: dict = {}                  # llama.cpp's own split of the last look
         self.looks = 0
-        self._grab = threading.Lock()
-        self._newest = 0.0
         self._stop = False
         self._log = None
 
     # the server --------------------------------------------------------------------------
+    def _ready(self) -> bool:
+        """Our own llama.cpp answers /health once the model is loaded (the port opens before)."""
+        u = urlparse(self.url)
+        try:
+            with urlopen(f"{u.scheme}://{u.netloc}/health", timeout=1) as r:
+                return r.status == 200
+        except OSError:
+            return False
+
     def _ensure_server(self) -> bool:
         if _port_open(self.url):
             return True
@@ -143,20 +153,26 @@ class Actor:
             log.warning("actor off: llama.cpp isn't installed (it runs the small vision model that plays)")
             return False
         u = urlparse(self.url)
-        cmd = [exe] + (["serve"] if exe.endswith("/llama") else []) + [
-            "-hf", self.model, "--reasoning", "off", "-ngl", "99", "-np", str(IN_FLIGHT), "-c", str(8192 * IN_FLIGHT),
+        cmd = [exe] + (["serve"] if Path(exe).stem.lower() == "llama" else []) + [
+            "-hf", self.model, "--reasoning", "off", "-ngl", "99", "-np", "1", "-c", "8192",
             "--host", u.hostname or "127.0.0.1", "--port", str(u.port or 9932),
             "--image-min-tokens", "256", "--image-max-tokens", "1024"]
-        log.info("actor: starting %s (the first start downloads the model)", " ".join(cmd))
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.monotonic() + 900
-        while time.monotonic() < deadline and not self._stop:
-            if self.proc.poll() is not None:
-                log.warning("actor: the llama.cpp server exited (%s)", self.proc.returncode)
-                return False
-            if _port_open(self.url):
-                return True
-            time.sleep(1.0)
+        d = data_dir() / "actor"
+        d.mkdir(parents=True, exist_ok=True)
+        # with the model's own draft heads first: measured, answers come twice as fast. A model without
+        # them (or an older llama.cpp) exits on that flag, and it starts again without.
+        for draft in (DRAFT, []):
+            log.info("actor: starting %s (the first start downloads the model)", " ".join(cmd + draft))
+            with open(d / "llama.log", "w") as out:
+                self.proc = subprocess.Popen(cmd + draft, stdout=out, stderr=subprocess.STDOUT)
+            deadline = time.monotonic() + 900
+            while time.monotonic() < deadline and not self._stop and self.proc.poll() is None:
+                if self._ready():
+                    return True
+                time.sleep(1.0)
+            if self.proc.poll() is None:
+                break
+        log.warning("actor: the llama.cpp server did not start, see %s", d / "llama.log")
         return False
 
     def start(self) -> None:
@@ -176,15 +192,14 @@ class Actor:
             self.enabled = False
             self.game.events.add("system", "The actor (small vision model) is unavailable: nothing plays the body")
             return
-        log.info("actor: playing (%s), %d looks in flight", self.url, IN_FLIGHT)
+        log.info("actor: playing (%s)", self.url)
         d = data_dir() / "actor"
         self._shots = d / "shots"
         self._shots.mkdir(parents=True, exist_ok=True)
         for old in sorted(self._shots.glob("*.jpg"))[:-SHOTS_KEPT]:
             old.unlink(missing_ok=True)
         self._log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a")
-        for k in range(IN_FLIGHT):
-            threading.Thread(target=self._worker, args=(k,), daemon=True, name=f"actor{k}").start()
+        self._loop()
 
     # one look ----------------------------------------------------------------------------
     def _marks(self, frame, frame_t: float) -> list[tuple[str, object, tuple]]:
@@ -268,30 +283,34 @@ class Actor:
                      timeout=10) as r:
             out = json.load(r)
         self.latency = time.perf_counter() - t
+        self.timings = {k: round(v, 1) for k, v in (out.get("timings") or {}).items()
+                        if k in ("prompt_n", "cache_n", "prompt_ms", "predicted_n", "predicted_ms")}
         try:
             return json.loads(out["choices"][0]["message"]["content"])
         except (KeyError, ValueError, TypeError):
             return None
 
-    def _worker(self, k: int) -> None:
+    def _loop(self) -> None:
+        """Look after look, one at a time: measured, that answers sooner and more often than two at
+        once (the server works on both together, so each takes twice as long)."""
         g = self.game
-        time.sleep(0.15 * k)
-        errors = 0
+        errors, newest = 0, 0.0
         while not self._stop:
             try:
                 body = getattr(g, "body", None)
                 if not g.playing() or body is None or body.dead or g.overlay_open or g.paused:
                     time.sleep(0.3)
                     continue
-                with self._grab:     # every look takes a frame newer than the last one handed out
-                    frame = g.capture.frame(after=self._newest, timeout=1.0)
-                    self._newest = time.monotonic()
-                    frame_t = self._newest - min(0.25, getattr(g.capture, "frame_age", 0.0))
-                    marks = self._marks(frame, frame_t)
+                frame = g.capture.frame(after=newest, timeout=1.0)
+                newest = time.monotonic()
+                frame_t = newest - min(0.25, getattr(g.capture, "frame_age", 0.0))
+                marks = self._marks(frame, frame_t)
                 ids = {lab: e.id for lab, e, _ in marks}
                 im = self._image(frame, marks)
                 ctx = self._context(marks)
                 a = self.ask(im, ctx, list(ids))
+                if errors >= GIVE_UP:
+                    g.events.add("system", "The actor answers again")
                 errors = 0
                 if a is None:
                     continue
@@ -309,10 +328,19 @@ class Actor:
                     shot = f"{time.time():.2f}.jpg"
                     im.save(self._shots / shot, quality=80)
                 if self._log is not None:
-                    self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), "context": ctx,
-                                                "answer": a, "ids": ids, "pose": g.pose_tuple(), "shot": shot}) + "\n")
+                    self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), **self.timings,
+                                                "context": ctx, "answer": a, "ids": ids, "pose": g.pose_tuple(),
+                                                "shot": shot}) + "\n")
                     self._log.flush()
             except Exception as exc:
+                if type(exc).__name__ == "PortalError":    # no frame (the game isn't in front): nothing to look at
+                    time.sleep(0.4)
+                    continue
                 errors += 1
                 log.debug("actor: %s", exc)
+                if errors == GIVE_UP:      # not a hiccup: say so, and start our server again if it died
+                    log.warning("actor: not answering (%s)", exc)
+                    g.events.add("system", f"The actor is not answering ({exc}): nothing plays the body")
+                    if self.proc is not None and self.proc.poll() is not None:
+                        self._ensure_server()
                 time.sleep(min(10.0, 0.5 * errors))

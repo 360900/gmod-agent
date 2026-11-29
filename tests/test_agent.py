@@ -69,6 +69,34 @@ class ActorTest(unittest.TestCase):
                                                                 for lab, _, box in marks])
         self.assertNotEqual(g.actor._image(Image.new("RGB", (2560, 1440)), marks).tobytes(), plain.tobytes())
 
+    def test_server_starts_with_draft_heads_and_without_them_if_the_model_has_none(self):
+        import tempfile
+
+        a = make_game().actor
+        started = []
+
+        class Proc:
+            def __init__(self, cmd, **kw):
+                started.append(cmd)
+
+            def poll(self):
+                return 1 if "draft-mtp" in started[-1] and len(started) == 1 else None    # the first one exits
+
+        m = actor_mod
+        saved = m.subprocess.Popen, m.shutil.which, m._port_open, m.data_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            m.subprocess.Popen, m._port_open, m.data_dir = Proc, lambda url: False, lambda: actor_mod.Path(tmp)
+            m.shutil.which = lambda name: "/usr/bin/llama" if name == "llama" else None
+            a._ready = lambda: True
+            try:
+                self.assertTrue(a._ensure_server())
+            finally:
+                m.subprocess.Popen, m.shutil.which, m._port_open, m.data_dir = saved
+        self.assertEqual(started[0][:2], ["/usr/bin/llama", "serve"])
+        self.assertEqual(started[0][-2:], ["--spec-type", "draft-mtp"])
+        self.assertEqual(started[1], started[0][:-2])
+        self.assertEqual(started[1][started[1].index("-np") + 1], "1")
+
     def test_schema_offers_only_marks_on_the_screen(self):
         s = actor_mod.schema(["1", "B1"])["properties"]
         self.assertEqual(s["shoot"]["enum"], ["-", "1", "B1"])
