@@ -1,18 +1,15 @@
-"""Fast reactions, as intents like everything else: hurt, shot at, walking into lava.
+"""The two things that act without a model: shooting back, and not walking into death.
 
-The reflexes don't touch keys or the mouse themselves; they add intents with a high priority
-and let the brain do the rest, so a reflex and whatever the models asked for compose: the shot-at
-reflex turns the view and fires while the model's `follow` keeps the legs going; the survival
-guard takes the legs for a moment and the route resumes on its own.
-
-- defend: hurt by a player (a gunshot right before the hit, or a knife/crowbar/silenced gun
-  heard): stand still, turn toward it (and behind, since stereo can't tell front from back),
-  and when exactly one player is there, aim and fire at that player, guarded every tick like
-  any trigger (only while that player is under the crosshair). Several players there: hold
-  fire and remember them; the next shot's direction picks one. Hurt by something unexplained:
-  only look, never fire.
+- defend (the shoot-back reflex): hurt by a player (a gunshot right before the hit, or a knife,
+  crowbar or silenced gun heard): turn toward it at once (and behind, since stereo can't tell
+  front from back) to find the shooter, and when exactly one player is there, aim and fire at
+  that player, guarded every tick like any trigger (only while that player is under the
+  crosshair). Several players there: hold fire and remember them; the next shot's direction
+  picks one, and the actor sees "being hurt" and decides too.
 - survival: the legs carry us toward a hurt volume, open air or a deadly drop: stop and step
-  back; standing in a hurt volume: walk out the shortest way the map knows.
+  back, and tell the actor; standing in a hurt volume: tell the actor at once.
+
+Both act through the brain like everything else, so they compose with what the actor does.
 """
 
 from __future__ import annotations
@@ -22,7 +19,7 @@ import math
 import threading
 import time
 
-from .brain import Out, P, T, controller, fire_guard, keys_for
+from .brain import P, T, fire_guard
 
 log = logging.getLogger(__name__)
 
@@ -71,18 +68,6 @@ class Reflexes:
         what = {"shot": "the shots", "gunfire": "the gunfire", "attacked": "the attacker",
                 "unknown": "what hurt me"}.get(kind, "it")
         try:
-            # shot at from somewhere: get out of the line of fire at once, while the eyes look
-            # (standing still to look first made us a target for seconds)
-            if kind in ("shot", "gunfire"):
-                try:
-                    if g.interact is None:
-                        raise ValueError("no map")
-                    msg, _ = g.interact.cover(owner="reflex")
-                    g.events.add("instinct", f"shot at from {bearing_text(bearing)}: {msg}")
-                except Exception as exc:     # no map yet, or no cover around: sidestep the line of fire
-                    log.debug("reflex cover: %s", exc)
-                    brain.add("keys", T.LEGS, P.COMBAT, "reflex", args={"keys": ["a" if bearing > 0 else "d"],
-                              "timed": True}, ttl=0.6, why="sidestep the line of fire")
             sus = self.suspects
             if kind == "shot" and sus is not None and time.monotonic() - sus[0] < SUSPECT_S:
                 if self._pick(bearing, sus[1], bearing_text(bearing)):
@@ -130,8 +115,7 @@ class Reflexes:
                                              "there, holding fire (can't tell who; if they shoot again I'll go for the one "
                                              "in the line of fire)")
                     return
-            g.events.add("instinct", f"turned to {what} ({bearing_text(bearing)}): nobody in sight"
-                         + ("; heading for cover" if kind in ("shot", "gunfire") else ""))
+            g.events.add("instinct", f"turned to {what} ({bearing_text(bearing)}): nobody in sight")
         except Exception:
             log.exception("defend")
         finally:
@@ -203,24 +187,18 @@ class Reflexes:
                                     ttl=DEFEND_S)
         self.fight = brain.add("fire", T.TRIGGER, P.COMBAT, "reflex", tgt, {"every": 0.0, "timed": True},
                                why=f"fire back at {e.label()}", ttl=DEFEND_S, guard=fire_guard)
-        if g.interact is not None and e.pos is not None:
-            g.interact.note_attacker((e.pos[0], e.pos[1], e.pos[2] + 64))
         g.events.add("instinct", f"under attack: {why}, firing back at {e.label()} (#{self.fight.id})")
-
-    def step_back(self, why: str) -> None:
-        """Hurt while walking without any sign of a player: back off what we walked into."""
-        g = self.game
-        g.brain.add("keys", T.LEGS, P.SURVIVAL, "survival", args={"keys": ["s"], "timed": True}, ttl=0.5, why=why)
 
     # the survival guard ---------------------------------------------------------------------------
     def on_pose(self, pose) -> None:
         """Every new position: about to walk into something deadly? Standing in lava?"""
         g = self.game
         nav = g.maps.nav if getattr(g, "maps", None) else None
-        if nav is None or not g.input_allowed() or not g.model_playing() or g.body.dead:
+        if nav is None or not g.driving() or g.body.dead:
             return
         if nav.environment_at(pose.feet) == "hazard":   # visible hazards only (lava, fire), no traps
-            self.escape("standing in a hurt zone")
+            if g.blocked is None or time.monotonic() - g.blocked[0] > 1.0:
+                g.note_blocked("standing in fire, lava or a hurt zone: get out")
             return
         legs = g.brain.winners.get(T.LEGS)
         if legs is not None and legs.kind == "move" or legs is not None and legs.owner == "survival":
@@ -242,94 +220,4 @@ class Reflexes:
         what = {"hazard": "a hurt zone (lava, fire, a trap)", "void": "open air", "drop": "a deadly drop"}[reason]
         g.brain.add("keys", T.LEGS, P.SURVIVAL, "survival", args={"keys": [back[k] for k in keys], "timed": True},
                     ttl=0.25, why=f"don't walk into {what}")
-        g.events.add("instinct", f"stopped: walking into {what}; stepped back")
-
-    def escape(self, why: str) -> None:
-        """Walk out of a hurt volume the shortest way the map knows."""
-        if not self._escaping.acquire(blocking=False):
-            return
-        try:
-            g = self.game
-            nav = g.maps.nav if g.maps else None
-            pose = g.pose.current(0.5)
-            if nav is None or pose is None:
-                return
-            for it in g.brain.intents.values():
-                if it.live and it.owner == "survival" and it.kind == "move":
-                    return   # already on the way out
-            out = nav.escape(pose.feet)
-            if out is None:
-                g.events.add("instinct", f"{why}, and no way out found on the map: jump and move!")
-                return
-            g.brain.add("move", T.LEGS, P.SURVIVAL, "survival", {"point": tuple(out)}, {"near": 16.0, "escape": True},
-                        why=f"{why}: getting out", ttl=2.5)
-            g.events.add("instinct", f"{why}: getting out the shortest way")
-        finally:
-            self._escaping.release()
-
-
-# --- stuck: get out, the way a player would ----------------------------------------------------
-@controller("unstick")
-class Unstick:
-    """The legs push but the body doesn't move (a brick, a kerb, a pit, a train track): try
-    crouch jumps while holding W, first straight on, then toward the way out. With the map, the
-    way out is the highest floor nearby that a crouch jump reaches (18-56 units up); without it,
-    left, right and back in turn. Done as soon as we rose or got away."""
-
-    TRIES = 4
-
-    def step(self, brain, it, ctx) -> Out:
-        st = it.state
-        pose = ctx.pose
-        g = ctx.game
-        if "dirs" not in st:
-            st.update(dirs=self._directions(g, pose, ctx, float(it.args.get("push", 0.0))), k=0, t=ctx.now,
-                      jumped=False, start=pose.feet if pose is not None else None, still=None)
-        start = st["start"]
-        if pose is not None and start is not None and (
-                pose.feet[2] - start[2] > 14 or math.dist(pose.feet[:2], start[:2]) > 48):
-            brain.finish(it, "done: free")
-            g.events.add("instinct", "stuck: got out")
-            return Out()
-        if st["k"] >= len(st["dirs"]):
-            brain.finish(it, "failed: still stuck after jumping every way")
-            g.events.add("instinct", "stuck and couldn't jump out: pick another way, or use a ladder or a prop")
-            return Out()
-        # no turning: like a player, jump with the keys that move that way (W, A, D, S and pairs),
-        # whatever the view does meanwhile
-        keys = keys_for(st["dirs"][st["k"]])
-        if not st["jumped"]:
-            st.update(jumped=True, t=ctx.now)
-            return Out(keys=keys, jump="crouch")
-        if ctx.now - st["t"] < 0.9:          # in the air, still pushing that way
-            return Out(keys=keys)
-        st.update(k=st["k"] + 1, jumped=False)
-        return Out(keys=())
-
-    @staticmethod
-    def _directions(g, pose, ctx, push: float = 0.0) -> list[float]:
-        """Where to try, as turns right of the current view: the way we were pushing, the
-        highest floor a crouch jump reaches, then the sides and back."""
-        dirs = [push]
-        nav = g.maps.nav if getattr(g, "maps", None) is not None else None
-        if nav is not None and pose is not None and ctx.view_yaw is not None:
-            try:
-                import numpy as np
-
-                P_ = nav.M.P
-                d = np.hypot(P_[:, 0] - pose.feet[0], P_[:, 1] - pose.feet[1])
-                rise = P_[:, 2] - pose.feet[2]
-                ok = (d > 24) & (d < 160) & (rise > 18) & (rise <= 56)
-                if ok.any():
-                    # the highest reachable floor, nearest first among the high ones
-                    idx = np.nonzero(ok)[0]
-                    best = idx[np.lexsort((d[idx], -np.round(rise[idx] / 8)))][0]
-                    yaw = math.degrees(math.atan2(P_[best, 1] - pose.feet[1], P_[best, 0] - pose.feet[0]))
-                    dirs.insert(0, -wrap(yaw - ctx.view_yaw))
-            except Exception:
-                log.exception("unstick: map candidates")
-        for r in (push + 90.0, push - 90.0, push + 180.0):
-            r = wrap(r)
-            if all(abs(wrap(r - x)) > 30 for x in dirs):
-                dirs.append(r)
-        return dirs[:Unstick.TRIES]
+        g.note_blocked(f"stopped: walking into {what}; stepped back")

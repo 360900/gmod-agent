@@ -5,12 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gmod-agent"
 version = "0.1.0"
-description = "Let an LLM (Claude Code, opencode, any MCP client) play Garry's Mod: live vision, mouse aim in degrees, hearing with direction, voice chat."
+description = "Models that play Garry's Mod (TTT) like a person: a small local vision model plays, Claude plans and talks."
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp>=2.3",
     "numpy",
     "pillow",
     "evdev; sys_platform == 'linux'",
@@ -20,6 +19,7 @@ dependencies = [
     "soundcard; sys_platform == 'win32'",
     "imageio-ffmpeg; sys_platform == 'win32'",
     "onnxruntime",
+    "starlette",
     "uvicorn",
     "sherpa-onnx>=2.0.3",
     "onnx",

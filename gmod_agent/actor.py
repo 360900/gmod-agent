@@ -1,0 +1,270 @@
+"""The actor: a small local vision model that plays the body several times a second.
+
+Every look it gets the newest frame with a number on every person the world model tracks (B1, B2
+for bodies on the floor), the planner's GOAL, the player's state (alive, health, being hurt,
+sounds, blocked legs) and its own last answers, and answers one fixed JSON: where to walk, where to
+look, whom to shoot, which key to press. The executor (executor.py) carries that out 30 times a
+second until the next answer. Everything that happens right now is the actor's call; the planner
+only sets the long-term GOAL.
+
+The model runs in an OpenAI-compatible server: with `--actor auto` (the default) the daemon starts
+llama.cpp itself when it is installed.
+
+Fair play: it sees exactly the frame a player sees, plus what the player's own HUD and ears say.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from collections import deque
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+from PIL import ImageDraw, ImageFont
+
+from .winutil import data_dir
+
+log = logging.getLogger(__name__)
+
+DEFAULT_URL = "http://127.0.0.1:9932/v1/chat/completions"
+DEFAULT_MODEL = "ggml-org/Qwen3.5-4B-GGUF:Q4_K_M"
+IN_FLIGHT = 2            # looks under way at once, each on a newer frame
+IMAGE_W = 768
+FRESH_S = 0.3            # a tracked box older than this isn't on the screen any more
+
+SYSTEM = """You control one player in the video game Garry's Mod, game mode Trouble in Terrorist Town.
+The image is the player's screen right now. The crosshair is the exact centre of the image.
+Every person on the screen has a yellow box and a yellow number.
+A number with B in front (B1) is a dead body lying on the floor, not a person.
+You answer several times every second. Each answer is what the player does now.
+
+GOAL comes from your boss. It is the long-term plan: who is who, where to go, whom to keep in sight.
+What happens on the screen right now (a fight, a kill, someone shooting, someone hurt) is YOUR job. Decide it yourself at once. Never wait for the GOAL to change.
+When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, walk and turn to find it.
+STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
+
+Fill every field:
+see: what is happening right now. At most 6 words.
+go: where the legs walk.
+  stay = stand still. forward, back, left, right = walk that way.
+  a number = walk to the person with that number.
+  point = walk to the spot in "point".
+look: where the eyes and the gun point.
+  keep = keep looking the same way.
+  a number = look at the person with that number.
+  point = look at the spot in "point".
+  left = turn left. right = turn right. behind = turn around. up, down = look up or down.
+point: a spot on the image as "x,y". x and y go from 0 (left or top edge) to 1000 (right or bottom edge). "-" if go and look are not point.
+shoot: the number of the person to shoot. "-" = shoot nobody.
+  Shoot a person who is shooting at you, a person the GOAL names, or a person you just saw kill or attack someone who did nothing.
+  Stop shooting when someone else is in front of that person.
+key: one key to press now. "-" = no key.
+  jump = jump. crouch = crouch. use = press E on what is under the crosshair (a door, a button, a dead body).
+  reload = reload the gun. zoom = right mouse button (scope in or out, special weapon action).
+  slot1 to slot6 = take the weapon in that slot. drop = drop the weapon in the hand.
+  click = click the mouse on the spot in "point" (only when a menu or window is open)."""
+
+GOS = ["stay", "forward", "back", "left", "right", "point"]
+LOOKS = ["keep", "left", "right", "behind", "up", "down", "point"]
+KEYS = ["-", "jump", "crouch", "use", "reload", "zoom", "slot1", "slot2", "slot3", "slot4", "slot5", "slot6",
+        "drop", "click"]
+
+
+def schema(labels: list[str]) -> dict:
+    return {"type": "object", "properties": {
+        "see": {"type": "string", "maxLength": 40},
+        "go": {"enum": GOS + labels},
+        "look": {"enum": LOOKS + labels},
+        "point": {"type": "string", "pattern": "^(-|[0-9]{1,4},[0-9]{1,4})$"},
+        "shoot": {"enum": ["-"] + labels},
+        "key": {"enum": KEYS},
+    }, "required": ["see", "go", "look", "point", "shoot", "key"]}
+
+
+def _port_open(url: str) -> bool:
+    u = urlparse(url)
+    try:
+        with socket.create_connection((u.hostname or "127.0.0.1", u.port or 80), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+class Actor:
+    def __init__(self, game, setting: str = "auto", model: str = DEFAULT_MODEL):
+        self.game = game
+        self.setting = (setting or "auto").strip()
+        self.url = DEFAULT_URL if self.setting in ("auto", "on") else self.setting
+        self.model = model
+        self.enabled = self.setting != "off"
+        self.proc: subprocess.Popen | None = None
+        self.goal = ""
+        self.last: dict | None = None          # the newest answer
+        self.last_t = 0.0
+        self.image = None                      # the newest marked image (the planner sees it too)
+        self.reports: deque = deque(maxlen=12)   # what it saw, for the planner
+        self.history: deque = deque(maxlen=2)
+        self.latency = 0.0
+        self.looks = 0
+        self._grab = threading.Lock()
+        self._newest = 0.0
+        self._stop = False
+        self._log = None
+
+    # the server --------------------------------------------------------------------------
+    def _ensure_server(self) -> bool:
+        if _port_open(self.url):
+            return True
+        if self.setting not in ("auto", "on"):
+            log.warning("actor: nothing answers at %s", self.url)
+            return False
+        exe = shutil.which("llama") or shutil.which("llama-server")
+        if exe is None:
+            log.warning("actor off: llama.cpp isn't installed (it runs the small vision model that plays)")
+            return False
+        u = urlparse(self.url)
+        cmd = [exe] + (["serve"] if exe.endswith("/llama") else []) + [
+            "-hf", self.model, "--reasoning", "off", "-ngl", "99", "-np", str(IN_FLIGHT), "-c", str(8192 * IN_FLIGHT),
+            "--host", u.hostname or "127.0.0.1", "--port", str(u.port or 9932),
+            "--image-min-tokens", "256", "--image-max-tokens", "1024"]
+        log.info("actor: starting %s (the first start downloads the model)", " ".join(cmd))
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 900
+        while time.monotonic() < deadline and not self._stop:
+            if self.proc.poll() is not None:
+                log.warning("actor: the llama.cpp server exited (%s)", self.proc.returncode)
+                return False
+            if _port_open(self.url):
+                return True
+            time.sleep(1.0)
+        return False
+
+    def start(self) -> None:
+        if self.enabled:
+            threading.Thread(target=self._run, daemon=True, name="actor").start()
+
+    def stop(self) -> None:
+        self._stop = True
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+
+    def _run(self) -> None:
+        if not self._ensure_server():
+            self.enabled = False
+            self.game.events.add("system", "The actor (small vision model) is unavailable: nothing plays the body")
+            return
+        log.info("actor: playing (%s), %d looks in flight", self.url, IN_FLIGHT)
+        d = data_dir() / "actor"
+        d.mkdir(parents=True, exist_ok=True)
+        self._log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a")
+        for k in range(IN_FLIGHT):
+            threading.Thread(target=self._worker, args=(k,), daemon=True, name=f"actor{k}").start()
+
+    # one look ----------------------------------------------------------------------------
+    def _marks(self, frame, frame_t: float) -> tuple[list[str], dict[str, str], list[tuple]]:
+        """Labels for the people the world model tracks in this frame: numbers for standing people,
+        B1, B2 for bodies on the floor. Returns (labels, label -> entity id, boxes)."""
+        W, H = frame.size
+        ents = [e for e in self.game.world.players() if e.box is not None and abs(e.box_t - frame_t) <= FRESH_S]
+        ents.sort(key=lambda e: (e.box[0] + e.box[2]) / 2)
+        labels, ids, boxes, n, b = [], {}, [], 0, 0
+        for e in ents[:9]:
+            x1, y1, x2, y2 = e.box
+            if (x2 - x1) > 1.2 * (y2 - y1) and y2 > 0.5 * H:
+                b += 1
+                lab = f"B{b}"
+            else:
+                n += 1
+                lab = str(n)
+            labels.append(lab)
+            ids[lab] = e.id
+            boxes.append(e.box)
+        return labels, ids, boxes
+
+    def _image(self, frame, labels, boxes):
+        im = frame.convert("RGB").resize((IMAGE_W, round(IMAGE_W * frame.height / frame.width)))
+        s = IMAGE_W / frame.width
+        d = ImageDraw.Draw(im)
+        font = ImageFont.load_default(size=22)
+        for lab, (x1, y1, x2, y2) in zip(labels, boxes):
+            d.rectangle((x1 * s, y1 * s, x2 * s, y2 * s), outline=(255, 230, 0), width=2)
+            d.text((x1 * s + 2, max(0, y1 * s - 24)), lab, fill=(255, 230, 0), font=font, stroke_width=2,
+                   stroke_fill=(0, 0, 0))
+        return im
+
+    def _context(self, labels: list[str]) -> str:
+        g = self.game
+        lines = [f"GOAL: {self.goal or 'Find the other players and stay near them. Shoot nobody.'}",
+                 f"STATE: {g.state_text()}"]
+        lines += [x for x in (g.hurt_text(), g.heard_text(), g.blocked_text()) if x]
+        con = getattr(g, "conlog", None)
+        if con is not None and con.role and con.round_state == 3:
+            lines.append(f"ROLE: {con.role}")
+        lines.append(f"MARKED: {', '.join(labels) or 'nobody'}")
+        if self.history:
+            lines.append("YOUR LAST ANSWERS: " + " | ".join(self.history))
+        return "\n".join(lines)
+
+    def ask(self, im, context: str, labels: list[str]) -> dict | None:
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        body = {"messages": [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,"
+                                                    + base64.b64encode(buf.getvalue()).decode()}},
+                {"type": "text", "text": context}]}],
+            "max_tokens": 80, "temperature": 0.2,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "act", "schema": schema(labels)}}}
+        t = time.perf_counter()
+        with urlopen(Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"}),
+                     timeout=10) as r:
+            out = json.load(r)
+        self.latency = time.perf_counter() - t
+        try:
+            return json.loads(out["choices"][0]["message"]["content"])
+        except (KeyError, ValueError, TypeError):
+            return None
+
+    def _worker(self, k: int) -> None:
+        g = self.game
+        time.sleep(0.15 * k)
+        errors = 0
+        while not self._stop:
+            try:
+                body = getattr(g, "body", None)
+                if not g.playing() or body is None or body.dead or g.overlay_open or g.paused:
+                    time.sleep(0.3)
+                    continue
+                with self._grab:     # every look takes a frame newer than the last one handed out
+                    frame = g.capture.frame(after=self._newest, timeout=1.0)
+                    self._newest = time.monotonic()
+                frame_t = time.monotonic() - min(0.25, getattr(g.capture, "frame_age", 0.0))
+                labels, ids, boxes = self._marks(frame, frame_t)
+                im = self._image(frame, labels, boxes)
+                ctx = self._context(labels)
+                a = self.ask(im, ctx, labels)
+                errors = 0
+                if a is None:
+                    continue
+                self.looks += 1
+                self.last, self.last_t, self.image = a, time.monotonic(), im
+                self.history.append(f"go {a['go']}, look {a['look']}, shoot {a['shoot']}, key {a['key']}")
+                self.reports.append(f"{a['see']} (go {a['go']}, look {a['look']}, shoot {a['shoot']})")
+                g.executor.apply(a, ids, frame, frame_t)
+                if self._log is not None:
+                    self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), "context": ctx,
+                                                "answer": a, "ids": ids, "pose": g.pose_tuple()}) + "\n")
+                    self._log.flush()
+            except Exception as exc:
+                errors += 1
+                log.debug("actor: %s", exc)
+                time.sleep(min(10.0, 0.5 * errors))

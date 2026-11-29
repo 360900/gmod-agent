@@ -164,7 +164,6 @@ def make_game():
     from gmod_agent.body import Body
 
     g = Game(Config())
-    g.calls, g.last_call = 1, time.monotonic()  # a model is playing
     g.fov = 100
     g.input = FakeInput()
     g.focus = FakeFocus()
@@ -181,140 +180,6 @@ def run_brain(g, seconds=0.2):
         if time.monotonic() >= end:
             break
         time.sleep(1 / 60)
-
-
-class CommandTest(unittest.TestCase):
-    def test_aimat_accounts_for_turns_since_the_image(self):
-        g = make_game()
-        g.snapshot()
-        proj = g.model_proj
-        x = proj.yaw_to_x(20)
-        g.run_commands("aim 5")
-        run_brain(g, 0.3)                           # turned 5 since the image
-        g.run_commands(f"aimat {x} {proj.height / 2}")
-        run_brain(g, 0.5)
-        self.assertAlmostEqual(sum(t[0] for t in g.input.turns), 20, delta=1.0)
-
-    def test_pitch_clamp_and_keys(self):
-        g = make_game()
-        lines, _ = g.run_commands("aim 0 120; down w+shift; tap e; tap mouse1; tap mouse1")
-        self.assertIn("pitch clamped", lines[0])
-        run_brain(g, 0.6)
-        self.assertAlmostEqual(g.input.pitch, 89, delta=1.0)
-        self.assertEqual(len(g.input.held), 2)
-        self.assertEqual(len(g.input.taps), 3)
-        g.run_commands("up all")
-        self.assertFalse(g.input.held)
-
-    def test_click_maps_image_to_desktop(self):
-        g = make_game()
-        g.snapshot()
-        w, h = g.model_proj.width, g.model_proj.height
-        g.run_commands(f"click {w / 2} {h / 2}")
-        nx, ny, _ = g.input.clicked
-        self.assertAlmostEqual(nx * 2560, 68 + 1280, places=6)
-        self.assertAlmostEqual(ny * 1440, 720, places=6)
-        g.run_commands("hover 0 0")
-        self.assertAlmostEqual(g.input.pointed[0] * 2560, 68, places=6)
-        lines, _ = g.run_commands("click 5000 10")
-        self.assertIn("outside", lines[0])
-
-    def test_sweep_looks_around_and_comes_back(self):
-        g = make_game()
-        g.snapshot()
-        lines, snaps = g.run_commands("sweep")
-        self.assertEqual(len(snaps), 3)
-        self.assertAlmostEqual(sum(t[0] for t in g.input.turns), 360, places=6)
-        self.assertIn("back where it was", lines[0])
-
-    def test_crouch_jump_crouches_after_jumping(self):
-        g = make_game()
-        order = []
-        g.input.tap = lambda code, hold=0.03: order.append(("tap", code))
-        press = g.input.press
-        g.input.press = lambda code: (order.append(("press", code)), press(code))
-        g.run_commands("walk w; cjump")
-        run_brain(g, 0.1)
-        space, ctrl = g.input.code("space"), g.input.code("ctrl")
-        self.assertLess(order.index(("tap", space)), order.index(("press", ctrl)))   # jump first
-        self.assertIn(ctrl, g.input.held)
-        self.assertIn(g.input.code("w"), g.input.held)  # still walking: a jump doesn't stop the legs
-        run_brain(g, 0.8)
-        self.assertNotIn(ctrl, g.input.held)          # crouch let go by itself
-
-    def test_errors_stop_the_batch(self):
-        g = make_game()
-        lines, _ = g.run_commands("tap nosuchkey; aim 10")
-        self.assertIn("error", lines[0])
-        self.assertEqual(g.input.turns, [])
-
-    def test_number_keys_show_the_weapon_list(self):
-        from PIL import ImageDraw
-
-        def scene(listed: bool):
-            img = Image.new("RGB", (2560, 1440), (200, 190, 170))
-            if listed:  # two bars as cl_wepswitch.lua draws them, the bottom one highlighted
-                d = ImageDraw.Draw(img)
-                for k, y in enumerate((1440 - 60, 1440 - 30)):
-                    d.rectangle((2560 - 300, y - 18, 2560 - 15, y + 10), fill=(20, 20, 20))
-                    d.rectangle((2560 - 316, y - 18, 2560 - 301, y + 10), fill=(55, 170, 50))
-                    d.text((2560 - 316, y - 11), str(k + 2), fill=(255, 255, 255), font_size=22)
-                    d.text((2560 - 270, y - 11), "Pistol", fill=(255, 255, 255), font_size=22)
-            return img
-
-        self.assertTrue(view.weapon_list_visible(scene(True)))
-        self.assertFalse(view.weapon_list_visible(scene(False)))
-        self.assertFalse(view.weapon_list_visible(Image.new("RGB", (2560, 1440), (15, 15, 15))))
-        mouse1 = FakeInput().code("mouse1")
-        for fast, listed, clicks in ((False, True, 1), (True, True, 0), (False, False, 0), (None, True, 0)):
-            g = make_game()
-            g.fast_switch = fast
-            g.capture.frame = lambda after=None, timeout=1.0, img=scene(listed): img
-            lines, snaps = g.run_commands("tap 3")
-            self.assertEqual(g.input.taps.count(mouse1), clicks, (fast, listed))
-            self.assertEqual(len(snaps), 1)
-            self.assertIn("weapon list" if listed else "no weapon list", lines[0])
-        lines, snaps = make_game().run_commands("tap e")
-        self.assertEqual((lines, snaps), (["tap e"], []))
-
-    def test_esc_is_refused(self):
-        g = make_game()
-        lines, _ = g.run_commands("tap esc; hold escape 200; aim 5")
-        self.assertIn("refused", lines[0])
-        self.assertIn("refused", lines[1])
-        self.assertNotIn(g.input.code("esc"), g.input.taps)
-        run_brain(g, 0.2)
-        self.assertTrue(g.input.turns)                    # the rest of the batch still runs
-
-    def test_unfocused_blocks(self):
-        g = make_game()
-        g.focus = type("F", (), {"focused": False, "active_class": "konsole", "backend": "fake"})()
-        with self.assertRaises(InputBlocked):
-            g.run_commands("aim 10")
-        g.focus = FakeFocus()
-        g.paused = True
-        with self.assertRaises(InputBlocked):
-            g.run_commands("aim 10")
-
-    def test_digest_groups_sounds(self):
-        g = make_game()
-        for _ in range(3):
-            g.events.add("sound", "x", label="footsteps", bearing=-32.0, level_db=-30.0)
-        g.events.add("sound", "y", label="gunshot", bearing=50.0, level_db=-12.0)
-        g.events.add("sound", "z", label="tick", bearing=0.0, level_db=-44.0)  # too quiet for the model
-        text = g.digest()
-        self.assertIn("footsteps x3 32° left", text)
-        self.assertIn("gunshot 50° right (or +130° if behind)", text)
-        self.assertNotIn("tick", text)
-        self.assertEqual(g.digest(), "")
-
-    def test_wait_for_event(self):
-        g = make_game()
-        threading.Timer(0.1, lambda: g.events.add("heard", "traitor in the vents")).start()
-        t = time.monotonic()
-        hits = g.wait_for_event({"heard"}, None, 2.0)
-        self.assertEqual(hits[0].text, "traitor in the vents")
-        self.assertLess(time.monotonic() - t, 1.0)
 
 
 def vanilla_hud(role_rgb, hp, clip):
@@ -365,8 +230,11 @@ class BodyTest(unittest.TestCase):
         self.assertEqual(text, "HP 43 | clip 50%")
 
     def test_walk_and_shoot_continue_in_background(self):
+        from gmod_agent.brain import P, T
+
         g = make_game()
-        g.run_commands("walk w+a 150; shoot 400 every 60")
+        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w", "a"], "timed": True}, ttl=0.15)
+        g.brain.add("fire", T.TRIGGER, P.MODEL, "actor", args={"every": 60.0, "timed": True}, ttl=0.4)
         run_brain(g, 0.05)
         self.assertEqual(len(g.input.held), 2)
         self.assertTrue(g.body.shooting)
@@ -374,7 +242,9 @@ class BodyTest(unittest.TestCase):
         self.assertFalse(g.input.held)          # the walk timed out
         self.assertFalse(g.body.shooting)       # the burst ended
         self.assertGreaterEqual(len(g.input.taps), 3)
-        g.run_commands("walk w; shoot 3000; stop")
+        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w"]})
+        g.brain.add("fire", T.TRIGGER, P.MODEL, "actor", args={"every": 60.0, "timed": True}, ttl=3)
+        g.brain.cancel("all", owner="actor")
         run_brain(g, 0.05)
         self.assertFalse(g.input.held)
         self.assertFalse(g.body.shooting)
@@ -388,24 +258,24 @@ class BodyTest(unittest.TestCase):
         self.assertEqual(g.input.turns, [])
         self.assertIsNotNone(g.body._last_gunshot)  # still remembered for the hit reaction
 
-    def test_instincts_never_act_without_a_model(self):
-        g = make_game()
-        g.calls = 0  # nobody connected: the user is playing
+    def test_instincts_never_act_while_only_watching_or_paused(self):
+        hits = []
+        for watch, paused in ((True, False), (False, True)):
+            g = make_game()
+            g.cfg.watch, g.paused = watch, paused
+            g.reflexes.defend = lambda *a: hits.append(a)
+            g.body._last_gunshot = (time.monotonic(), 60)
+            g.body._on_hit()
+            run_brain(g, 0.05)
+            self.assertEqual(g.input.turns, [])
+            self.assertFalse(g.input.held)
+        self.assertEqual(hits, [])
+        g = make_game()                                 # driving: being shot starts the reflex
+        g.reflexes.defend = lambda *a: hits.append(a)
         g.body._last_gunshot = (time.monotonic(), 60)
         g.body._on_hit()
-        self.assertEqual(g.input.turns, [])
-        g.calls, g.last_call = 5, time.monotonic() - 120  # the model stopped two minutes ago
-        g.body._on_hit()
-        self.assertEqual(g.input.turns, [])
+        self.assertEqual(hits, [(60, "shot")])
 
-    def test_big_turns_are_smooth(self):
-        from gmod_agent.game import natural_turn_ms
-        self.assertEqual(natural_turn_ms(10), 0)       # small corrections stay instant
-        self.assertAlmostEqual(natural_turn_ms(-90), 225)
-        self.assertEqual(natural_turn_ms(360), 450)
-
-
-class NavigatorTest(unittest.TestCase):
     def test_heads_for_the_open_direction_closest_to_the_goal(self):
         import numpy as np
 
@@ -485,25 +355,6 @@ class RoundTest(unittest.TestCase):
         self.assertIn("ROLE TRAITOR", g.status_line())   # the console's role, for every fresh session
         g._on_console("round", 4)
         self.assertEqual(hits, [1])
-
-    def test_notes_come_back_after_compaction(self):
-        g = make_game()
-        g.remember("  Bob   RDMs a lot ")
-        g.digest()
-        g.notes_pending = True
-        g.events.add("heard", "hello")
-        text = g.digest()
-        self.assertIn("- Bob RDMs a lot", text)
-        self.assertIn("hello", text)
-        self.assertNotIn("Bob", g.digest())
-
-    def test_claude_command(self):
-        from gmod_agent.runner import _claude_cmd
-        cmd = _claude_cmd(8765, "haiku", "play")
-        self.assertIn("--strict-mcp-config", cmd)
-        self.assertIn("mcp__gmod__*", cmd)
-        self.assertEqual(cmd[cmd.index("--model") + 1], "haiku")
-        self.assertIn("127.0.0.1:8765/mcp", cmd[cmd.index("--mcp-config") + 1])
 
 
 class SoundLibraryTest(unittest.TestCase):
@@ -588,75 +439,6 @@ class TokenGateTest(unittest.TestCase):
         self.assertIn(b"gmodagent_token=s3cret", headers[b"set-cookie"])           # remembered
         self.assertEqual(self.call(gate, "192.168.1.50", headers=[(b"cookie", b"gmodagent_token=s3cret")])[0], 200)
         self.assertEqual(self.call(gate, "100.64.0.2", headers=[(b"authorization", b"Bearer s3cret")])[0], 200)
-
-
-class DuoTest(unittest.TestCase):
-    def test_orders_reach_only_the_pilot(self):
-        g = make_game()
-        self.assertIn("none yet", g.orders_text())
-        g.set_orders("Follow the guy in red.   Don't shoot.", "I'm innocent; Tim KOS (killed Sarah)",
-                     "Stay with someone so we have an alibi")
-        first = g.orders_text()
-        self.assertIn("GOAL: Stay with someone so we have an alibi", first)
-        self.assertIn("Follow the guy in red. Don't shoot.", first)
-        self.assertIn("SITUATION: I'm innocent; Tim KOS (killed Sarah)", first)
-        again = g.orders_text()                     # unchanged: one short line, not the same text again
-        self.assertIn("unchanged", again)
-        self.assertNotIn("Follow the guy", again)
-        g.orders["t"] -= 60
-        self.assertIn("stale", g.orders_text(full=True))
-        g.events.add("heard", "where is everyone")
-        pilot, strat = g.digest(who="pilot"), g.digest(who="strategist")
-        self.assertNotIn("orders:", pilot)          # shown at the top instead
-        self.assertIn("where is everyone", pilot)
-        self.assertIn("where is everyone", strat)   # each role has its own cursor
-        self.assertEqual(g.digest(who="pilot"), "")
-
-    def test_role_tools(self):
-        from gmod_agent.server import ROLE_TOOLS
-        self.assertNotIn("act", ROLE_TOOLS["strategist"])     # the strategist can't move or shoot
-        self.assertNotIn("say", ROLE_TOOLS["pilot"])          # the pilot doesn't talk
-        self.assertIn("set_orders", ROLE_TOOLS["strategist"])
-        self.assertNotIn("say", ROLE_TOOLS["strategist"])     # the voice agent talks
-        self.assertIn("say", ROLE_TOOLS["voice"])
-        self.assertNotIn("act", ROLE_TOOLS["voice"])
-
-    def test_callouts_reach_the_voice_only(self):
-        import anyio
-        from mcp import Client
-
-        from gmod_agent.server import build
-
-        g = make_game()
-
-        async def run():
-            async with Client(build(g, "strategist")) as c:
-                await c.call_tool("set_orders", {"orders": "Stay put.", "situation": "Innocent; Tim KOS",
-                                                 "callout": "KOS Tim, green jacket, he killed Sarah"})
-
-        anyio.run(run)
-        voice = g.digest(who="voice")
-        self.assertIn("CALLOUT from the strategist, say it now: KOS Tim", voice)
-        self.assertNotIn("CALLOUT", g.digest(who="pilot"))
-        self.assertIn("SITUATION: Innocent; Tim KOS", g.voice_brief())
-
-    def test_duo_commands(self):
-        from gmod_agent.runner import ROLES, _claude_cmd
-        cmd = _claude_cmd(8765, "opus", "go", ROLES["pilot"], "low")
-        self.assertIn("127.0.0.1:8765/pilot/mcp", cmd[cmd.index("--mcp-config") + 1])
-        self.assertEqual(cmd[cmd.index("--effort") + 1], "low")
-        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dontAsk")
-
-    def test_every_role_gets_its_whole_brief(self):
-        from gmod_agent.runner import system_prompt
-        from gmod_agent.server import INSTRUCTIONS
-
-        pilot = system_prompt("pilot")
-        self.assertIn("attack <target>", pilot)                # the commands
-        self.assertIn("Server rules", pilot)                   # the rules
-        self.assertNotIn("attack <target>", system_prompt("voice"))
-        for text in INSTRUCTIONS.values():                     # Claude Code cuts at 4096 characters
-            self.assertLess(len(text) + 300, 4096)
 
 
 class WindowsAudioTest(unittest.TestCase):
@@ -751,7 +533,6 @@ class WindowsAudioTest(unittest.TestCase):
         self.assertFalse(sp.interrupted)
         self.played.clear()
         talking[0] = True
-        t0 = time.monotonic()
         sp.play(np.zeros(48000 * 3, np.float32), 48000, interrupt=lambda: talking[0])
         self.assertTrue(sp.interrupted)
         self.assertLess(sum(len(p) for p in self.played), 48000 * 3)
@@ -888,106 +669,6 @@ class DepthTest(unittest.TestCase):
 
 
 
-class RoamTest(unittest.TestCase):
-    @staticmethod
-    def around(**dists):
-        from gmod_agent.depth import AROUND_NAMES
-        return [(n, dists.get(n.replace("-", "_"), 8.0), 0.0) for n in AROUND_NAMES]
-
-    def test_keys_keep_the_course_while_looking_aside(self):
-        from gmod_agent.roam import keys_for
-        self.assertEqual(keys_for(0), ("w",))
-        self.assertEqual(keys_for(-40), ("w", "a"))     # looking 40 deg right of the course
-        self.assertEqual(keys_for(45), ("w", "d"))
-        self.assertEqual(keys_for(95), ("d",))
-        self.assertEqual(keys_for(-170), ("s",))
-
-    def test_choose_course(self):
-        from gmod_agent.roam import choose_course
-        # wall ahead, right wide open: go right-ish, not back
-        h, d, why = choose_course(0.0, 0.0, self.around(ahead=1.0, ahead_left=1.2, ahead_right=1.0, left=1.5))
-        self.assertIn(round(h) % 360, (45, 90))
-        self.assertGreaterEqual(d, 8.0)
-        # only behind is open: turn around
-        walls = {k: 1.0 for k in ("ahead", "ahead_right", "right", "behind_right", "behind_left", "left", "ahead_left")}
-        h, _, _ = choose_course(0.0, 0.0, self.around(**walls))
-        self.assertEqual(round(h) % 360, 180)
-        # boxed in on all sides: a dead end
-        h, d, why = choose_course(0.0, 0.0, self.around(**walls, behind=1.0))
-        self.assertIn("dead end", why)
-
-    def test_no_flip_flopping(self):
-        from gmod_agent.roam import choose_course
-        # left and right equally open after turning right: keep turning right
-        a = self.around(ahead=1.0, ahead_left=1.0, ahead_right=1.0, left=8.0, right=8.0)
-        h, _, _ = choose_course(0.0, 0.0, a, side=1.0)
-        self.assertEqual(round(h) % 360, 90)
-        h, _, _ = choose_course(0.0, 0.0, a, side=-1.0)
-        self.assertEqual(round(h) % 360, 270)
-
-    def make(self, around):
-        from gmod_agent.roam import Roamer
-        g = make_game()
-        g.depth = type("D", (), {"around": lambda self: around, "fresh": lambda self: [0.5] * 5})()
-        r = Roamer(g, enabled=True)
-        g.roam = r
-        return g, r
-
-    def test_walks_and_looks_around_the_course(self):
-        g, r = self.make(self.around())
-        t = time.monotonic()
-        r.tick(t)
-        run_brain(g, 0.05)
-        self.assertIn(g.input.code("w"), g.input.held)          # always moving
-        for k in range(1, 40):                                   # 2 s: the camera looks aside
-            r.tick(t + k * 0.05)
-            g.brain.tick(time.monotonic())
-        self.assertGreater(max(abs(y) for y, _ in g.input.turns), 0)
-        self.assertAlmostEqual(r.course, 0.0)                    # but the course stays
-        rel = (r.course - g.input.yaw + 180) % 360 - 180
-        held = {k for k in "wasd" if g.input.code(k) in g.input.held}
-        from gmod_agent.roam import keys_for
-        self.assertEqual(held, set(keys_for(rel)))
-
-    def test_wall_ahead_changes_course(self):
-        g, r = self.make(self.around(ahead=1.0, ahead_left=1.0, ahead_right=1.5, left=1.2))
-        r.tick(time.monotonic())
-        self.assertIn(round(r.course) % 360, (90,))
-        self.assertTrue(any(e.kind == "instinct" and "roam" in e.text for e in g.events.since(0)))
-
-    def test_model_commands_come_first(self):
-        g, r = self.make(self.around())
-        g.snapshot()
-        r.tick(time.monotonic())
-        run_brain(g, 0.05)
-        r.tick(time.monotonic())
-        self.assertTrue(r.driving)
-        g.run_commands("walk s 500")                             # the model's legs win
-        run_brain(g, 0.05)
-        r.tick(time.monotonic())
-        self.assertFalse(r.driving)
-        self.assertNotIn(g.input.code("w"), g.input.held)
-        self.assertIn(g.input.code("s"), g.input.held)
-        g.run_commands("roam off")
-        self.assertFalse(r.enabled)
-        g.run_commands("roam")
-        self.assertTrue(r.enabled)
-        g.body.dead = True
-        r.paused_until = 0
-        r.tick(time.monotonic())
-        self.assertFalse(r.driving)                              # never while dead
-
-
-class ScoreboardTest(unittest.TestCase):
-    def test_scores_holds_tab_for_one_look(self):
-        g = make_game()
-        g.capture = FakeCapture()
-        out, snaps = g.run_commands("scores")
-        self.assertEqual(len(snaps), 1)
-        self.assertIn("Missing In Action", out[0])
-        self.assertNotIn(g.input.code("tab"), g.input.held)            # let go again
-
-
 def steam_overlay_frame(w=1920, h=1080, button=True):
     """A game frame with Steam's overlay drawn the way it looks: dimmed game, and a "Back to
     Game" close button (white X on a dark square) in the top-right corner."""
@@ -1023,19 +704,24 @@ class SteamOverlayTest(unittest.TestCase):
         self.assertFalse(is_open(Image.new("RGB", (1920, 1080), (90, 90, 90))))
 
     def test_everything_pauses_while_open(self):
+        from gmod_agent.brain import P, T
+        from gmod_agent.server import _jpeg
+
         g = make_game()
-        g.snapshot()
         g.input.press(g.input.code("w"))
         g.set_overlay(True)
         self.assertFalse(g.input.held)                     # keys let go at once
         self.assertFalse(g.input_allowed())
         self.assertIn("STEAM OVERLAY", g.status_line())
         with self.assertRaises(InputBlocked):
-            g.run_commands("walk w")
+            g.check_input()
         with self.assertRaises(InputBlocked):
-            g.snapshot()                                   # no frames of the user's Steam
+            _jpeg(g, 640, 0.0)                             # no frames of the user's Steam
+        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w"]})
+        run_brain(g, 0.05)
+        self.assertFalse(g.input.held)
         g.set_overlay(False)
-        g.run_commands("walk w")
+        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w"]})
         run_brain(g, 0.05)
         self.assertIn(g.input.code("w"), g.input.held)
 
@@ -1048,19 +734,6 @@ class SteamOverlayTest(unittest.TestCase):
         self.assertTrue(g.overlay_open)                    # one clear frame could be a flicker
         g.body._overlay_tick(clear)
         self.assertFalse(g.overlay_open)
-
-
-class KnowledgeTest(unittest.TestCase):
-    def test_topics(self):
-        from gmod_agent.server import knowledge
-        everything = knowledge()
-        self.assertIn("## Shop", everything)
-        self.assertIn("Basically Vanilla", everything)
-        shop = knowledge("shop")
-        self.assertIn("Knife", shop)
-        self.assertNotIn("## Karma", shop)
-        self.assertIn("RDM", knowledge("rules"))
-        self.assertIn("Sections:", knowledge("nonexistent"))
 
 
 class KeymapTest(unittest.TestCase):
@@ -1140,90 +813,26 @@ class SpeechQueueTest(unittest.TestCase):
         self.assertEqual(sp.state(t), "dropped")
 
 
-class VoiceChatDigestTest(unittest.TestCase):
-    def test_conversation_is_its_own_section(self):
-        g = make_game()
-        g.events.add("heard", "anyone else think this map is huge")
-        for i in range(20):   # lots of noise must not push the conversation out
-            g.events.add("instinct", f"something {i}")
-        g.events.add("said", "yeah, I got lost twice already")
-        g.events.add("said", "chat: gg")
-        d = g.digest(who="strategist")
-        self.assertTrue(d.startswith("VOICE CHAT"))
-        self.assertIn("player: anyone else think this map is huge", d)
-        self.assertIn("YOU: yeah, I got lost twice already", d)
-        self.assertNotIn("YOU: chat: gg", d)
-        g.cfg.player_name = "Claude Sonnet 5.5"
-        g.events.add("heard", "Sonnet, what did you say?")
-        self.assertIn("player, TO YOU: Sonnet, what did you say?", g.digest(who="strategist"))
-        g.events.add("heard", "where is everyone")
-        self.assertNotIn("VOICE CHAT", g.digest(who="pilot"))
-
-
-class WalkingTest(unittest.TestCase):
-    def test_walks_are_short_and_stop_when_hit(self):
-        g = make_game()
-        w = g.input.code("w")
-        g.run_commands("walk w")
-        run_brain(g, 0.05)
-        walk = next(i for i in g.brain.intents.values() if i.kind == "keys")
-        self.assertLessEqual(walk.until - time.monotonic(), 2.0)   # never an endless walk
-        g.body._on_hit()                         # no gunshot: a cactus or the like
-        run_brain(g, 0.05)
-        self.assertNotIn(w, g.input.held)
-        self.assertIn(g.input.code("s"), g.input.held)   # backs off what it walked into
-        self.assertTrue(any("environment" in e.text for e in g.events.since(0)))
-        self.assertFalse(g.body.under_fire())
-        run_brain(g, 0.6)
-        g.run_commands("walk w")
-        run_brain(g, 0.05)
-        g.body._last_gunshot = (time.monotonic(), 40.0)
-        g.body._on_hit()                         # right after a gunshot: someone shooting at us
-        run_brain(g, 0.05)
-        self.assertNotIn(w, g.input.held)        # no walking on into the line of fire...
-        self.assertIn(g.input.code("a"), g.input.held)   # ...a sidestep away from it (shots from the right)
-        self.assertTrue(g.body.under_fire())
-
-    def test_pilot_shoots_only_with_permission_or_in_self_defense(self):
-        g = make_game()
-        g.snapshot()
-        g.set_orders("Stay with the group.")            # a strategist is in charge
-        self.assertIn("YOU MAY SHOOT: nobody", g.orders_text())
-        lines, _ = g.run_commands("attack 300 200; shoot 500; fire 2")
-        self.assertTrue(all("refused" in l for l in lines), lines)
-        self.assertFalse(g.body.shooting)
-        g.body.last_hit = g.body.last_shot_hit = time.monotonic()   # gunshots + hits: self-defense
-        lines, _ = g.run_commands("shoot 300")
-        self.assertNotIn("refused", lines[0])
-        g.run_commands("stopshoot")
-        g.body.last_shot_hit = 0
-        g.set_orders("KOS Bob.", shoot="Bob, red shirt: killed Alice")
-        self.assertIn("YOU MAY SHOOT: Bob", g.orders_text())
-        lines, _ = g.run_commands("shoot 300")
-        self.assertNotIn("refused", lines[0])
-
-
 class JumpTest(unittest.TestCase):
     def test_every_jump_crouches_except_in_a_fight(self):
         g = make_game()
         space, ctrl, w = (g.input.code(k) for k in ("space", "ctrl", "w"))
-        lines, _ = g.run_commands("tap space")
-        self.assertIn("crouch jump", lines[0])
+        from gmod_agent.brain import P, T
+
+        g.brain.add("jump", T.HANDS, P.MODEL, "actor", args={"crouch": True}, ttl=1)
         run_brain(g, 0.05)
         self.assertIn(space, g.input.taps)
         self.assertIn(ctrl, g.input.held)       # crouch held right after the jump
         run_brain(g, 0.8)
-        lines, _ = g.run_commands("walk w+space 1200")   # swimming up / out of water
-        self.assertIn("holding jump", lines[0])
-        run_brain(g, 0.05)
+        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w", "space"], "timed": True}, ttl=1.2)
+        run_brain(g, 0.05)                      # swimming up / out of water
         self.assertIn(space, g.input.held)
         self.assertIn(w, g.input.held)
-        g.run_commands("stop")
-        g.body.last_shot_hit = time.monotonic()           # in a fight (self-defence allows firing)
-        g.run_commands("shoot 1000")
+        g.brain.cancel("all", owner="actor")
+        g.brain.add("fire", T.TRIGGER, P.MODEL, "actor", args={"every": 0.0, "timed": True}, ttl=1)
         run_brain(g, 0.05)
         g.input.taps.clear()
-        g.run_commands("tap space")
+        g.brain.add("jump", T.HANDS, P.MODEL, "actor", args={"crouch": True}, ttl=1)
         run_brain(g, 0.05)
         self.assertIn(space, g.input.taps)
         self.assertNotIn(ctrl, g.input.held)    # no crouch in a fight
@@ -1277,21 +886,6 @@ class DeadTest(unittest.TestCase):
         for k in range(35):               # a grey world that lasts: ghost deathmatch, dead
             read(100, 43.0 + k * 0.1, role="ghost")
         self.assertTrue(b.dead)
-
-    def test_no_talking_while_dead(self):
-        import anyio
-        from mcp import Client
-
-        from gmod_agent.server import build
-
-        g = make_game()
-        g.body.dead = True
-
-        async def run():
-            async with Client(build(g, "voice")) as c:
-                return (await c.call_tool("chat", {"text": "who killed Bob?"})).content[0].text
-
-        self.assertIn("you're dead", anyio.run(run))
 
 
 class LetterToSoundTest(unittest.TestCase):
@@ -1991,7 +1585,7 @@ console.log(JSON.stringify({
         self.assertEqual(res["afterReconnect"], [1, 2, 3, 4, 5, 6, 7])
         self.assertEqual(res["afterRestart"], [1, 2])
         self.assertEqual(res["lastId"], 2)
-        self.assertIn('"callout"', src.split("// pure helpers")[0])   # callouts have a kind of their own
+        self.assertIn('"chat"', src.split("// pure helpers")[0])      # chat and round events have kinds of their own
 
 
 class CalibrateTest(unittest.TestCase):

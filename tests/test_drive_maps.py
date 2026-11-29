@@ -20,7 +20,7 @@ from test_brain import Clock, SimPose
 from test_core import make_game
 
 from gmod_agent import brain as brain_mod
-from gmod_agent import interact, reflex, worldmodel
+from gmod_agent import reflex, worldmodel
 from gmod_agent.brain import P, T
 
 MAPS = ("ttt_magma_v2b", "ttt_lifetheroof_b2_fix2017")
@@ -64,7 +64,7 @@ class DriveOnRealMapsTest(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
         fake = types.SimpleNamespace(monotonic=self.clock.monotonic, sleep=self.clock.sleep)
-        self.mods = (brain_mod, worldmodel, reflex, interact)
+        self.mods = (brain_mod, worldmodel, reflex)
         self._saved = [m.time for m in self.mods]
         for m in self.mods:
             m.time = fake
@@ -128,48 +128,6 @@ class DriveOnRealMapsTest(unittest.TestCase):
         self.clock.t += dt
         return nav.environment_at(sim.feet) == "hazard"
 
-    def test_roams_from_place_to_place_without_pacing(self):
-        """Roaming with the map: goes to one area after another, looks around at each, never
-        straight back to the area it just left, never into a hazard."""
-        from gmod_agent import roam
-
-        saved = roam.time
-        roam.time = types.SimpleNamespace(monotonic=self.clock.monotonic, sleep=self.clock.sleep)
-        try:
-            import random
-
-            for name, nav in self.navs.items():
-                random.seed(3)
-                g = make_game()
-                g.yaw_total = 0.0
-                start = nav.spawns()[0]
-                sim = SimPose(g, self.clock, tuple(start))
-                g.pose = sim
-                g.maps = types.SimpleNamespace(nav=nav, text=lambda: "",
-                                               environment_at=lambda feet, hurting=False, n=nav: n.environment_at(feet, hurting))
-                g.interact = types.SimpleNamespace(visited={})
-                g.model_playing = lambda: True
-                g.model_playing = lambda: True
-                r = roam.Roamer(g, enabled=True)
-                burned, areas = False, []
-                end = self.clock.t + 90
-                while self.clock.t < end:
-                    g.last_call = self.clock.t
-                    r.tick(self.clock.t)
-                    g.brain.tick(self.clock.t)
-                    burned |= self.physics(g, sim, nav)
-                    here = nav.region_label(sim.feet)
-                    g.interact.visited[here] = self.clock.t
-                    if not areas or areas[-1] != here:
-                        areas.append(here)
-                targets = [lab for _, lab in r.recent]
-                self.assertFalse(burned, name)
-                self.assertGreaterEqual(len(set(targets)), 3, (name, targets))
-                self.assertEqual(len(targets), len(set(targets)), (name, targets))   # never the same place twice
-                self.assertGreaterEqual(len(set(areas)), 4, (name, areas, [(i.id, i.status, round(i.started)) for i in g.brain.intents.values() if i.kind == 'move']))
-        finally:
-            roam.time = saved
-
     def walk_pairs(self, nav, n, rng):
         """Spawn pairs whose route needs only walking (the simulation has no doors, jumps or
         ladders), not too short."""
@@ -200,43 +158,3 @@ class DriveOnRealMapsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-@unittest.skipIf(CATALOG is None, WHY)
-class CoverOnRealMapsTest(unittest.TestCase):
-    def test_cover_from_a_shot_is_hidden_from_both_readings_and_not_here(self):
-        import time as _t
-
-        from gmod_agent.audio import mirror_behind
-        from gmod_agent.world.gamefs import GameFS
-        from gmod_agent.world.mapnav import MapNav
-
-        with tempfile.TemporaryDirectory() as tmp:
-            nav = MapNav.load(MAPS[0], fs=GameFS(CATALOG.gmod), catalog=CATALOG, cache=Path(tmp))
-            try:
-                g = make_game()
-                checked = 0
-                for spawn in nav.spawns()[:12]:
-                    sim = SimPose(g, Clock(), tuple(spawn))
-                    g.pose = sim
-                    g.maps = types.SimpleNamespace(nav=nav)
-                    g.body._last_gunshot = (_t.monotonic(), 50.0)          # shots from 50° right
-                    yaw = sim.world_yaw()
-                    pose = sim.current()
-                    threats = [interact.Interactions.along(nav, pose.eye, (yaw - b + 180) % 360 - 180)
-                               for b in (50.0, mirror_behind(50.0))]
-                    if not any(nav.los(t, pose.eye) for t in threats):
-                        continue                                           # nobody could have hit us here
-                    try:
-                        msg, it = g.interact.cover(owner="reflex")
-                    except ValueError:
-                        continue                                           # no cover in reach: fine
-                    spot = it.target["point"]
-                    crouch = "crouched" in msg
-                    eye = (spot[0], spot[1], spot[2] + (28.0 if crouch else 64.0))   # hidden as promised
-                    self.assertFalse(any(nav.los(t, eye) for t in threats), (spawn, spot, msg))
-                    self.assertGreater(math.dist(spot[:2], pose.feet[:2]), 40, (spawn, msg))
-                    checked += 1
-                self.assertGreater(checked, 2)
-            finally:
-                nav.close()

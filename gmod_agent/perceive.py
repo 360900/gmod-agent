@@ -31,7 +31,7 @@ CROWD = 0.6              # another person this close (in box widths) to the targ
 class Perception:
     def __init__(self, game):
         self.game = game
-        self.detector = game.tracker.detector if getattr(game, "tracker", None) else track.Detector()
+        self.detector = track.Detector()
         self.masks: dict[str, object] = {}       # entity id -> its printed-name mask
         self.last_full = 0.0
         self.reader = None                       # ocr.NameReader when available
@@ -74,7 +74,7 @@ class Perception:
         while True:
             g = self.game
             try:
-                if not g.model_playing() or not self.detector.available or not g.input_allowed():
+                if not g.playing() or not self.detector.available or not g.input_allowed():
                     time.sleep(0.2)
                     continue
                 frame = g.capture.frame(after=last, timeout=0.15)

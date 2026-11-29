@@ -282,7 +282,7 @@ class DepthSense:
 
         n_out = (H // OUT_DS + H % OUT_DS) * (W // OUT_DS + W % OUT_DS)
         while self.available:
-            if not self.game.model_playing():
+            if not self.game.playing():
                 time.sleep(0.5)
                 continue
             if self.proc is None or self.proc.poll() is not None:

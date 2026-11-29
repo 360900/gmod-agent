@@ -215,9 +215,6 @@ class WorldModel:
                 del self.entities[other.id]
         e.name = name
         self.version += 1
-        ev = getattr(self.game, "evidence", None)
-        if ev is not None:
-            ev.see_player(name)
 
     def _place(self, b, W: int, H: int, pose) -> tuple[float, float, float] | None:
         """World feet position of a detection: its box bottom cast onto the map's floor, else
@@ -287,9 +284,6 @@ class WorldModel:
             when = "in view" if e.fresh(now, 0.4) else f"seen {ago:.0f}s ago"
             mark = " UNDER CROSSHAIR" if self.crosshair == e.id and now - self.crosshair_t < 0.4 else ""
             notes = list(e.notes[-2:])
-            ev = getattr(g, "evidence", None)
-            if ev is not None and e.name:
-                notes += ev.about(e.name)
             notes = f"; {'; '.join(notes)}" if notes else ""
             lines.append(f"{e.label()} {e.kind}{where}, {when}{mark}{notes}")
         return "KNOWN: " + " | ".join(lines) if lines else ""

@@ -1,0 +1,209 @@
+"""The executor: turns each answer of the actor into the body's action, held until the next one.
+
+It decides nothing. The actor's answer names where to walk, where to look, whom to shoot and which
+key to press; the executor hands those to the brain (brain.py), which drives keys and mouse 30
+times a second: human-like aim that follows a person's box, routes on the map that go around walls
+and drops, a trigger that fires only while that very person is under the crosshair.
+
+- look at a person: the gaze locks onto that person's tracked box and follows it.
+- look at a spot: the spot becomes a world point (the map) or a fixed direction, so it holds while
+  we move or get pushed.
+- turn left / right / behind / up / down: one smooth turn.
+- go to a person or spot: a route on the map (navigator.py), else straight toward it.
+- go forward / back / left / right: those keys until the next answer (with a short lifetime, so
+  the legs stop if the actor stops answering).
+- shoot a person: aim at them and pull the trigger for a moment; renewed by every answer that says
+  so, and held back by the guard whenever someone else is under the crosshair.
+- keys: tapped, the same key at most once a second.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from .brain import P, T, fire_guard
+from .view import Projection
+
+log = logging.getLogger(__name__)
+
+OWNER = "actor"
+KEYS_TTL = 1.2       # walking keys outlive one answer by a little
+SHOOT_TTL = 1.0      # the trigger keeps going this long after the last answer that said shoot
+TAP_GAP = 1.0
+GO_KEYS = {"forward": "w", "back": "s", "left": "a", "right": "d"}
+TURNS = {"left": (-90.0, 0.0), "right": (90.0, 0.0), "behind": (180.0, 0.0), "up": (0.0, 30.0), "down": (0.0, -30.0)}
+TAPS = {"use": "e", "reload": "r", "zoom": "mouse2", "drop": "q", **{f"slot{i}": str(i) for i in range(1, 7)}}
+
+
+class Executor:
+    def __init__(self, game):
+        self.game = game
+        self.legs: tuple | None = None       # (what, intent)
+        self.gaze: tuple | None = None
+        self.fire: tuple | None = None
+        self.stance = None
+        self.tapped: dict[str, float] = {}
+
+    # helpers -----------------------------------------------------------------------------
+    def _live(self, slot) -> bool:
+        return slot is not None and slot[1].live
+
+    def _frame_view(self, frame, frame_t: float):
+        """Projection, pitch and daemon yaw at the moment the frame was taken."""
+        g = self.game
+        dy, dp = g.turned_since(frame_t)
+        return Projection(g.fov, frame.width, frame.height), g.input.pitch - dp, g.input.yaw - dy, g.yaw_total - dy
+
+    def _pixel(self, a: dict, frame) -> tuple[float, float] | None:
+        try:
+            x, y = (int(v) for v in a["point"].split(","))
+        except (ValueError, AttributeError):
+            return None
+        return x / 1000 * frame.width, y / 1000 * frame.height
+
+    def _world_hit(self, px, py, frame, frame_t, walkable: bool):
+        """The map point under a pixel of that frame: where it hits (look) or the walkable spot
+        there (go). None without the map or the exact position."""
+        g = self.game
+        nav = g.maps.nav if getattr(g, "maps", None) is not None else None
+        pose = g.pose.at(frame_t) if getattr(g, "pose", None) is not None else None
+        if nav is None or pose is None:
+            return None
+        try:
+            if walkable:
+                p = nav.goal_from_pixel(px, py, pose.eye, pose.yaw, pose.pitch, frame.width, frame.height, g.fov)
+                return tuple(float(v) for v in p) if p is not None else None
+            from .world import bsp
+
+            o, d = bsp.pixel_ray(px, py, frame.width, frame.height, pose.eye, pose.yaw, pose.pitch, g.fov)
+            hit = nav.raycast(o, d)
+            return tuple(float(v) for v in hit["p"]) if hit is not None else None
+        except Exception:
+            log.debug("executor: map lookup failed", exc_info=True)
+            return None
+
+    def _keep(self, slot, what, ttl: float):
+        """The same order again: let the running intent live on instead of starting over."""
+        if self._live(slot) and slot[0] == what:
+            slot[1].until = max(slot[1].until, time.monotonic() + ttl)
+            return True
+        return False
+
+    # the answer --------------------------------------------------------------------------
+    def apply(self, a: dict, ids: dict[str, str], frame, frame_t: float) -> None:
+        g = self.game
+        if not g.driving():
+            return
+        brain = g.brain
+        self._legs(a, ids, frame, frame_t, brain)
+        self._eyes(a, ids, frame, frame_t, brain)
+        self._trigger(a, ids, brain)
+        self._key(a, frame, brain)
+
+    def _legs(self, a, ids, frame, frame_t, brain) -> None:
+        go = a["go"]
+        if go == "stay":
+            if self._live(self.legs):
+                brain.finish(self.legs[1], "cancelled: stay")
+            self.legs = None
+            return
+        if go in GO_KEYS:
+            what = ("keys", go)
+            if not self._keep(self.legs, what, KEYS_TTL):
+                it = brain.add("keys", T.LEGS, P.MODEL, OWNER, args={"keys": [GO_KEYS[go]], "timed": True},
+                               ttl=KEYS_TTL, why=f"walk {go}")
+                self.legs = (what, it)
+            return
+        if go in ids:
+            what = ("follow", ids[go])
+            if not self._keep(self.legs, what, 20):
+                it = brain.add("move", T.LEGS, P.MODEL, OWNER, {"entity": ids[go], "ref": ids[go]},
+                               {"near": 100.0, "follow": True}, ttl=20, why=f"walk to {go}")
+                self.legs = (what, it)
+            return
+        px = self._pixel(a, frame) if go == "point" else None
+        if px is None:
+            return
+        goal = self._world_hit(*px, frame, frame_t, walkable=True)
+        if goal is not None:
+            what = ("point", tuple(round(v / 32) for v in goal))
+            if not self._keep(self.legs, what, 20):
+                it = brain.add("move", T.LEGS, P.MODEL, OWNER, {"point": goal, "label": "a spot"}, {"near": 28.0},
+                               ttl=20, why="walk to a spot")
+                self.legs = (what, it)
+            return
+        # no map: walk toward that direction for a moment, the next answer corrects it
+        proj, pitch, yaw_in, _ = self._frame_view(frame, frame_t)
+        dyaw, _ = proj.pixel_to_turn(*px, pitch)
+        it = brain.add("keys", T.LEGS, P.MODEL, OWNER, args={"heading": yaw_in + dyaw, "timed": True},
+                       ttl=KEYS_TTL, why="walk toward a spot")
+        self.legs = (("heading",), it)
+
+    def _eyes(self, a, ids, frame, frame_t, brain) -> None:
+        look = a["look"]
+        shooting = a["shoot"] in ids
+        if shooting:
+            look = a["shoot"]                 # the eyes follow whoever is being shot
+        if look == "keep":
+            return
+        if look in TURNS:
+            it = brain.add("look", T.GAZE, P.MODEL, OWNER, {"rel": TURNS[look], "label": look}, {"once": True},
+                           ttl=2, why=f"turn {look}")
+            self.gaze = (("turn", look), it)
+            return
+        if look in ids:
+            what = ("entity", ids[look], shooting)
+            if not self._keep(self.gaze, what, 10):
+                it = brain.add("look", T.GAZE, P.COMBAT if shooting else P.MODEL, OWNER,
+                               {"entity": ids[look], "ref": ids[look]}, {"combat": shooting}, ttl=10,
+                               why=f"look at {look}")
+                self.gaze = (what, it)
+            return
+        px = self._pixel(a, frame) if look == "point" else None
+        if px is None:
+            return
+        hit = self._world_hit(*px, frame, frame_t, walkable=False)
+        if hit is not None:
+            target = {"point": hit, "label": "a spot"}
+        else:
+            proj, pitch, _, yaw_total = self._frame_view(frame, frame_t)
+            dyaw, dpitch = proj.pixel_to_turn(*px, pitch)
+            target = {"abs": (yaw_total + dyaw, max(-89.0, min(89.0, pitch + dpitch))), "label": "a spot"}
+        it = brain.add("look", T.GAZE, P.MODEL, OWNER, target, {}, ttl=10, why="look at a spot")
+        self.gaze = (("spot",), it)
+
+    def _trigger(self, a, ids, brain) -> None:
+        who = a["shoot"]
+        if who not in ids:
+            return                            # the last one runs out by itself (one flickering answer won't stop it)
+        what = ("fire", ids[who])
+        if not self._keep(self.fire, what, SHOOT_TTL):
+            it = brain.add("fire", T.TRIGGER, P.COMBAT, OWNER, {"entity": ids[who], "ref": ids[who]},
+                           {"every": 0.0, "timed": True}, ttl=SHOOT_TTL, guard=fire_guard, why=f"shoot {who}")
+            self.fire = (what, it)
+            self.game.events.add("action", f"shooting {who} ({ids[who]})")
+
+    def _key(self, a, frame, brain) -> None:
+        k = a["key"]
+        g = self.game
+        if k == "crouch":
+            if not self._keep(self.stance, ("crouch",), 0.8):
+                self.stance = (("crouch",), brain.add("stance", T.STANCE, P.MODEL, OWNER, args={"crouch": True},
+                                                      ttl=0.8, why="crouch"))
+            return
+        if k in ("-", "") or time.monotonic() - self.tapped.get(k, -1e9) < TAP_GAP:
+            return
+        self.tapped[k] = time.monotonic()
+        if k == "jump":
+            brain.add("jump", T.HANDS, P.MODEL, OWNER, args={"crouch": True}, ttl=1, supersede=False, why="jump")
+        elif k in TAPS:
+            brain.add("tap", T.HANDS, P.MODEL, OWNER, args={"keys": [TAPS[k]]}, ttl=1, supersede=False, why=k)
+        elif k == "click":
+            px = self._pixel(a, frame)
+            if px is not None:
+                try:
+                    g.click_at(px[0] / frame.width, px[1] / frame.height)
+                except Exception as exc:
+                    log.debug("executor click: %s", exc)
+

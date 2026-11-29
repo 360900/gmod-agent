@@ -1,8 +1,8 @@
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const SVG = "http://www.w3.org/2000/svg";
-const KINDS = ["note", "action", "intent", "sound", "heard", "said", "callout", "instinct", "hit", "status", "system"];
-const LABEL = { note: "note", action: "input", intent: "body", sound: "sound", heard: "heard", said: "said", callout: "callout", instinct: "instinct", hit: "hit", status: "status", system: "system" };
+const KINDS = ["note", "action", "intent", "sound", "heard", "said", "chat", "game", "instinct", "hit", "status", "system"];
+const LABEL = { note: "goal", action: "actor", intent: "body", sound: "sound", heard: "heard", said: "said", chat: "chat", game: "round", instinct: "instinct", hit: "hit", status: "status", system: "system" };
 
 // pure helpers (tests/test_core.py runs this block in node) ---------------------------
 // Colour of a sound by its classes; labels name several ("gunshot: Deagle + footsteps"), the
@@ -57,7 +57,7 @@ function mount() {
     view.append(els.live, els.overlay, veil);
   }
 
-  els.thumbImg = el("img", { alt: "Last frame sent to the model" });
+  els.thumbImg = el("img", { alt: "Last frame the actor saw" });
   els.thumbSvg = el("svg:svg", { viewBox: "0 0 1024 576", preserveAspectRatio: "none" });
   els.thumb.replaceChildren(el("div", { class: "model-thumb" }, els.thumbImg, els.thumbSvg));
   els.thumbImg.hidden = true;
@@ -147,30 +147,26 @@ function renderOverlay(s) {
   o.replaceChildren(...kids);
 }
 
-// model view thumbnail with aim markers
+// what the actor saw, with its marks
 function renderThumb(s) {
   if (!els.thumbImg) return;
-  if (s.model_image_id && s.model_image_id !== state.modelId) {
-    state.modelId = s.model_image_id;
+  if (s.actor_looks && s.actor_looks !== state.modelId) {
+    state.modelId = s.actor_looks;
     state.modelAt = Date.now();
-    els.thumbImg.src = `/api/model.jpg?id=${s.model_image_id}`;
+    els.thumbImg.src = `/api/actor.jpg?id=${s.actor_looks}`;
     els.thumbImg.hidden = false;
   }
-  if (s.model_size) els.thumbSvg.setAttribute("viewBox", `0 0 ${s.model_size[0]} ${s.model_size[1]}`);
-  els.thumbSvg.replaceChildren(...(s.markers || []).map(m => {
-    const c = m.click ? "var(--accent)" : "var(--danger)";  // blue = menu click, red = aim
-    return el("svg:g", {},
-      el("svg:circle", { cx: m.x, cy: m.y, r: 14, fill: "none", stroke: c, "stroke-width": 3 }),
-      el("svg:circle", { cx: m.x, cy: m.y, r: 2.5, fill: c }));
-  }));
+  if (s.actor_size) els.thumbSvg.setAttribute("viewBox", `0 0 ${s.actor_size[0]} ${s.actor_size[1]}`);
   if (els["seen-age"]) els["seen-age"].textContent = state.modelAt ? `${((Date.now() - state.modelAt) / 1000).toFixed(0)}s ago` : "nothing yet";
 }
 
 function renderState(s) {
   const rows = [
     ["Window", (s.active_window || "?").replace(/ \(64-bit\)$/, "")], ["Pitch", `${s.pitch}°`], ["Held", s.held],
-    ["Acting", s.acting ? "yes" : "no"], ["Speaking", s.speaking ? "yes" : "no"],
-    ["Last model call", `${s.last_call_ago}s ago`], ["Audio links", Object.values(s.links || {}).join(" / ") || "none"],
+    ["Speaking", s.speaking ? "yes" : "no"],
+    ["Actor", s.actor_on ? (s.actor_age == null ? "starting" : `${s.actor_age}s ago, ${s.actor_latency}s a look`) : "off"],
+    ["Planner", s.planner_on ? `${s.planner_latency}s a turn` : "off (Claude Code missing)"],
+    ["Audio links", Object.values(s.links || {}).join(" / ") || "none"],
   ];
   if (els.state) els.state.replaceChildren(el("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, String(v))])));
   if (els.body) {
@@ -180,6 +176,8 @@ function renderState(s) {
       ["Role", role], ["Health", h.hp ?? "?"], ["Clip", h.ammo == null ? "none" : `${Math.round(h.ammo * 100)}%`],
       ["Moving", s.walking.length ? s.walking.join("+") : "no"], ["Shooting", s.shooting ? "yes" : "no"],
       ["Instincts", s.instincts ? "on" : "off"], ["Where", s.where || "unknown"],
+      ["Goal", s.goal || "none yet"],
+      ["Answer", s.answer ? `${s.answer.see} | go ${s.answer.go}, look ${s.answer.look}, shoot ${s.answer.shoot}, key ${s.answer.key}` : "none yet"],
       ["Doing", s.doing || "nothing"], ["Knows", s.known || "nobody yet"],
     ];
     els.body.replaceChildren(el("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", { class: k === "Role" ? `role-${h.role}` : "" }, String(v))])));
@@ -189,8 +187,7 @@ function renderState(s) {
 function chips(s) {
   const set = (id, cls, text) => { const c = $(id); c.className = `chip ${cls}`; c.lastElementChild.textContent = text; };
   set("#chip-focus", s.paused ? "bad" : s.focused ? "ok" : "warn", s.paused ? "paused" : s.focused ? "game focused" : "not focused");
-  const idle = s.last_call_ago;
-  set("#chip-model", s.acting ? "live" : idle < 15 ? "ok" : "", s.acting ? "acting" : idle < 15 ? `thinking ${idle.toFixed(0)}s` : "idle");
+  set("#chip-model", s.watch ? "warn" : s.acting ? "live" : s.actor_on ? "ok" : "", s.watch ? "watching only" : s.acting ? "playing" : s.actor_on ? "waiting" : "actor off");
   set("#chip-ears", s.listening ? (s.speaking ? "live" : "ok") : "warn", s.speaking ? "speaking" : s.listening ? "listening" : "no speech model");
   document.body.classList.toggle("paused", s.paused);
   $("#pause").textContent = s.paused ? "Resume input" : "Pause input";
@@ -206,7 +203,7 @@ function row(e) {
 }
 function renderTimeline() {
   if (!els.timeline) return;
-  const always = new Set(["said", "callout", "system", "hit", "status"]);
+  const always = new Set(["said", "system", "hit", "status"]);
   const shown = state.events.filter(e => state.filters.has(e.kind) || always.has(e.kind)).slice(-300).reverse();
   els.timeline.replaceChildren(...shown.map(row));
 }

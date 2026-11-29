@@ -16,7 +16,7 @@ import unittest
 from test_core import make_game
 
 from gmod_agent import brain as brain_mod
-from gmod_agent import interact, reflex, worldmodel
+from gmod_agent import reflex, worldmodel
 from gmod_agent.brain import P, T, fire_guard
 
 W, H = 2560, 1440
@@ -120,9 +120,6 @@ class FakeNav:
     def environment_at(self, feet, hurting=False):
         return "hazard" if in_lava(feet[0], feet[1]) else ""
 
-    def escape(self, feet, max_dist=256):
-        return (LAVA[0] - 40, feet[1], 0.0)
-
     def region_label(self, feet):
         return "A1"
 
@@ -169,7 +166,7 @@ class World(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
         fake = types.SimpleNamespace(monotonic=self.clock.monotonic, sleep=self.clock.sleep)
-        self.mods = (brain_mod, worldmodel, reflex, interact)
+        self.mods = (brain_mod, worldmodel, reflex)
         self._saved = [m.time for m in self.mods]
         for m in self.mods:
             m.time = fake
@@ -233,105 +230,6 @@ class World(unittest.TestCase):
         return g.input.code(key) in g.input.held
 
 
-class PlayerLikeTest(World):
-    def test_crouch_search_a_body_shoot_stop_and_stand_all_compose(self):
-        g = self.game(start=(0.0, 0.0, 0.0))
-        body = g.world.add("body", (120.0, 0.0, 0.0))
-        out, _ = g.run_commands(f"crouch; id {body.id}")
-        self.assertIn("crouching", out[0])
-        self.step(g, 0.2)
-        self.assertTrue(self.held(g, "ctrl"))                    # crouched while walking to it
-        self.step(g, 3.0)
-        self.assertTrue(self.held(g, "ctrl"))                    # still crouched: nothing undid it
-        self.assertIn(g.input.code("e"), g.input.taps)           # searched
-        self.assertTrue(any("search window" in e.text for e in g.events.since(0)))
-        self.see(g, {"p3": (300.0, 0.0, 0.0)}, under="p3")
-        g.body.last_shot_hit = self.clock.t                      # p3 shot at us: we may fire back
-        g.body.under_fire = lambda within=4.0: True
-        out, _ = g.run_commands("fire p3")
-        self.step(g, 0.1)
-        self.assertTrue(g.brain.firing)                          # firing, crouched
-        self.assertTrue(self.held(g, "ctrl"))
-        g.run_commands("stopshoot")
-        self.step(g, 0.05)
-        self.assertFalse(g.brain.firing or self.held(g, "mouse1"))
-        self.assertTrue(self.held(g, "ctrl"))                    # still crouched
-        g.run_commands("stand")
-        self.step(g, 0.05)
-        self.assertFalse(self.held(g, "ctrl"))
-
-    def test_follow_talk_shoot_and_stop_each_in_order(self):
-        g = self.game(start=(0.0, 0.0, 0.0))
-        said = {}
-
-        class Speech:
-            can_speak = True
-
-            def say_line(self, text, team=False):
-                said[1] = [text, "speaking"]
-                return 1
-
-            def state(self, t):
-                return said[t][1]
-
-            def cancel(self, t):
-                said[t][1] = "cut off"
-
-        g.speech = Speech()
-        self.see(g, {"p3": (600.0, 300.0, 0.0), "p5": (200.0, -200.0, 0.0)}, under="p5")
-        g.body.under_fire = lambda within=4.0: True              # p5 is shooting at us
-        out, _ = g.run_commands('follow p3; say "on it, following you"; attack p5')
-        ids = [int(line.split("#")[1].split()[0]) for line in out]
-        follow, talk, fire = (g.brain.get(i) for i in ids)
-        self.step(g, 0.2)
-        self.assertEqual(follow.status, "active")
-        self.assertEqual(talk.status, "active")
-        self.assertTrue(g.brain.firing)                          # all three at once
-        self.assertTrue(any(self.held(g, k) for k in "wasd"))
-        g.run_commands(f"cancel #{talk.id}")
-        self.assertEqual(said[1][1], "cut off")                  # stops talking mid-line
-        g.run_commands(f"cancel #{fire.id}")
-        self.step(g, 0.05)
-        self.assertFalse(g.brain.firing or self.held(g, "mouse1"))
-        self.assertEqual(follow.status, "active")                # still following
-        g.run_commands(f"cancel #{follow.id}")
-        self.step(g, 0.05)
-        self.assertFalse(any(self.held(g, k) for k in "wasd"))
-        order = [h for h in g.brain.history if h.startswith(tuple(f"#{i} " for i in ids))]
-        self.assertEqual([h.split()[0] for h in order], [f"#{talk.id}", f"#{fire.id}", f"#{follow.id}"])
-
-    def test_stops_firing_the_moment_the_wrong_player_is_under_the_crosshair(self):
-        g = self.game()
-        self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3", name="Hofman")
-        g.world.get("p3").name = "Hofman"
-        g.body.under_fire = lambda within=4.0: True
-        g.run_commands("fire p3 for 5000")
-        self.step(g, 0.1)
-        self.assertTrue(g.brain.firing)        
-        # someone else steps in front: the boxes say p5, or the printed name differs
-        self.see(g, {"p3": (500.0, 0.0, 0.0), "p5": (300.0, 0.0, 0.0)}, under="p5")
-        self.step(g, 1 / 30)
-        self.assertFalse(g.brain.firing or self.held(g, "mouse1"))                 # within one tick
-        fire = next(i for i in g.brain.intents.values() if i.kind == "fire")
-        self.assertIn("p5", fire.status)
-        self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3", name="Huffman")
-        self.step(g, 1 / 30)
-        self.assertFalse(g.brain.firing or self.held(g, "mouse1"))                 # the printed name isn't Hofman's
-        self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3", name="Hofman")
-        self.step(g, 1 / 30)
-        self.assertTrue(g.brain.firing)                          # back on target: fires again
-
-    def test_chains_run_in_order_and_a_failed_step_ends_the_chain(self):
-        g = self.game()
-        out, _ = g.run_commands("move area_missing > crouch")
-        self.assertIn("error", out[0])
-        out, _ = g.run_commands("wait 300 > crouch")
-        self.step(g, 0.1)
-        self.assertFalse(self.held(g, "ctrl"))                   # waits for the first step
-        self.step(g, 0.4)
-        self.assertTrue(self.held(g, "ctrl"))
-
-
 class BrainTest(World):
     def test_priority_wins_and_the_loser_resumes(self):
         g = self.game()
@@ -355,7 +253,8 @@ class BrainTest(World):
 
     def test_focus_loss_ends_everything(self):
         g = self.game()
-        g.run_commands("walk w; crouch")
+        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w"]})
+        g.brain.add("stance", T.STANCE, P.MODEL, "actor", args={"crouch": True})
         self.step(g, 0.05)
         g.focus.focused = False
         try:
@@ -413,28 +312,32 @@ class NavigationTest(World):
 class ReflexTest(World):
     def test_stops_a_manual_walk_into_lava(self):
         g = self.game(start=(280.0, 0.0, 0.0))
-        g.run_commands("walk w 1500")
+        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w"], "timed": True}, ttl=1.5)
         self.step(g, 1 / 30)
         g.reflexes.on_pose(g.pose.current())
         self.step(g, 1 / 30)
         self.assertTrue(self.held(g, "s") and not self.held(g, "w"))
         self.assertTrue(any("walking into a hurt zone" in e.text for e in g.events.since(0)))
 
-    def test_walks_out_of_lava(self):
+    def test_standing_in_lava_is_news_for_the_actor_not_a_walk(self):
         g = self.game(start=(320.0, 0.0, 0.0))
         g.reflexes.on_pose(g.pose.current())
-        self.step(g, 1.0)
-        self.assertFalse(in_lava(*g.pose.feet[:2]))
+        self.step(g, 0.5)
+        self.assertIn("lava", g.blocked_text())
+        self.assertFalse(g.input.held)               # the actor decides how to get out
 
     def test_fire_guard_rules(self):
         g = self.game()
         ctx = brain_mod.Ctx(self.clock.t, g, g.pose.current(), 0.0, g.world)
-        it = g.brain.add("fire", T.TRIGGER, P.COMBAT, "model", {"entity": "p3"})
-        g.set_orders("stay with the group")                      # duo: nobody may be shot
+        it = g.brain.add("fire", T.TRIGGER, P.COMBAT, "actor", {"entity": "p3"})
+        self.see(g, {"p3": (500.0, 0.0, 0.0), "p4": (500.0, 200.0, 0.0)}, under="p4")
+        self.assertIn("is under the crosshair, not", fire_guard(ctx, it))
         self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
-        self.assertIn("not allowed", fire_guard(ctx, it))
-        g.set_orders("KOS p3", shoot="p3: killed Alice")
         self.assertIsNone(fire_guard(ctx, it))
+        g.world.entities["p3"].name = "Bob"
+        g.world.crosshair_name = "Dana"
+        self.assertIn("reads 'Dana'", fire_guard(ctx, it))
+        g.world.crosshair_name = "Bob"
         g.world.crowded = True
         self.assertIn("next to the target", fire_guard(ctx, it))
 
@@ -460,26 +363,6 @@ class HitRulesTest(World):
         ev.label, ev.bearing, ev.level_db = "gunshot: M16", 0.0, -20.0
         g.body.on_sound(ev)
         self.assertIsNone(g.body._last_gunshot)
-
-
-class RoundTest(unittest.TestCase):
-    def test_kos_orders_do_not_carry_into_the_next_round(self):
-        import gmod_agent.compact as compact
-
-        g = make_game()
-        g.set_orders("kill Bob", shoot="Bob, red shirt: KOS")
-        self.assertIsNone(g.may_shoot())
-        saved = compact.run
-        compact.run = lambda game: None
-        try:
-            g.on_round_boundary()
-        finally:
-            compact.run = saved
-        self.assertIsNotNone(g.may_shoot())      # nobody may be shot until new orders say so
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TextReaderTest(unittest.TestCase):
@@ -552,32 +435,6 @@ class ShowposTextTest(unittest.TestCase):
         self.assertEqual(s.pos, (-1880.19, 220.75, 129.82))
         self.assertEqual(s.ang, (-1.30, -105.29, 0.00))
         self.assertIsNone(r.read(Image.new("RGB", (2560, 1440), (70, 60, 50))).pos)
-
-
-class UnstickTest(World):
-    def test_crouch_jumps_over_a_brick_it_walked_into(self):
-        g = self.game(start=(0.0, 0.0, 0.0))
-        g.maps = types.SimpleNamespace(nav=None, text=lambda: "")
-
-        def brick(x, y):            # crossable only in the air (a crouch jump clears it)
-            return 30 <= x <= 50 and g.brain.crouch_jump_until <= self.clock.t
-
-        g.brain.add("unstick", T.LEGS | T.HANDS, P.SURVIVAL - 1, "unstick", ttl=5)
-        self.step(g, 0.2, obstacle=brick)
-        self.assertIn(g.input.code("space"), g.input.taps)          # jumped, holding W
-        self.step(g, 2.0, obstacle=brick)
-        self.assertGreater(g.pose.feet[0], 40)                       # up over its front edge
-        it = next(i for i in g.brain.intents.values() if i.kind == "unstick")
-        self.assertEqual(it.status, "done: free")
-
-    def test_tries_other_ways_when_straight_on_fails(self):
-        g = self.game(start=(0.0, 0.0, 0.0))
-        g.maps = types.SimpleNamespace(nav=None, text=lambda: "")
-        wall = lambda x, y: x >= 30     # noqa: E731  too high straight on: only sideways works
-        it = g.brain.add("unstick", T.LEGS | T.HANDS, P.SURVIVAL - 1, "unstick", ttl=6)
-        self.step(g, 4.0, obstacle=wall)
-        self.assertEqual(it.status, "done: free")
-        self.assertGreater(abs(g.pose.feet[1]), 40)                  # got away to a side
 
 
 class MouseFreeTest(unittest.TestCase):
@@ -656,21 +513,16 @@ class MouseFreeTest(unittest.TestCase):
 
 
 class CloseGunfireTest(unittest.TestCase):
-    def test_close_gunfire_from_the_side_turns_us_but_never_fires(self):
+    def test_gunfire_we_are_not_hit_by_is_only_news(self):
         from gmod_agent.audio import SoundEvent
         from test_core import make_game
 
         g = make_game()
         calls = []
         g.reflexes.defend = lambda bearing, kind="shot": calls.append((round(bearing), kind))
-        ev = lambda b, db: SoundEvent(1, 0.0, b, db, 20.0, True, 0.3, "gunshot")   # noqa: E731
-        g.body.on_sound(ev(10.0, -15.0))             # in front: we can see it, no turning
-        g.body.on_sound(ev(80.0, -40.0))             # far away: the models hear it in the digest
-        self.assertEqual(calls, [])
-        g.body.on_sound(ev(80.0, -15.0))             # close, to the right: someone may be shooting at us
-        self.assertEqual(calls, [(80, "gunfire")])
-        g.body.on_sound(ev(-80.0, -15.0))            # not again within 3 s
-        self.assertEqual(len(calls), 1)
+        g.body.on_sound(SoundEvent(1, 0.0, 80.0, -15.0, 20.0, True, 0.3, "gunshot"))
+        self.assertEqual(calls, [])                  # only being hit starts the reflex
+        self.assertIsNotNone(g.body._last_gunshot)   # it explains the next hit
 
 
 class TriggerTest(unittest.TestCase):
@@ -678,7 +530,6 @@ class TriggerTest(unittest.TestCase):
         from test_core import make_game, run_brain
 
         g = make_game()
-        g.may_shoot = lambda: None
         m1 = g.input.code("mouse1")
         presses = []
         orig = g.input.press
@@ -688,176 +539,3 @@ class TriggerTest(unittest.TestCase):
         self.assertGreaterEqual(presses.count(m1), 6)       # ~10 pulls a second, not one long hold
 
 
-class ReloadTest(unittest.TestCase):
-    def test_reloads_when_dry_in_a_fight_and_tops_up_when_quiet(self):
-        import time as _t
-        import types as _ty
-
-        from test_core import make_game
-
-        g = make_game()
-        r = g.input.code("r")
-        hud = lambda ammo: _ty.SimpleNamespace(ammo=ammo)   # noqa: E731
-        b = g.body
-        g.brain.firing = True
-        b._reload_tick(hud(0.0), _t.monotonic())                  # dry mid-fight
-        self.assertIn(r, g.input.taps)
-        g.input.taps.clear()
-        g.brain.firing = False
-        now = _t.monotonic() + 10
-        b.last_fire = now - 1.0
-        b._reload_tick(hud(0.3), now)                              # just stopped: not yet
-        self.assertNotIn(r, g.input.taps)
-        b._reload_tick(hud(0.3), now + 5)                          # quiet for a while: top up
-        self.assertIn(r, g.input.taps)
-        b._reload_tick(hud(0.0), now + 9)                          # still empty after it: no reserve
-        self.assertTrue(any("out of ammo" in e.text for e in g.events.since(0)))
-
-
-class ScoutTest(unittest.TestCase):
-    def look(self, t="none", side="-", ahead="open", n=0):
-        return {"n": n, "near_side": "-", "near_dist": "-", "near_gun": "-", "t": t, "side": side, "ahead": ahead,
-                "item": "none", "item_side": "-"}
-
-    def test_a_threat_two_looks_agree_on_starts_the_reflex_at_once(self):
-        from gmod_agent.scout import Scout
-        from test_core import make_game
-
-        g = make_game()
-        sc = Scout(g, "off")
-        sent, reflex = [], []
-        g.events.add = lambda kind, text, **d: sent.append(text)
-        g.reflexes.defend = lambda bearing, kind="shot": reflex.append((bearing, kind))
-        sc.consider(self.look("shot", "R"), 0.0)          # one look: could be a slip
-        self.assertEqual(reflex, [])
-        sc.consider(self.look(), 0.15)
-        sc.consider(self.look("shot", "R"), 0.3)          # two of the last three: real
-        self.assertEqual(reflex, [(40.0, "gunfire")])     # turn right, take cover, never fire
-        self.assertTrue(any(t.startswith("URGENT SHOOTING AT YOU from the right") for t in sent))
-
-    def test_changes_go_out_within_a_fraction_of_a_second_repeats_dont(self):
-        from gmod_agent.scout import Scout
-        from test_core import make_game
-
-        g = make_game()
-        sc = Scout(g, "off")
-        sent = []
-        g.events.add = lambda kind, text, **d: sent.append((kind, text))
-        for k in range(4):
-            sc.consider(self.look(ahead="open"), k * 0.15)
-        n0 = len(sent)
-        sc.consider(self.look(ahead="wall"), 0.6)
-        sc.consider(self.look(ahead="wall"), 0.75)        # confirmed: a wall ahead
-        self.assertEqual(len(sent), n0 + 1)
-        self.assertIn("ahead wall", sent[-1][1])
-        for k in range(5):
-            sc.consider(self.look(ahead="wall"), 0.9 + k * 0.15)
-        self.assertEqual(len(sent), n0 + 1)               # the same picture isn't repeated at once
-
-
-class LocalPilotTest(unittest.TestCase):
-    def pilot(self):
-        import time as _t
-
-        from gmod_agent.localpilot import LocalPilot
-        from gmod_agent.scout import Scout
-        from test_core import make_game
-
-        g = make_game()
-        ran = []
-        g.run_commands = lambda cmd, owner="model": (ran.append(cmd), ([f"#{len(ran) + 50} {cmd}"], []))[1]
-        lp = LocalPilot(g, Scout(g, "off"))
-        g.driver_seen = _t.monotonic() - 100
-        g.behave.since = _t.monotonic() - 10
-        return g, lp, ran
-
-    @staticmethod
-    def d(mode="keep", target="-", hands="none"):
-        return {"t": "none", "side": "-", "ahead": "open", "mode": mode, "target": target, "hands": hands}
-
-    def test_switches_when_two_looks_agree(self):
-        g, lp, ran = self.pilot()
-        lp.decide(self.d("search", "b2"))
-        self.assertEqual(g.behave.mode, "group")                    # one look: could be a slip
-        lp.decide(self.d("search", "b2"))
-        self.assertEqual((g.behave.mode, g.behave.target), ("search", "b2"))
-
-    def test_a_calm_switch_waits_its_turn_cover_goes_at_once(self):
-        g, lp, ran = self.pilot()
-        lp.decide(self.d("explore"))
-        lp.decide(self.d("explore"))
-        self.assertEqual(g.behave.mode, "explore")
-        lp.decide(self.d("hold"))
-        lp.decide(self.d("hold"))
-        self.assertEqual(g.behave.mode, "explore")                  # explore only just started
-        lp.decide(self.d("cover"))
-        lp.decide(self.d("cover"))
-        self.assertEqual(g.behave.mode, "cover")                    # cover never waits
-
-    def test_hunt_needs_a_target(self):
-        g, lp, ran = self.pilot()
-        for _ in range(3):
-            lp.decide(self.d("hunt"))
-        self.assertEqual(g.behave.mode, "group")
-
-    def test_stands_down_while_a_model_pilot_drives(self):
-        import time as _t
-
-        g, lp, ran = self.pilot()
-        g.model_playing = lambda: True
-        self.assertTrue(lp.active())
-        g.driver_seen = _t.monotonic()
-        self.assertFalse(lp.active())
-
-
-class BehaviourTest(unittest.TestCase):
-    def game(self):
-        import time as _t
-
-        from test_core import make_game
-
-        g = make_game()
-        ran = []
-
-        def run(cmd, owner="model"):
-            ran.append(cmd)
-            it = g.brain.add("wait", T.LEGS if not cmd.startswith(("id", "look")) else T.HANDS, P.MODEL, owner, ttl=30)
-            return [f"#{it.id} {cmd}"], []
-        g.run_commands = run
-        g.pose = types.SimpleNamespace(current=lambda age=1.0: types.SimpleNamespace(feet=(0.0, 0.0, 0.0)))
-        now = _t.monotonic()
-        return g, ran, now
-
-    def test_group_follows_the_nearest_player_and_explores_alone(self):
-        g, ran, now = self.game()
-        b = g.behave
-        b.tick(now)
-        self.assertEqual(ran, ["explore"])                          # nobody around
-        far = g.world.add("player", (2000.0, 0.0, 0.0))
-        near = g.world.add("player", (300.0, 0.0, 0.0))
-        b._end_all("test")
-        b.tick(now)
-        self.assertEqual(ran[-1], f"follow {near.id} near 160")
-        self.assertNotEqual(near.id, far.id)
-
-    def test_search_goes_to_the_nearest_unsearched_body_then_back_to_the_group(self):
-        g, ran, now = self.game()
-        b = g.behave
-        b1 = g.world.add("body", (500.0, 0.0, 0.0))
-        b2 = g.world.add("body", (100.0, 0.0, 0.0))
-        g.world.note(b2.id, "searched")
-        b.set("search")
-        b.tick(now)
-        self.assertIn(f"id {b1.id}", ran)
-        g.world.note(b1.id, "searched")
-        b._end_all("test")
-        b.tick(now)
-        self.assertEqual(b.mode, "group")
-
-    def test_group_searches_a_body_close_by_first(self):
-        g, ran, now = self.game()
-        g.body.under_fire = lambda within=4.0: False
-        body = g.world.add("body", (150.0, 0.0, 0.0))
-        g.world.add("player", (300.0, 0.0, 0.0))
-        g.behave.tick(now)
-        self.assertEqual(ran, [f"id {body.id}"])                     # the body first, then the group

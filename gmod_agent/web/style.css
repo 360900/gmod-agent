@@ -135,8 +135,8 @@ body.paused .view .paused-veil { display: grid; }
 .k-sound .tag { color: var(--warning); background: color-mix(in oklch, var(--warning) 16%, transparent); }
 .k-heard .tag { color: var(--success); background: color-mix(in oklch, var(--success) 16%, transparent); }
 .k-said .tag { color: var(--accent); background: color-mix(in oklch, var(--accent) 16%, transparent); }
-.k-callout .tag { color: var(--on-accent); background: var(--accent); }
-.k-callout .body { font-weight: 600; }
+.k-note .tag { color: var(--on-accent); background: var(--accent); }
+.k-note .body { font-weight: 600; }
 .k-instinct .tag { color: var(--danger); background: color-mix(in oklch, var(--danger) 16%, transparent); }
 .k-hit .tag { color: white; background: var(--danger); }
 .k-hit .body, .k-status .body { font-weight: 600; }

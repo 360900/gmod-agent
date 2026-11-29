@@ -26,8 +26,6 @@ EYE_STAND, EYE_CROUCH = 64.0, 28.0
 SETPOS = re.compile(r"setpos\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*;\s*setang\s+(-?[\d.]+)\s+(-?[\d.]+)")
 CHAT = re.compile(r"^(?P<dead>\*DEAD\*\s+)?(?P<team>\(TEAM\)\s+)?(?P<name>[^:\t]{1,32}?):\s(?P<text>.*\S)\s*$")
 LAST_WORDS = re.compile(r"^\(LAST WORDS\)\s+(?P<name>[^:]{1,40}?):\s(?P<text>.*)$")
-BODY = re.compile(r"^(?P<finder>.+?) found the body of (?P<victim>.+?)\.\s*(?P<role>They were (?:a |an )?(?P<r>Traitor|Detective|Innocent))?")
-CONFIRM = re.compile(r"^(?P<finder>.+?) confirmed the death of (?P<victim>.+?)\.")
 # console lines that look like "name: text" but aren't chat
 NOT_CHAT = re.compile(
     r"^(?:Host_|SoundEmitter|ServerLog|Server|Network|Map|Gamemode|Players|Build|CHANGE LEVEL|LOAD|PARSE|"
@@ -155,7 +153,7 @@ class ConsoleLog:
             time.sleep(5.0 if slow else PING_S)
             try:
                 typing = self.typing or getattr(g, "typing", None) is not None and g.typing.is_set()
-                if self.path is None or not g.input_allowed() or typing or not g.model_playing():
+                if self.path is None or not g.input_allowed() or typing or not g.playing():
                     continue
                 if slow and self.answers == 0 and self.pings > 40:
                     continue   # never answered: stop pressing keys for nothing
@@ -210,9 +208,6 @@ class ConsoleLog:
                             self.map_name = name
                             self._emit("map", name)
                     if self.role:
-                        ev = getattr(self.game, "evidence", None)
-                        if ev is not None:
-                            ev.set_role(self.role)
                         self._emit("role", self.role)
             except OSError:
                 time.sleep(0.5)
@@ -272,7 +267,6 @@ class ConsoleLog:
             return
         if line.startswith("] "):
             return   # our own console input echoed back
-        ev = getattr(self.game, "evidence", None)
         if line.startswith("Map: "):
             name = line[5:].strip()
             if name and name != self.map_name:
@@ -281,8 +275,6 @@ class ConsoleLog:
             return
         if line.startswith("You are: "):
             self.role = line[9:].strip().lower()
-            if ev:
-                ev.set_role(self.role)
             self._emit("role", self.role)
             return
         if line.startswith("Round state: "):
@@ -297,19 +289,10 @@ class ConsoleLog:
         if line.startswith("TTT:"):
             text = line[4:].strip()
             self.game.events.add("game", text)
-            if ev:
-                if (b := BODY.match(text)):
-                    r = (b.group("r") or "").lower() or None
-                    ev.body_found(b.group("finder").strip(), b.group("victim").strip(), r)
-                elif (c := CONFIRM.match(text)):
-                    ev.see_player(c.group("finder").strip())
-                    ev.mark_dead(c.group("victim").strip(), None)
             return
         if (lw := LAST_WORDS.match(line)):
             name, text = lw.group("name").strip(), lw.group("text").strip()
             self.game.events.add("chat", f"(LAST WORDS) {name}: {text}", name=name, last_words=True)
-            if ev:
-                ev.last_words(name, text)
             return
         if NOT_CHAT.match(line):
             return
@@ -321,5 +304,3 @@ class ConsoleLog:
             dead, team = bool(c.group("dead")), bool(c.group("team"))
             tag = "*DEAD* " if dead else "(TEAM) " if team else ""
             self.game.events.add("chat", f"{tag}{name}: {text}", name=name, team=team, dead=dead)
-            if ev:
-                ev.chat(name, text, team=team, dead=dead)

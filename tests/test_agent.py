@@ -1,0 +1,220 @@
+"""The actor (small model), the executor (its answers as the body's action) and the planner."""
+
+import json
+import time
+import types
+import unittest
+
+from PIL import Image
+from test_brain import H, W, World
+from test_core import make_game, run_brain
+
+from gmod_agent import actor as actor_mod
+from gmod_agent import executor as executor_mod
+from gmod_agent import planner as planner_mod
+from gmod_agent.brain import T
+
+
+def answer(**kw):
+    a = {"see": "x", "go": "stay", "look": "keep", "point": "-", "shoot": "-", "key": "-"}
+    a.update(kw)
+    return a
+
+
+class ActorTest(unittest.TestCase):
+    def test_marks_number_people_and_label_bodies_on_the_floor(self):
+        g = make_game()
+        now = time.monotonic()
+        for pid, box in (("p7", (1400, 300, 1500, 700)), ("p2", (200, 300, 300, 700)),
+                         ("p9", (900, 1100, 1300, 1250)), ("p4", (600, 300, 700, 700))):
+            e = g.world.add("player", None)
+            g.world.entities.pop(e.id)
+            e.id, e.box, e.box_t = pid, box, now
+            g.world.entities[pid] = e
+        stale = g.world.add("player", None)
+        stale.box, stale.box_t = (10, 10, 50, 90), now - 5      # not on this frame
+        labels, ids, boxes = g.actor._marks(Image.new("RGB", (2560, 1440)), now)
+        self.assertEqual(labels, ["1", "2", "B1", "3"])         # left to right; the wide low box is a body
+        self.assertEqual(ids, {"1": "p2", "2": "p4", "B1": "p9", "3": "p7"})
+        self.assertEqual(len(boxes), 4)
+
+    def test_schema_offers_only_marks_on_the_screen(self):
+        s = actor_mod.schema(["1", "B1"])["properties"]
+        self.assertEqual(s["shoot"]["enum"], ["-", "1", "B1"])
+        self.assertIn("1", s["go"]["enum"])
+        self.assertIn("behind", s["look"]["enum"])
+        self.assertNotIn("2", s["look"]["enum"])
+
+    def test_context_carries_goal_state_hurt_sounds_and_blocked_legs(self):
+        g = make_game()
+        g.actor.goal = "Stay with Bob in the red shirt."
+        g.body.hud.hp, g.body.hud.ammo = 54, 0.5
+        g.body.last_hit, g.body.last_damage, g.body.last_hurt_kind = time.monotonic(), 46, "shot"
+        g.events.add("sound", "gunshot: Deagle", label="gunshot: Deagle", bearing=70.0, level_db=-12.0)
+        g.note_blocked("walking but not moving: something is in the way")
+        ctx = g.actor._context(["1"])
+        self.assertIn("GOAL: Stay with Bob in the red shirt.", ctx)
+        self.assertIn("alive, health 54, clip 50%", ctx)
+        self.assertIn("YOU ARE BEING HURT by a gunshot: lost 46 health", ctx)
+        self.assertIn("HEARD: gunshot: Deagle", ctx)
+        self.assertIn("BLOCKED: walking but not moving", ctx)
+        self.assertIn("MARKED: 1", ctx)
+
+    def test_dead_and_scoped_are_told_apart(self):
+        g = make_game()
+        g.body.hud.hp = None
+        self.assertIn("scope", g.state_text())                   # the HUD is hidden, not gone
+        g.body.dead = True
+        self.assertIn("cannot act", g.state_text())
+
+
+class ExecutorTest(World):
+    def setUp(self):
+        super().setUp()
+        self._exec_time = executor_mod.time
+        executor_mod.time = types.SimpleNamespace(monotonic=self.clock.monotonic, sleep=self.clock.sleep)
+
+    def tearDown(self):
+        executor_mod.time = self._exec_time
+        super().tearDown()
+
+    def frame(self):
+        return Image.new("RGB", (W, H))
+
+    def apply(self, g, a, ids=None):
+        g.executor.apply(a, ids or {}, self.frame(), self.clock.t)
+
+    def legs(self, g):
+        return g.brain.winners.get(T.LEGS)
+
+    def test_walk_keys_last_a_moment_and_renew_with_each_answer(self):
+        g = self.game()
+        self.apply(g, answer(go="forward"))
+        self.step(g, 0.1)
+        self.assertTrue(self.held(g, "w"))
+        first = self.legs(g)
+        self.apply(g, answer(go="forward"))          # the same answer: the same walk, longer
+        self.step(g, 1.0)
+        self.assertIs(self.legs(g), first)
+        self.assertTrue(self.held(g, "w"))
+        self.step(g, 1.5)                            # the actor went quiet: the legs stop
+        self.assertFalse(self.held(g, "w"))
+        self.apply(g, answer(go="left"))
+        self.step(g, 0.1)
+        self.assertTrue(self.held(g, "a"))
+        self.apply(g, answer(go="stay"))
+        self.step(g, 0.1)
+        self.assertFalse(self.held(g, "a"))
+
+    def test_go_to_a_person_follows_them_on_a_route(self):
+        g = self.game()
+        self.see(g, {"p3": (0.0, 150.0, 0.0)})
+        self.apply(g, answer(go="1"), {"1": "p3"})
+        it = g.executor.legs[1]
+        self.assertEqual((it.kind, it.target["entity"], it.args["follow"]), ("move", "p3", True))
+        self.apply(g, answer(go="1"), {"1": "p3"})   # a new answer doesn't restart the route
+        self.assertIs(g.executor.legs[1], it)
+
+    def test_shooting_locks_the_eyes_and_fires_only_at_that_player(self):
+        g = self.game()
+        self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
+        self.apply(g, answer(shoot="1"), {"1": "p3"})
+        fire = g.executor.fire[1]
+        self.assertEqual(g.executor.gaze[1].target["entity"], "p3")
+        for _ in range(8):                            # the reaction delay, then the trigger
+            self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
+            self.step(g, 1 / 30)
+        self.assertTrue(g.brain.firing)
+        self.see(g, {"p3": (500.0, 0.0, 0.0), "p5": (480.0, 0.0, 0.0)}, under="p5")   # someone steps in
+        self.step(g, 1 / 30)
+        self.assertIn("is under the crosshair, not", fire.status)
+        self.assertFalse(self.held(g, "mouse1"))
+        self.apply(g, answer(), {"1": "p3"})          # one answer without "shoot" doesn't stop it...
+        self.assertTrue(fire.live)
+        self.step(g, 1.2)                             # ...but it runs out without a new one
+        self.assertFalse(fire.live)
+
+    def test_turns_and_keys(self):
+        g = self.game()
+        self.apply(g, answer(look="behind"))
+        self.step(g, 1.0)
+        self.assertAlmostEqual(sum(t[0] for t in g.input.turns), 180, delta=2)
+        self.apply(g, answer(key="reload"))
+        self.apply(g, answer(key="reload"))           # the same key again so soon: once
+        self.step(g, 0.1)
+        self.assertEqual(g.input.taps.count(g.input.code("r")), 1)
+        self.apply(g, answer(key="crouch"))
+        self.step(g, 0.1)
+        self.assertTrue(self.held(g, "ctrl"))
+        self.step(g, 1.0)
+        self.assertFalse(self.held(g, "ctrl"))         # crouching lasts while answers ask for it
+
+    def test_nothing_reaches_the_game_while_only_watching(self):
+        g = self.game()
+        g.cfg.watch = True
+        self.apply(g, answer(go="forward", look="left", key="jump"))
+        self.step(g, 0.5)
+        self.assertFalse(g.input.held)
+        self.assertEqual(g.input.turns, [])
+        self.assertFalse(any(i.live for i in g.brain.intents.values()))
+
+
+class PlannerTest(unittest.TestCase):
+    def test_input_lists_voice_with_speakers_and_what_the_actor_saw(self):
+        g = make_game()
+        g.cfg.player_name = "Sonnet Bot"
+        g.actor.reports.extend(["Bob shoots Ann (go stay, look 1, shoot -)"] * 2)
+        g.events.add("heard", "sonnet where are you", speakers=["Bob"])
+        g.events.add("chat", "Ann: kos bob")
+        text = g.planner._input(g.events.since(0))
+        self.assertIn("VOICE Bob, TO YOU: sonnet where are you", text)
+        self.assertIn("chat: Ann: kos bob", text)
+        self.assertEqual(text.count("Bob shoots Ann"), 1)      # repeated reports once
+
+    def test_call_uses_the_claude_code_login_and_returns_the_structured_answer(self):
+        g = make_game()
+        p = g.planner
+        seen = {}
+
+        def run(cmd, input, env, **kw):
+            seen.update(cmd=cmd, env=env, msg=json.loads(input))
+            out = {"type": "result", "is_error": False, "total_cost_usd": 0.004,
+                   "structured_output": {"goal": "Find people.", "say": "", "notes": "innocent"}}
+            return types.SimpleNamespace(stdout=json.dumps(out) + "\n", stderr="")
+
+        saved = planner_mod.subprocess.run
+        planner_mod.subprocess.run = run
+        try:
+            import os
+
+            os.environ["ANTHROPIC_API_KEY"] = "sk-test"
+            d = p._call(b"jpeg", "STATE: alive")
+        finally:
+            planner_mod.subprocess.run = saved
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+        self.assertEqual(d["goal"], "Find people.")
+        self.assertNotIn("ANTHROPIC_API_KEY", seen["env"])     # the subscription, not per-token billing
+        self.assertIn("--json-schema", seen["cmd"])
+        self.assertEqual(seen["cmd"][seen["cmd"].index("--tools") + 1], "")
+        self.assertEqual(seen["msg"]["message"]["content"][0]["type"], "image")
+        self.assertAlmostEqual(p.spent, 0.004)
+
+    def test_system_prompt_has_the_guide_and_the_rules(self):
+        text = planner_mod.system_text()
+        self.assertIn("treat it as an imbecile", text)
+        self.assertIn("Server rules", text)
+
+
+class StateTextTest(unittest.TestCase):
+    def test_old_news_is_dropped(self):
+        g = make_game()
+        g.note_blocked("stopped: walking into a deadly drop")
+        g.blocked = (time.monotonic() - 5, g.blocked[1])
+        g.body.last_hit = time.monotonic() - 5
+        self.assertEqual((g.blocked_text(), g.hurt_text()), ("", ""))
+        run_brain(g, 0.01)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

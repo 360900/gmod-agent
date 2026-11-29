@@ -156,7 +156,7 @@ class PoseTracker:
         last = 0.0
         while True:
             try:
-                if not self.game.model_playing() or not self.game.input_allowed():
+                if not self.game.playing() or not self.game.input_allowed():
                     time.sleep(0.25)
                     continue
                 if not self._ensure_reader():

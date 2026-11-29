@@ -1,7 +1,7 @@
 """The body's one executive: intents on tracks, arbitrated every tick, turned into keys and mouse.
 
-Everything that wants the body to do something (the models' commands, the reflexes, the
-survival guard, multi-step routines) adds an Intent. An intent drives one or more tracks of the
+Everything that wants the body to do something (the executor carrying out the actor's answers,
+the shoot-back reflex, the survival stops, a route's door) adds an Intent. An intent drives one or more tracks of the
 body:
 
     GAZE (where we look), LEGS (where we go), STANCE (crouched or standing), TRIGGER (firing),
@@ -9,7 +9,7 @@ body:
 
 and carries a target (an entity of the world model, a world point, a direction), a priority,
 an owner, a reason, a lifetime, a guard (may it act right now? re-checked every tick against
-the world model, e.g. "the player under the crosshair is still p3 and we may shoot") and a done
+the world model, e.g. "the player under the crosshair is still p3") and a done
 condition. Intents can be chained: one starts when another has finished.
 
 Every tick (30 per second) the executive, alone, decides:
@@ -23,8 +23,8 @@ Every tick (30 per second) the executive, alone, decides:
    to the view after this tick's turn); crouch is held while anybody needs it; the trigger fires
    only while its guard holds.
 
-So any combination composes without special cases: crouch + search a body + shoot + stand up;
-follow p3 + talk + fire at p5; stop firing the instant the wrong player is under the crosshair.
+So any combination composes without special cases: walk to p3 while shooting p5, crouch while
+looking around; stop firing the instant the wrong player is under the crosshair.
 """
 
 from __future__ import annotations
@@ -222,7 +222,7 @@ class Brain:
                 ctl.end(self, it)
             except Exception:
                 log.exception("controller end")
-        if it.owner == "model" or it.status.startswith("failed"):
+        if it.status.startswith("failed"):
             self.game.events.add("intent", f"#{it.id} {it.kind}: {status.split(': ', 1)[-1] if ': ' in status else status}",
                                  intent=it.id)
 
@@ -245,8 +245,8 @@ class Brain:
 
     def tick(self, now: float) -> None:
         g = self.game
-        if not g.input_allowed() or getattr(g.body, "dead", False) or not g.model_playing():
-            # paused, unfocused, dead, or no model calling any more: the body is the user's
+        if not g.driving() or getattr(g.body, "dead", False):
+            # paused, unfocused, only watching, or dead: the body is the user's
             self._let_go()
             return
         if g.typing.is_set() or (getattr(g.input, "typing", None) is not None and g.input.typing.is_set()):
@@ -375,7 +375,7 @@ class Brain:
             want.add("ctrl")
         if hold_jump:
             want.add("space")
-        if fire is not None and g.may_shoot() is None:
+        if fire is not None:
             if fire == 0:
                 # pulled again and again, not held: a pistol, deagle or rifle fires once per
                 # pull; an automatic keeps firing within each pull
@@ -392,8 +392,6 @@ class Brain:
             self.firing = False
         self._hold(want)
         for k in taps:
-            if k == "mouse1" and g.may_shoot() is not None:
-                continue
             g.input.tap(g.input.code(k), 0.03)
 
     def _dither(self, rel_right: float, avoid: set[float]) -> tuple[str, ...]:
@@ -784,17 +782,12 @@ class Wait:
 
 # guards -------------------------------------------------------------------------------------------
 def fire_guard(ctx: Ctx, it: Intent) -> str | None:
-    """May this trigger intent fire right now? Shooting must be allowed (orders, self-defence),
-    and with a target that very player must be under the crosshair, alone, and still look like
-    the one we started on (the name the game prints under the crosshair)."""
-    g = ctx.game
-    why = g.may_shoot()
-    if why:
-        return "not allowed to shoot (orders/self-defence)"
-    only = g.shoot_only() if hasattr(g, "shoot_only") else None
+    """May this trigger intent fire right now? With a target, that very player must be under the
+    crosshair, alone, and still look like the one we started on (the name the game prints under
+    the crosshair)."""
     ref = it.target.get("entity")
     if not ref:
-        return f"only {', '.join(only)} may be shot: attack them by name" if only else None
+        return None
     w = ctx.world
     e = w.get(ref)
     if e is None:
@@ -808,13 +801,6 @@ def fire_guard(ctx: Ctx, it: Intent) -> str | None:
         return f"the name under the crosshair reads {w.crosshair_name!r}, not {e.name!r}"
     if getattr(w, "crowded", False):
         return "someone else is right next to the target"
-    if only:
-        # allowed only by a last-words KOS: the name under the crosshair must be one of them
-        shown = w.crosshair_name or e.name
-        if not shown:
-            return "can't read the name under the crosshair yet: not sure it's the hunted player"
-        if not any(names_match(shown, n) for n in only):
-            return f"{shown!r} isn't who the last words named ({', '.join(only)})"
     return None
 
 

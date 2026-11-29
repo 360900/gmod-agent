@@ -1,0 +1,174 @@
+"""The planner: Claude (Sonnet by default) thinks about the round and does all the talking.
+
+It never touches the controls and never decides what happens in the next second (that is the
+actor's job). About once every few seconds, and soon after anything happens, it gets the newest
+marked frame, what happened since its last turn (chat, voice chat with who said it, kills and
+bodies from the console, hits, what the actor reported) and its own notes, and answers:
+
+- goal: the actor's long-term GOAL, written in short literal sentences for a very limited model;
+- say: a line for voice chat, or nothing;
+- notes: its memory of the round.
+
+It runs through Claude Code (`claude -p`), so it uses the Claude Code login (a Claude
+subscription) rather than per-token API billing.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
+import os
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from .winutil import data_dir, state_dir
+
+log = logging.getLogger(__name__)
+
+KNOWLEDGE = Path(__file__).resolve().parent / "knowledge"
+MIN_GAP, IDLE_GAP = 1.0, 3.0      # at most one call a second; one every 3 s when nothing happens
+EVENT_KINDS = {"chat", "game", "status", "heard", "said", "hit", "instinct"}
+SCHEMA = {"type": "object", "properties": {"notes": {"type": "string"}, "goal": {"type": "string"},
+          "say": {"type": "string"}}, "required": ["notes", "goal", "say"], "additionalProperties": False}
+LEAN_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1", "ENABLE_TOOL_SEARCH": "false"}
+
+SYSTEM = """You are the mind of one player in Garry's Mod, game mode Trouble in Terrorist Town (TTT), on a public server with real people. You never touch the controls yourself.
+
+A small, fast vision model (4 billion parameters) plays the body several times every second. It decides every movement, every look and every key itself, and it handles everything that happens in the moment on its own (a fight, a kill in front of it, being shot). You give it a GOAL. It is extremely limited: treat it as an imbecile. It understands only short, literal, simple sentences about things it can see on the screen. It knows nothing about TTT, remembers nothing except your current GOAL and infers nothing. Left alone it walks and stares straight ahead: it turns its eyes to people, sounds or places only when the GOAL says, every time, whom and what to watch. Never tell it which key, movement or turn to make: it decides those. Never refer to a person by a number (its numbers change every moment): describe people by what it can see (the name shown above them, clothes, model, weapon, where they are).
+
+Every turn:
+1. Understand the round from the screen, the events and the small model's reports: your role, who is who, who did what, who is suspicious, who is proven innocent or traitor. Think like a skilled, fair human player who wants to win as their role and follows the server rules. Skilled players never sit idle: they move with purpose, stay where the action is, and know at all times where every player near them is and what they are doing.
+2. Write the GOAL for the next 10 to 30 seconds: what to achieve, where to go, whom to stay with and whom to keep watching (by name or look), what else to watch for, and exactly who may be shot and why (if nobody may be shot, say so). Short, literal sentences, at most 6. The GOAL replaces the previous one completely, so repeat what still applies. Keep the same GOAL while it still fits.
+3. say: one short, natural line for voice chat if a person would say something now, else "". Talk like a friendly regular: answer people who talk to you (lines marked TO YOU first), never reveal a Traitor role or Traitor plans, never talk when dead.
+4. notes: your memory of the round (role, deaths, KOS calls, suspicions with reasons, proven innocents, plans). You see only your last notes, so keep everything that still matters. At most 800 characters.
+
+Background knowledge:
+"""
+
+
+def system_text() -> str:
+    return SYSTEM + "\n\n".join((KNOWLEDGE / n).read_text().strip() for n in ("ttt.md", "server_rules.md"))
+
+
+class Planner:
+    def __init__(self, game, model: str = "sonnet", effort: str = "low", api_key: bool = False):
+        self.game = game
+        self.model, self.effort, self.api_key = model, effort, api_key
+        self.enabled = shutil.which("claude") is not None
+        self.goal = self.notes = self.say = ""
+        self.latency = 0.0
+        self.spent = 0.0          # what the calls would cost on the API (a subscription doesn't bill them)
+        self.calls = 0
+        self._stop = False
+        self._file = state_dir() / "planner-system.md"
+
+    def start(self) -> None:
+        if not self.enabled:
+            log.warning("planner off: Claude Code (`claude`) isn't installed; the actor plays without a GOAL")
+            return
+        text = system_text()
+        if not self._file.exists() or self._file.read_text(encoding="utf-8") != text:
+            self._file.write_text(text, encoding="utf-8")
+        threading.Thread(target=self._run, daemon=True, name="planner").start()
+
+    def stop(self) -> None:
+        self._stop = True
+
+    # one call ----------------------------------------------------------------------------
+    def _call(self, jpeg: bytes, text: str) -> dict | None:
+        env = dict(os.environ) | LEAN_ENV
+        if not self.api_key:
+            env.pop("ANTHROPIC_API_KEY", None)   # use the Claude Code login, not per-token billing
+        msg = {"type": "user", "message": {"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": base64.b64encode(jpeg).decode()}},
+            {"type": "text", "text": text}]}}
+        cmd = [shutil.which("claude") or "claude", "-p", "--input-format", "stream-json", "--output-format",
+               "stream-json", "--verbose", "--model", self.model, "--effort", self.effort, "--tools", "",
+               "--strict-mcp-config", "--system-prompt-file", str(self._file), "--json-schema", json.dumps(SCHEMA),
+               "--no-session-persistence", "--disable-slash-commands"]
+        p = subprocess.run(cmd, input=json.dumps(msg) + "\n", capture_output=True, text=True, encoding="utf-8",
+                           env=env, timeout=90)
+        for line in p.stdout.splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("type") == "result":
+                self.spent += r.get("total_cost_usd") or 0.0
+                return None if r.get("is_error") else r.get("structured_output")
+        raise RuntimeError(p.stderr.strip()[-300:] or "no answer")
+
+    def _input(self, events) -> str:
+        g = self.game
+        con = getattr(g, "conlog", None)
+        lines = [f"STATE: {g.state_text()}",
+                 f"ROLE: {con.role if con is not None and con.role else 'unknown'}  ROUND STATE: "
+                 f"{con.round_state if con is not None else '?'} (3 = running)"]
+        if g.cfg.player_name:
+            lines.append(f"YOUR NAME: {g.cfg.player_name}")
+        now = time.monotonic()
+        ev = []
+        for e in events[-25:]:
+            if e.kind == "heard":
+                who = e.data.get("speakers") or []
+                name = " or ".join(who[:2]) if who else "someone"
+                to_you = ", TO YOU" if g.addressed(e.text) else ""
+                ev.append(f"{now - e.t:.0f}s ago VOICE {name}{to_you}: {e.text}")
+            else:
+                ev.append(f"{now - e.t:.0f}s ago {e.kind}: {e.text}")
+        lines.append("NEW EVENTS:\n" + ("\n".join(ev) or "none"))
+        reports = list(dict.fromkeys(list(g.actor.reports)))
+        lines.append("THE SMALL MODEL REPORTED (newest last):\n" + ("\n".join(reports) or "nothing"))
+        lines.append(f"YOUR NOTES: {self.notes or 'none'}")
+        lines.append(f"CURRENT GOAL: {self.goal or 'none'}")
+        return "\n".join(lines)
+
+    # the loop ----------------------------------------------------------------------------
+    def _run(self) -> None:
+        g = self.game
+        cursor = g.events.next_id - 1
+        last = 0.0
+        out = data_dir() / "planner"
+        out.mkdir(parents=True, exist_ok=True)
+        logf = open(out / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a")
+        warned = False
+        while not self._stop:
+            time.sleep(0.2)
+            if not g.playing() or g.actor.image is None:
+                continue
+            new = [e for e in g.events.since(cursor) if e.kind in EVENT_KINDS]
+            if time.monotonic() - last < (MIN_GAP if new else IDLE_GAP):
+                continue
+            cursor = g.events.next_id - 1
+            last = time.monotonic()
+            buf = io.BytesIO()
+            g.actor.image.save(buf, "JPEG", quality=80)
+            text = self._input(new)
+            t = time.perf_counter()
+            try:
+                d = self._call(buf.getvalue(), text)
+            except Exception as exc:
+                log.warning("planner: %s", exc)
+                time.sleep(2)
+                continue
+            self.latency = time.perf_counter() - t
+            self.calls += 1
+            if self.spent >= 10 and not warned:
+                warned = True
+                g.events.add("system", f"Planner: $10 of API-equivalent usage after {self.calls} calls")
+            if not d:
+                continue
+            self.goal, self.notes, self.say = d["goal"].strip(), d["notes"].strip(), d["say"].strip()
+            g.actor.goal = self.goal
+            g.events.add("note", f"goal: {self.goal}", goal=True)
+            if self.say and g.speech is not None and g.speech.can_speak and g.driving() and not g.body.dead:
+                g.speech.say(self.say, False)
+            logf.write(json.dumps({"t": time.time(), "latency": round(self.latency, 2), "input": text, **d}) + "\n")
+            logf.flush()

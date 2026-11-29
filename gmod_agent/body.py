@@ -1,9 +1,8 @@
-"""The fast loop that runs between model turns.
+"""What the player's own HUD and ears say, ten times a second: health, clip, role colour, death,
+the round ending, being hit and by what, legs that push without moving.
 
-The model sets intent (walk, shoot, turn) and these keep going in the background until it
-changes them. Instincts react within ~100 ms without the model: facing sounds that matter,
-resolving front/back ambiguity, reloading when the clip runs dry, stopping when blocked.
-Choosing targets and aiming at players stays with the model.
+These are facts for the actor (game.state_text, hurt_text, blocked_text). Only two things act on
+their own: being hit by a player starts the shoot-back reflex (reflex.py), and blocked legs stop.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import audio
-from .brain import P, T
+from .brain import T
 
 log = logging.getLogger(__name__)
 
@@ -106,15 +105,11 @@ class Body:
         self.hud = Hud()
         self._lock = threading.RLock()
         self._releases: dict[int, float] = {}   # key code -> release time
-        self.last_model_aim = 0.0
         self.last_instinct_turn = 0.0
         self._last_gunshot: tuple[float, float] | None = None  # (time, bearing)
         self._still_since: float | None = None
-        self._unstuck_t = 0.0
-        self._gunfire_t = 0.0
         self._grey_since: float | None = None
-        self._unstick_log: list[float] = []
-        self.last_blocked = 0.0                  # when walking last got blocked (roam reads it)
+        self.last_blocked = 0.0                  # when walking last got blocked
         self._prev_small: np.ndarray | None = None
         self.walking_blocked = False
         self.in_round = False          # a role was shown since the last round boundary
@@ -128,9 +123,7 @@ class Body:
         self.last_shot_hit = 0.0       # a hit right after a gunshot: someone shooting at us
         self.last_round_boundary = 0.0
         self.last_fire = 0.0           # our own trigger: our gunshots are not someone shooting at us
-        self.reloading_until = 0.0
-        self._reloaded_at = -1e9
-        self._reload_check = 0.0
+        self.last_damage = 0
         self.last_hurt_kind = ""       # how the last damage was explained (see _classify_hit)
 
     # what the body is doing (the brain drives it; see brain.py) ----------------------
@@ -199,40 +192,10 @@ class Body:
             dmg = old - hp
             self._last_drop = now
             g.events.add("hit", f"took {dmg} damage, HP {hp}", damage=dmg, hp=hp)
+            self.last_damage = dmg
             self._on_hit()
         self._dead_tick(hud, old, now)
-        self._reload_tick(hud, now)
         self._check_blocked(frame, now)
-
-    RELOAD_LOW = 0.4      # below this, top up the clip once things are quiet
-
-    def _reload_tick(self, hud, now: float) -> None:
-        """Reload like a player: when the clip runs dry in a fight, and when it's low once things
-        are quiet (not shooting for a few seconds, nobody shooting at us). A clip still empty a
-        while after reloading means no reserve ammo: tell the models to switch weapons."""
-        g = self.game
-        if not (self.instincts and g.model_playing() and g.input_allowed()) or hud.ammo is None:
-            return
-        if self._reload_check and now > self._reload_check:
-            self._reload_check = 0.0
-            if hud.ammo <= 0.01:
-                g.events.add("instinct", "out of ammo for this gun (still empty after reloading): switch weapons "
-                                         "(tap 2 pistol, tap 3 primary) or pick up ammo")
-        if now < self.reloading_until:
-            return
-        why = None
-        if self.shooting and hud.ammo <= 0.01:
-            why = "clip empty: reloading"
-        elif (hud.ammo < self.RELOAD_LOW and not self.shooting and now - self.last_fire > 3.0
-              and not self.under_fire(3.0) and now - self._reloaded_at > 6.0):
-            why = f"clip at {hud.ammo:.0%} and things are quiet: reloading"
-        if why is None:
-            return
-        g.input.tap(g.input.code("r"), 0.04)
-        self.reloading_until = now + 2.0      # TTT reloads take ~1.5-3 s
-        self._reloaded_at = now
-        self._reload_check = now + 3.5
-        g.events.add("instinct", why)
 
     def _overlay_tick(self, frame) -> None:
         """The Steam overlay over the game: pause at once; resume after two clear frames."""
@@ -311,19 +274,14 @@ class Body:
             self.game.on_round_boundary()
 
     def _check_blocked(self, frame, now: float) -> None:
-        """One progress check for every way the legs are driven (a route, roaming, the model's
-        own keys): pushing but not moving means something is in the way (a kerb, a fence, the
-        side of a pit). With the exact position: the position doesn't change; without it: the
-        view barely changes. The body then gets itself out (reflex.Unstick: crouch jumps, the
-        way it was pushing first, then toward the highest floor in reach, then the sides and
-        back) and whoever drives the legs carries on or replans. If even that fails twice, the
-        driver is told it's stuck there and must choose something else."""
+        """Pushing but not moving: something is in the way (a kerb, a fence, a prop, a player).
+        With the exact position: the position doesn't change; without it: the view barely
+        changes. The legs stop and the actor is told; it decides what to do about it."""
         small = np.asarray(frame.convert("L").resize((96, 54)), np.float32)[10:44, 24:72]
         prev, self._prev_small = self._prev_small, small
         brain = getattr(self.game, "brain", None)
         legs = brain.winners.get(T.LEGS) if brain is not None else None
-        if (prev is None or not self.walking() or not self.instincts or not self.game.model_playing()
-                or legs is None or legs.kind == "unstick"):
+        if prev is None or not self.walking() or not self.game.playing() or legs is None:
             self._still_since = None
             return
         pose = self.game.pose.current(0.4) if getattr(self.game, "pose", None) else None
@@ -336,30 +294,13 @@ class Body:
             return
         self._still_since = None
         self.last_blocked = now
-        if now - self._unstuck_t < 2.0:
-            return                     # just tried: give the driver a moment to choose differently
-        self._unstuck_t = now
-        self._unstick_log = [t for t in self._unstick_log if now - t < 20] + [now]
-        if len(self._unstick_log) > 2:
-            self._unstick_log.clear()
-            brain.finish(legs, "failed: stuck here, jumping out didn't work; choose another way")
-            self.game.events.add("instinct", "stuck: jumping out failed twice; that way is closed")
-            return
-        if legs.kind == "keys":
-            brain.finish(legs, "failed: walking but not moving (stuck)")   # raw keys don't replan
-        brain.add("unstick", T.LEGS | T.HANDS, P.SURVIVAL - 1, "body", args={"push": brain.pushing_rel},
-                  why=f"pushing but not moving ({legs.kind} #{legs.id})", ttl=5.0)
-        self.game.events.add("instinct", "pushing but not moving: getting out")
+        brain.finish(legs, "failed: walking but not moving")
+        self.game.note_blocked("walking but not moving: something is in the way")
 
-    # sound instincts ------------------------------------------------------------------
-    # sound category -> how loud it must be to count (C4 warnings)
-    THREATS = {"gunshot": -34.0, "explosion": -34.0, "scream": -30.0,
-               "footsteps": -30.0, "C4 beeping": -40.0, "knife": -30.0, "melee": -30.0}
-
+    # sounds -------------------------------------------------------------------------
     def on_sound(self, ev: audio.SoundEvent) -> None:
+        """Gunshots and blades heard: what explains the next hit (see _classify_hit)."""
         cats = [part.split(":")[0].strip() for part in ev.label.split(" + ")]
-        # react to the most threatening sound in the mix
-        cat = min(cats, key=lambda c: list(self.THREATS).index(c) if c in self.THREATS else 99)
         now = time.monotonic()
         own = self.shooting or now - self.last_fire < 0.3
         if "gunshot" in cats and not own:
@@ -367,23 +308,6 @@ class Body:
             self._last_gunshot = (now, ev.bearing)
         if (any(c in ("knife", "melee") for c in cats) or "silenced" in ev.label.lower()) and not own:
             self._last_quiet_attack = (now, ev.bearing)   # our own swings and silenced shots don't count
-        if not self.instincts:
-            return
-        if cat == "C4 beeping" and ev.level_db >= self.THREATS[cat]:
-            self.game.events.add("instinct", f"beeping {audio.bearing_text(ev.bearing)}: possible C4")
-            return
-        # Gunfire right next to us that isn't in front: someone may be shooting at us and missing.
-        # Turn to it and get out of the line of fire like a player would; never shoot on a sound.
-        if ("gunshot" in cats and not own and ev.level_db >= self.CLOSE_GUNFIRE_DB and abs(ev.bearing) > 30
-                and self.game.model_playing() and now - self._gunfire_t > 3.0):
-            self._gunfire_t = now
-            rf = getattr(self.game, "reflexes", None)
-            if rf is not None:
-                rf.defend(ev.bearing, "gunfire")
-            return
-        # Other sounds never turn the view on their own: the models hear them in the digest.
-
-    CLOSE_GUNFIRE_DB = -22.0     # louder than this: a gun going off within a few metres
 
     def under_fire(self, within: float = 4.0) -> bool:
         return time.monotonic() - self.last_shot_hit < within
@@ -420,33 +344,6 @@ class Body:
         kind, bearing = self._classify_hit(now)
         self.last_hurt_kind = kind
         if kind in ("shot", "attacked"):
-            self.last_shot_hit = now   # self-defence: may_shoot allows firing back for a moment
-        if not self.instincts or not self.game.model_playing():
-            return
-        roam = getattr(self.game, "roam", None)
-        if roam is not None and roam.enabled:
-            roam.hold(1.5)
-        g = self.game
-        if kind in ("hazard", "fall", "water"):
-            if kind == "hazard":
-                g.reflexes.escape("hurt by the map (lava, fire, a trap)")
-                return
-            g.events.add("instinct", {"fall": "hurt by a fall", "water": "drowning: get out of the water",
-                                      "hazard": "hurt by the map (lava, fire, a trap)"}[kind])
-            return
-        rf = g.reflexes
-        if kind == "unknown":
-            # No gunshot, no blade heard and nothing on the map that hurts here.
-            if self.walking():
-                # most likely what we walked into (a cactus, fire): back off it
-                rf.step_back("hurt while walking")
-                g.events.add("instinct", "hurt without a gunshot while walking: probably the environment "
-                                         "(cactus, fire, a fall); stepped back. Not a reason to shoot anyone")
-                return
-            # standing still: maybe an unheard knife. Look behind, where an attacker would be,
-            # but don't fire: no gunshot, no blade heard, nobody proven
-            g.events.add("instinct", "hurt by something I didn't hear (no gunshot): checking behind")
-            bearing = 180.0
-        elif self.walking():   # walking on while being shot is how you die
-            g.events.add("instinct", "hit: stopping to fight back")
-        rf.defend(bearing if bearing is not None else 180.0, kind)
+            self.last_shot_hit = now
+            if self.instincts and self.game.driving():
+                self.game.reflexes.defend(bearing if bearing is not None else 180.0, kind)
