@@ -202,9 +202,13 @@ class ConsoleLog:
                     if self.map_name:
                         self._emit("map", self.map_name)
                     else:
-                        # the map loaded longer ago than the recent part we read: its name further
-                        # back is only a hint for identifying it (it may be from an older session)
-                        self.map_name = self._last_map_line()
+                        # the map loaded longer ago than the recent part we read: the game writes
+                        # "Map: name" on every map load, so the last one further back is the map
+                        # we're on (we only get here while the log is being written)
+                        name = self._last_map_line()
+                        if name:
+                            self.map_name = name
+                            self._emit("map", name)
                     if self.role:
                         ev = getattr(self.game, "evidence", None)
                         if ev is not None:

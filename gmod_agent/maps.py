@@ -42,7 +42,6 @@ class MapManager:
         self._rejected: set[str] = set()
         self._last_try = 0.0
         self._tried_with = 0
-        self._fit_log: list[bool] = []
         self.named = False        # the console named the current map (not a guess from positions)
 
     # status -------------------------------------------------------------------------------------
@@ -130,21 +129,17 @@ class MapManager:
         nav = self.nav
         if nav is None:
             return
-        # on the ground (not jumping, falling or climbing), our feet must be on this map's floor:
-        # on a wrong but open map most positions are "in the air" and would fit
-        grounded = abs(pose.vel[2]) < 40
-        fit = nav.fits(pose.eye) and (not grounded or nav.locate(pose.feet) is not None)
-        self._fit_log.append(fit)
-        del self._fit_log[:-20]
-        if fit:
+        # Only a position inside solid rock says it's the wrong map. (A "feet must be on this
+        # map's walkable floor" rule dropped the right map: real positions on props, ledges and
+        # displacements often aren't on the walkable grid.)
+        if nav.fits(pose.eye):
             self._misfits = 0
             self._rejected.clear()
-        else:
-            self._misfits += 1
-        if self.named:
-            return     # the console named this map: the floor guess doesn't overrule it
-        if self._misfits >= MISFIT_LIMIT or (len(self._fit_log) >= 12 and self._fit_log.count(False) > 0.4 * len(self._fit_log)):
-            self._fit_log.clear()
+            return
+        self._misfits += 1
+        # a map the console named takes much more to overrule (it can be stale only after a game
+        # restart, and then position after position lands in solid rock)
+        if self._misfits >= MISFIT_LIMIT * (3 if self.named else 1):
             self.forget("positions don't fit the map")
 
     # identification and loading --------------------------------------------------------------------
