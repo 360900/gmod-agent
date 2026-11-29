@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 import time
 
-from .brain import P, T, fire_guard
+from .brain import RATE, P, T, fire_guard
 from .view import Projection
 
 log = logging.getLogger(__name__)
@@ -194,9 +194,20 @@ class Executor:
         what = ("fire", ids[who])
         if not self._keep(self.fire, what, SHOOT_TTL):
             it = brain.add("fire", T.TRIGGER, P.COMBAT, OWNER, {"entity": ids[who], "ref": ids[who]},
-                           {"every": 0.0, "timed": True}, ttl=SHOOT_TTL, guard=fire_guard, why=f"shoot {who}")
+                           {"every": 0.0, "timed": True}, ttl=SHOOT_TTL, guard=fire_guard, why=f"shoot {who}",
+                           on_end=self._stopped)
             self.fire = (what, it)
-            self.game.events.add("action", f"shooting {who} ({ids[who]})")
+            self.game.events.add("action", f"started shooting at {self._name(ids[who])}")
+
+    def _name(self, eid: str) -> str:
+        e = self.game.world.get(eid)
+        return e.name if e is not None and e.name else "a person whose name is not read yet"
+
+    def _stopped(self, it) -> None:
+        """The planner has to know whom the body shot, to answer for it in voice chat."""
+        fired, held = it.state.get("acted", 0) / RATE, it.state.get("held_n", 0) / RATE
+        self.game.events.add("action", f"stopped shooting at {self._name(it.target['entity'])}: the trigger was pulled "
+                                       f"for {fired:.1f} s" + (f" and held back for {held:.1f} s" if held else ""))
 
     def _key(self, a, frame, brain, look) -> None:
         k = a["key"]

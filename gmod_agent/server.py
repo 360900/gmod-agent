@@ -97,7 +97,7 @@ def build_app(game: Game) -> Starlette:
             "where": " ".join(x for x in ((game.pose.text() if game.pose else ""),
                                           (game.maps.text() if game.maps else "")) if x),
             "doing": game.brain.text().removeprefix("DOING: "),
-            "known": game.world.summary().removeprefix("KNOWN: "),
+            "known": " | ".join(game.world.people()),
             "links": game.links.status if game.links else {},
             # no frame yet (Windows: the game isn't in front) is infinite age, which JSON can't carry
             "capture_fps_age": (round(game.capture.frame_age, 3)

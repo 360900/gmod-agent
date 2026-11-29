@@ -511,11 +511,15 @@ class Game:
                 "hazard": "by fire, lava or a trap", "water": "by drowning"}.get(body.last_hurt_kind, "by something unheard")
         return f"YOU ARE BEING HURT {what}: lost {body.last_damage} health just now."
 
+    @staticmethod
+    def loud(e: Event) -> bool:
+        """A sound worth telling a model: loud, and the sound model knows what it is."""
+        return e.kind == "sound" and e.data.get("level_db", -99) > -34 and e.data.get("label") not in (None, "unknown")
+
     def heard_text(self) -> str:
         """Loud sounds of the last moments, with their direction (stereo: front and back sound alike)."""
         now = time.monotonic()
-        items = [e for e in self.events.since(self.events.next_id - 60) if e.kind == "sound" and now - e.t < NOTE_S
-                 and e.data.get("level_db", -99) > -34 and e.data.get("label") not in (None, "unknown")]
+        items = [e for e in self.events.since(self.events.next_id - 60) if now - e.t < NOTE_S and self.loud(e)]
         if not items:
             return ""
         seen = {}

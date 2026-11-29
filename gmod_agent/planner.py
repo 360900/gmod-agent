@@ -2,8 +2,9 @@
 
 It never touches the controls and never decides what happens in the next second (that is the
 actor's job). About once every few seconds, and soon after anything happens, it gets the newest
-marked frame, what happened since its last turn (chat, voice chat with who said it, kills and
-bodies from the console, hits, what the actor reported) and its own notes, and answers:
+marked frame, what happened since its last turn (chat, voice chat with who said it, bodies found
+from the console, hits, loud sounds, whom the body shot), the people the body has seen with their
+names, what the actor reported and its own notes, and answers:
 
 - goal: the actor's long-term GOAL, written in short literal sentences for a very limited model;
 - say: a line for voice chat, or nothing;
@@ -26,13 +27,14 @@ import threading
 import time
 from pathlib import Path
 
+from .audio import bearing_text
 from .winutil import data_dir, state_dir
 
 log = logging.getLogger(__name__)
 
 KNOWLEDGE = Path(__file__).resolve().parent / "knowledge"
 MIN_GAP, IDLE_GAP = 1.0, 3.0      # at most one call a second; one every 3 s when nothing happens
-EVENT_KINDS = {"chat", "game", "status", "heard", "said", "hit", "instinct"}
+EVENT_KINDS = {"chat", "game", "status", "heard", "said", "hit", "instinct", "action"}
 SCHEMA = {"type": "object", "properties": {"notes": {"type": "string"}, "goal": {"type": "string"},
           "say": {"type": "string"}}, "required": ["notes", "goal", "say"], "additionalProperties": False}
 LEAN_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
@@ -125,15 +127,23 @@ class Planner:
             lines.append(f"YOUR NAME: {g.cfg.player_name}")
         now = time.monotonic()
         ev = []
-        for e in events[-25:]:
-            if e.kind == "heard":
+        sounds: dict[str, list] = {}     # label -> [how often, the last one]
+        for e in events:
+            if e.kind == "sound":
+                sounds[e.data["label"]] = [sounds.get(e.data["label"], [0])[0] + 1, e]
+            elif e.kind == "heard":
                 who = e.data.get("speakers") or []
                 name = " or ".join(who[:2]) if who else "someone"
                 to_you = ", TO YOU" if g.addressed(e.text) else ""
                 ev.append(f"{now - e.t:.0f}s ago VOICE {name}{to_you}: {e.text}")
             else:
                 ev.append(f"{now - e.t:.0f}s ago {e.kind}: {e.text}")
-        lines.append("NEW EVENTS:\n" + ("\n".join(ev) or "none"))
+        lines.append("NEW EVENTS:\n" + ("\n".join(ev[-25:]) or "none"))
+        if sounds:
+            lines.append("LOUD SOUNDS SINCE YOUR LAST TURN: " + "; ".join(
+                f"{label}{f' x{n}' if n > 1 else ''} (last {now - e.t:.0f}s ago, {bearing_text(e.data.get('bearing', 0.0))} "
+                "(or behind))" for label, (n, e) in sounds.items()))
+        lines.append("PEOPLE THE BODY HAS SEEN (newest first):\n" + ("\n".join(g.world.people()) or "nobody yet"))
         reports = list(dict.fromkeys(list(g.actor.reports)))
         lines.append("THE SMALL MODEL REPORTED (newest last):\n" + ("\n".join(reports) or "nothing"))
         lines.append(f"YOUR NOTES: {self.notes or 'none'}")
@@ -153,7 +163,7 @@ class Planner:
             time.sleep(0.2)
             if not g.playing() or g.actor.image is None:
                 continue
-            new = [e for e in g.events.since(cursor) if e.kind in EVENT_KINDS]
+            new = [e for e in g.events.since(cursor) if e.kind in EVENT_KINDS or g.loud(e)]
             if time.monotonic() - last < (MIN_GAP if new else IDLE_GAP):
                 continue
             upto = g.events.next_id - 1

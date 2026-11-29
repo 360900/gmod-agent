@@ -184,6 +184,9 @@ class ExecutorTest(World):
         self.assertTrue(fire.live)
         self.step(g, 1.2)                             # ...but it runs out without a new one
         self.assertFalse(fire.live)
+        told = [e.text for e in g.events.since(0) if e.kind == "action"]   # the planner answers for it in voice chat
+        self.assertEqual(told[0], "started shooting at a person whose name is not read yet")
+        self.assertRegex(told[1], r"stopped shooting at a person .*: the trigger was pulled for 0\.\d s and held back")
 
     def test_turns_and_keys(self):
         g = self.game()
@@ -263,10 +266,19 @@ class PlannerTest(unittest.TestCase):
         g.actor.reports.extend(["Bob shoots Ann (go stay, look 1, shoot -)"] * 2)
         g.events.add("heard", "sonnet where are you", speakers=["Bob"])
         g.events.add("chat", "Ann: kos bob")
+        for _ in range(3):
+            g.events.add("sound", "gunshot", label="gunshot: Deagle", bearing=-40.0, level_db=-10.0)
+        now = time.monotonic()
+        bob = g.world.entities.setdefault("p1", Entity("p1", "player", None, now, "Bob", box=(0, 0, 9, 9), box_t=now))
+        bob.notes.append("shot at me")
+        g.world.entities["p2"] = Entity("p2", "player", None, now - 20)
         text = g.planner._input(g.events.since(0))
         self.assertIn("VOICE Bob, TO YOU: sonnet where are you", text)
         self.assertIn("chat: Ann: kos bob", text)
         self.assertEqual(text.count("Bob shoots Ann"), 1)      # repeated reports once
+        self.assertIn("LOUD SOUNDS SINCE YOUR LAST TURN: gunshot: Deagle x3 (last 0s ago, 40° left (or behind))", text)
+        self.assertIn("PEOPLE THE BODY HAS SEEN (newest first):\nBob: on screen now; shot at me\n"
+                      "name not read: last seen 20 s ago", text)
 
     def test_call_uses_the_claude_code_login_and_returns_the_structured_answer(self):
         g = make_game()

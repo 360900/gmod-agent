@@ -266,30 +266,19 @@ class WorldModel:
                 best, best_d = e, d
         return best
 
-    # for the models ---------------------------------------------------------------------------
-    def summary(self, now: float | None = None, limit: int = 8) -> str:
-        """Who and what the brain knows about, for the models: id, name, where, how long ago."""
-        now = time.monotonic() if now is None else now
+    # for the planner and the web UI -----------------------------------------------------------
+    def people(self, limit: int = 8) -> list[str]:
+        """The players seen lately, newest first: the name (once the eyes have read it), on screen
+        or how long ago, how far, what was noted about them."""
+        now = time.monotonic()
         g = self.game
         pose = g.pose.current(1.0) if getattr(g, "pose", None) is not None else None
-        nav = g.maps.nav if getattr(g, "maps", None) else None
-        lines = []
-        with self.lock:
-            ents = sorted(self.entities.values(), key=lambda e: now - e.seen)[:limit]
-        for e in ents:
-            where = ""
-            if pose is not None and e.pos is not None:
-                d = math.dist(pose.feet, e.pos) * 0.0254
-                where = f" {d:.0f} m"
-                if nav is not None:
-                    try:
-                        where += f" in {nav.region_label(e.pos)}"
-                    except Exception:
-                        pass
-            ago = now - e.seen
-            when = "in view" if e.fresh(now, 0.4) else f"seen {ago:.0f}s ago"
-            mark = " UNDER CROSSHAIR" if self.crosshair == e.id and now - self.crosshair_t < 0.4 else ""
-            notes = list(e.notes[-2:])
-            notes = f"; {'; '.join(notes)}" if notes else ""
-            lines.append(f"{e.label()} {e.kind}{where}, {when}{mark}{notes}")
-        return "KNOWN: " + " | ".join(lines) if lines else ""
+        out = []
+        for e in sorted(self.players(), key=lambda e: -e.seen)[:limit]:
+            when = f"last seen {now - e.seen:.0f} s ago"
+            if e.fresh(now, 0.4):
+                when = "on screen now" + (", under the crosshair" if self.crosshair == e.id else "")
+                if pose is not None and e.pos is not None:
+                    when += f", {math.dist(pose.feet, e.pos) * 0.0254:.0f} m away"
+            out.append(f"{e.name or 'name not read'}: {when}" + "".join(f"; {n}" for n in e.notes[-2:]))
+        return out
