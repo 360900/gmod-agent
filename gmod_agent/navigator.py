@@ -340,7 +340,7 @@ class RouteDriver:
         if act not in ("drop", "jump", "gapjump"):
             nav.block(ahead, 20.0, ttl=20.0)
             self.replan = True
-        self.game.events.add("instinct", f"move: stopped before {what} ahead, finding another way")
+        self.game.events.add("intent", f"move: stopped before {what} ahead, finding another way")
         return False
 
     def _stuck(self, brain, it, ctx, nav, travel, act) -> Out | None:
@@ -364,7 +364,7 @@ class RouteDriver:
             return Out()
         if self.tries == 1 and not self.game.fighting():
             self.busy_until = now + 0.8
-            self.game.events.add("instinct", "move: stuck, jumping")
+            self.game.events.add("intent", "move: stuck, jumping")
             return Out(travel=travel, jump="crouch")
         # stuck again at the same spot: the obstacle is wider than we thought
         radius = 22.0 + (14.0 * (self.tries - 2) if near_last else 0.0)
@@ -372,7 +372,7 @@ class RouteDriver:
                  pose.feet[1] + math.sin(math.radians(travel)) * (16 + radius), pose.feet[2])
         nav.block(ahead, radius, ttl=25.0)
         self.replan = True
-        self.game.events.add("instinct", "move: stuck, marked the obstacle and took another way")
+        self.game.events.add("intent", "move: stuck, marked the obstacle and took another way")
 
     def _jump(self, brain, ctx, feet, wp) -> Out | None:
         src, dst = wp.get("from") or feet, wp["p"]
@@ -400,7 +400,7 @@ class RouteDriver:
             return False   # went somewhere else entirely
         nav.block(((src[0] + dst[0]) / 2, (src[1] + dst[1]) / 2, dst[2]), 24.0, ttl=60.0)
         self.replan = True
-        self.game.events.add("instinct", f"move: the jump up there didn't make it (needs {up:.0f} units): "
+        self.game.events.add("intent", f"move: the jump up there didn't make it (needs {up:.0f} units): "
                                          "too high from here, going another way")
         return True
 
@@ -426,7 +426,7 @@ class RouteDriver:
         if tries >= 3:
             nav.set_door(door, "locked")
             self.replan = True
-            self.game.events.add("instinct", "move: a door didn't open (locked, or a button opens it); going around")
+            self.game.events.add("intent", "move: a door didn't open (locked, or a button opens it); going around")
             return Out()
         self.door_tries[door] = tries + 1
         self.door_wait[door] = ctx.now
@@ -434,14 +434,14 @@ class RouteDriver:
         if view is not None and abs(wrap(heading(feet, center) - view)) < 25 and abs(ctx.game.input.pitch) < 30:
             # walking up to it and it's in front: E on the way, like a player, no stop to aim
             if tries == 0:
-                self.game.events.add("instinct", "move: opening a door (E)")
+                self.game.events.add("intent", "move: opening a door (E)")
             return Out(travel=heading(feet, wp["p"]), taps=("e",))
         # off to the side: a moment of the eyes even if the model is looking somewhere
         self.door_intent = brain.add("use", T.GAZE | T.HANDS, P.MODEL + 1, f"route{it.id}",
                                      {"point": tuple(center), "dz": 40.0}, why="open the door",
                                      supersede=False, ttl=1.2)
         if tries == 0:
-            self.game.events.add("instinct", "move: opening a door (E)")
+            self.game.events.add("intent", "move: opening a door (E)")
         return Out()
 
     def _ladder(self, brain, ctx, feet, wp) -> Out:

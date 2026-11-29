@@ -61,7 +61,8 @@ class Config:
 class Event:
     id: int
     t: float
-    kind: str      # action | sound | heard | said | instinct | hit | status | system | note
+    kind: str      # action | sound | heard | said | chat | game | hit | status | system | note |
+                   # instinct (the shoot-back reflex) | intent (what the legs and hands ran into)
     text: str
     data: dict = field(default_factory=dict)
 
@@ -556,7 +557,7 @@ class Game:
 
     def note_blocked(self, what: str) -> None:
         self.blocked = (time.monotonic(), what)
-        self.events.add("instinct", what)
+        self.events.add("intent", what)
 
     def pose_tuple(self):
         p = self.pose.current(1.0) if self.pose is not None else None

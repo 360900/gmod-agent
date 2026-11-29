@@ -1,7 +1,8 @@
 """The planner: Claude (Sonnet by default) thinks about the round and does all the talking.
 
 It never touches the controls and never decides what happens in the next second (that is the
-actor's job). About once every few seconds, and soon after anything happens, it gets the newest
+actor's job). Soon after anything happens (someone talks, a body is found, a hit, a shot of ours),
+and every 12 seconds otherwise, it gets the newest
 marked frame, what happened since its last turn (chat, voice chat with who said it, bodies found
 from the console, hits, loud sounds, whom the body shot), the people the body has seen with their
 names, what the actor reported and its own notes, and answers:
@@ -34,8 +35,9 @@ from .winutil import data_dir, state_dir
 log = logging.getLogger(__name__)
 
 KNOWLEDGE = Path(__file__).resolve().parent / "knowledge"
-MIN_GAP, IDLE_GAP = 1.0, 3.0      # at most one call a second; one every 3 s when nothing happens
+MIN_GAP, IDLE_GAP = 1.0, 12.0     # at most one call a second, as soon as something happens; else one every 12 s
 EVENT_KINDS = {"chat", "game", "status", "heard", "said", "hit", "instinct", "action"}
+QUIET = {"said", "sound"}         # told on the next turn, but no reason for one: our own voice, noises
 SCHEMA = {"type": "object", "properties": {"notes": {"type": "string"}, "goal": {"type": "string"},
           "say": {"type": "string"}}, "required": ["notes", "goal", "say"], "additionalProperties": False}
 TIMEOUT = 90.0
@@ -184,10 +186,10 @@ class Planner:
         fails = 0
         while not self._stop:
             time.sleep(0.2)
-            if not g.playing() or g.actor.image is None:
-                continue
+            if not g.playing() or g.actor.image is None or g.body.dead:
+                continue      # dead: nothing to steer and nothing to say; the events wait for the next life
             new = [e for e in g.events.since(cursor) if e.kind in EVENT_KINDS or g.loud(e)]
-            if time.monotonic() - last < (MIN_GAP if new else IDLE_GAP):
+            if not self.due(new, time.monotonic() - last):
                 continue
             upto = g.events.next_id - 1
             last = time.monotonic()
@@ -203,6 +205,11 @@ class Planner:
             if fails:
                 g.events.add("system", "The planner answers again")
             fails, cursor = 0, upto
+
+    @staticmethod
+    def due(new, waited: float) -> bool:
+        """Time for a turn: a moment after something happened, else on the slow beat."""
+        return waited >= (MIN_GAP if any(e.kind not in QUIET for e in new) else IDLE_GAP)
 
     def turn(self, events, logf=None) -> None:
         """One call: the newest picture and what happened go in; the GOAL, a voice line and the

@@ -667,7 +667,7 @@ class Jump:
         if rise < -18:
             brain.finish(it, f"done: {what}, came down {-rise:.0f} units")   # off a ledge: not "too high"
         elif legs is not None and rise < 10 and moved < 24:
-            ctx.game.events.add("instinct", f"{what} didn't get over (rose {max(rise, 0):.0f} units, moved {moved:.0f}): "
+            ctx.game.events.add("intent", f"{what} didn't get over (rose {max(rise, 0):.0f} units, moved {moved:.0f}): "
                                             "too high. Go around, take a ladder, or stack a prop to climb on")
             brain.finish(it, "failed: too high to get over")
         else:

@@ -353,6 +353,14 @@ class PlannerTest(unittest.TestCase):
         p.turn([])
         self.assertEqual(g.actor.goal, "Find a gun.")
 
+    def test_a_turn_follows_what_happens_and_idles_slowly(self):
+        g = make_game()
+        due = g.planner.due
+        self.assertFalse(due([], 5))                                        # nothing new: the slow beat
+        self.assertTrue(due([], planner_mod.IDLE_GAP))
+        self.assertTrue(due([g.events.add("chat", "Ann: kos bob")], 1.5))   # someone spoke: at once
+        self.assertFalse(due([g.events.add("said", "hello"), g.events.add("sound", "shot", label="gunshot")], 5))
+
     def test_same_keeps_the_goal_and_the_notes_and_renews_the_goal(self):
         g = make_game()
         p = g.planner
