@@ -56,6 +56,11 @@ Runs on **Windows** and **Linux**.
   it to cover at once, and every change wakes the pilot. It needs
   [llama.cpp](https://github.com/ggml-org/llama.cpp) with a GPU; the daemon starts
   `llama serve` with Qwen3.5-2B (about 2 GB of VRAM, downloaded on first use) by itself.
+- **Local pilot** (`play --duo --pilot-model local`): no model pilot. The scout's model gives
+  the orders about four times a second, choosing a behaviour (stay with the group, search
+  bodies, explore, hunt a target, take cover, hold), and the body carries it out on its own
+  through the brain. The strategist still plans the round, and shooting follows the same
+  rules.
 
 ---
 
@@ -141,6 +146,7 @@ Then let a model play, in a second terminal:
 
 ```powershell
 .venv\Scripts\gmod-agent play --duo      # strategist (Opus) + pilot (Sonnet) + voice (Sonnet)
+.venv\Scripts\gmod-agent play --duo --pilot-model local   # the local model gives the orders (needs the scout)
 .venv\Scripts\gmod-agent play            # one model (Claude Code)
 .venv\Scripts\gmod-agent play --model haiku
 .venv\Scripts\gmod-agent play --client opencode --model <provider/model>
@@ -246,7 +252,7 @@ sound files, which helps on servers with custom weapons.
 | `gmod_agent/conlog.py`, `evidence.py` | console log (position, map, chat, role) and round evidence |
 | `gmod_agent/body.py`, `track.py`, `nav.py` | HUD, hits and deaths; the person detector; depth steering |
 | `gmod_agent/depth.py`, `view.py` | depth in metres, frames for the model |
-| `gmod_agent/scout.py` | the scout: fast callouts from a small local vision model |
+| `gmod_agent/scout.py`, `localpilot.py`, `behave.py` | the scout and the local pilot (a small local vision model), and the behaviours it orders |
 | `gmod_agent/audio*.py`, `speech.py`, `rvc*.py` | hearing, speech in and out, voice conversion |
 | `gmod_agent/capture*`, `inputdev*`, `focus*` | screen capture, virtual input, focus guard per platform |
 | `gmod_agent/runner.py` | `gmod-agent play`: runs the agents round after round |
