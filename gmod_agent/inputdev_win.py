@@ -199,10 +199,27 @@ class VirtualInput:
                 return
             _send(self._event(code, True))
 
+    FKEYS = frozenset(range(0x70, 0x88))   # VK_F1..VK_F24
+
     def tap(self, code: int, hold: float = 0.03) -> None:
+        if code in self.FKEYS:          # Ctrl/Alt/Win + F-keys are desktop shortcuts, never the game's
+            self.tap_alone(code, hold)
+            return
         self.press(code)
         time.sleep(hold)
         self.release(code)
+
+    MODIFIERS = frozenset({0xA2, 0xA3, 0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C})   # ctrl, shift, alt, win
+
+    def tap_alone(self, code: int, hold: float = 0.015) -> bool:
+        """Tap a key only while no modifier is down (Ctrl+F9 isn't the game's F9). False when skipped."""
+        with self._lock:
+            if (self.held | self.protected) & self.MODIFIERS:
+                return False
+            self.press(code)
+            time.sleep(hold)
+            self.release(code)
+            return True
 
     def release_all(self, protected: bool = False) -> None:
         """Release every held key; protected ones (push-to-talk) only with protected=True."""

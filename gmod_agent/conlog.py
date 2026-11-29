@@ -158,8 +158,9 @@ class ConsoleLog:
                     continue
                 if slow and self.answers == 0 and self.pings > 40:
                     continue   # never answered: stop pressing keys for nothing
-                g.input.tap(g.input.code("f9"), 0.015)
-                self.pings += 1
+                # never with a modifier down: Ctrl+F9 etc. are desktop shortcuts (KDE's overview)
+                if g.input.tap_alone(g.input.code("f9"), 0.015):
+                    self.pings += 1
             except Exception:
                 log.debug("getpos ping", exc_info=True)
 

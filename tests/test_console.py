@@ -164,3 +164,25 @@ class WaitForAnyTest(unittest.TestCase):
         self.assertTrue({"intent", "note", "hit", "heard", "instinct", "sound"} <= kinds)
         self.assertEqual(wait_kinds("voice"), ({"heard", "callout"}, None))
         self.assertEqual(wait_kinds("gun|explosion"), ({"sound"}, "gun|explosion"))
+
+
+class BareTapTest(unittest.TestCase):
+    def test_f9_is_never_tapped_with_a_modifier_down(self):
+        from evdev import ecodes as e
+
+        from gmod_agent.inputdev import VirtualInput
+
+        vi = VirtualInput.__new__(VirtualInput)
+        import threading
+
+        vi._lock = threading.RLock()
+        vi.held, vi.protected = set(), set()
+        pressed = []
+        vi.press = lambda c, protected=False: pressed.append(c)
+        vi.release = lambda c, protected=False: None
+        vi.held.add(e.KEY_LEFTCTRL)                     # crouching
+        self.assertFalse(vi.tap_alone(e.KEY_F9, 0))     # Ctrl+F9 would open KDE's window overview
+        self.assertEqual(pressed, [])
+        vi.held.clear()
+        self.assertTrue(vi.tap_alone(e.KEY_F9, 0))
+        self.assertEqual(pressed, [e.KEY_F9])

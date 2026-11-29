@@ -110,10 +110,30 @@ class VirtualInput:
             dev.write(e.EV_KEY, code, 0)
             dev.syn()
 
+    FKEYS = frozenset(getattr(e, f"KEY_F{i}") for i in range(1, 25))
+
     def tap(self, code: int, hold: float = 0.03) -> None:
+        if code in self.FKEYS:          # Ctrl/Alt/Meta + F-keys are desktop shortcuts, never the game's
+            self.tap_alone(code, hold)
+            return
         self.press(code)
         time.sleep(hold)
         self.release(code)
+
+    MODIFIERS = frozenset({e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL, e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT, e.KEY_LEFTALT,
+                           e.KEY_RIGHTALT, e.KEY_LEFTMETA, e.KEY_RIGHTMETA})
+
+    def tap_alone(self, code: int, hold: float = 0.015) -> bool:
+        """Tap a key only while no modifier is down, and keep every other key change out until
+        it's up: a bare F9 is the game's bind, Ctrl+F9 the desktop's (KDE's window overview).
+        False when skipped."""
+        with self._lock:
+            if (self.held | self.protected) & self.MODIFIERS:
+                return False
+            self.press(code)
+            time.sleep(hold)
+            self.release(code)
+            return True
 
     def release_all(self, protected: bool = False) -> None:
         """Release every held key; protected ones (push-to-talk) only with protected=True, the
