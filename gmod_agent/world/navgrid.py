@@ -478,8 +478,9 @@ def door_usable(g: B.MapGeometry, ei: int, drivers: dict) -> str:
     return "locked"
 
 
-def build(g: B.MapGeometry, progress=None) -> NavGrid:
-    """The walkable grid of a map. progress(fraction) is called during the slow stages."""
+def build(g: B.MapGeometry, progress=None, stood=()) -> NavGrid:
+    """The walkable grid of a map. progress(fraction) is called during the slow stages. `stood`:
+    places (feet) the body has stood on; the floor there is in the grid whatever else says."""
     T0 = time.perf_counter()
     tm: dict[str, float] = {}
     b = g.bsp
@@ -806,6 +807,8 @@ def build(g: B.MapGeometry, progress=None) -> NavGrid:
     t = time.perf_counter()
     seeds = [n for n in (nearest_node(p, 48, 64, 32) for p in g.spawn_points()) if n >= 0]
     G.spawns = np.array(seeds, np.int64)
+    # where the body has stood is reachable, whatever the doors and lifts on the way there look like
+    seeds += [n for n in (nearest_node(p, 48, 64, 32) for p in stood) if n >= 0]
     # rooms behind doors a player can't open (button, traitor, locked) stay out of the mesh
     shut = np.array([ei for ei, d in G.doors.items() if d["usable"] not in PASSABLE_DOORS] or [-2])
     okn = ((G.flags & BLOCKING) == 0) & ~np.isin(G.door, shut)
@@ -816,7 +819,7 @@ def build(g: B.MapGeometry, progress=None) -> NavGrid:
     for a, b_ in zip(comp[ls[lok]].tolist(), comp[ld[lok]].tolist()):
         if a != b_:
             out.setdefault(a, set()).add(b_)
-    reached = set(comp[G.spawns].tolist())
+    reached = set(comp[np.array(seeds, np.int64)].tolist()) if seeds else set()
     todo = list(reached)
     while todo:
         for c1 in out.get(todo.pop(), ()):

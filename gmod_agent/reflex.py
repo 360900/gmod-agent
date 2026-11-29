@@ -202,6 +202,8 @@ class Reflexes:
         legs = g.brain.winners.get(T.LEGS)
         if legs is not None and legs.kind == "move" or legs is not None and legs.owner == "survival":
             return   # a route probes its own way; survival is already acting
+        if nav.locate(pose.feet) is None:
+            return   # floor the mesh lacks: the map has nothing to say about the steps from here
         keys = tuple(sorted(k for k in ("w", "a", "s", "d") if g.input.code(k) in g.input.held))
         view = g.pose.world_yaw()
         rel = MOVE_ANGLE.get(keys)

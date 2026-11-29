@@ -98,9 +98,11 @@ class MapNav:
     @classmethod
     def load(cls, name: str, progress: Progress | None = None, *, fs: GameFS | None = None,
              catalog: MapCatalog | None = None, cache: Path | None = None, use_cache: bool = True,
-             geometry: B.MapGeometry | None = None) -> MapNav:
+             geometry: B.MapGeometry | None = None, stood: list | None = None) -> MapNav:
         """Build or load the nav data of a map (a name, .bsp or .gma path). progress(text) gets
-        short human-readable updates. `cache` overrides the cache directory."""
+        short human-readable updates. `cache` overrides the cache directory. `stood`: places
+        (feet) the body has stood on, whose floor is in the mesh whatever the plan says of the
+        way there; by default the ones learned on this map before (see learn)."""
         say = progress or (lambda s: None)
         t0 = time.perf_counter()
         if geometry is None:
@@ -109,7 +111,10 @@ class MapNav:
             geometry = B.MapGeometry.load(name, fs=fs, catalog=catalog)
         g = geometry
         t_geom = time.perf_counter() - t0
-        f = Path(cache or cache_dir("nav")) / f"{cache_key(g)}.npz"
+        if stood is None:
+            stood = read_stood(g)
+        tag = "-s" + hashlib.sha1(json.dumps(stood).encode()).hexdigest()[:8] if stood else ""
+        f = Path(cache or cache_dir("nav")) / f"{cache_key(g)}{tag}.npz"
         G = V = None
         how = "built"
         if use_cache and f.exists():
@@ -121,7 +126,7 @@ class MapNav:
                 log.warning("nav cache %s unreadable, rebuilding: %s", f, exc)
                 G = V = None
         if G is None:
-            G = NG.build(g, progress=lambda x: say(f"building walkable grid {x * 100:.0f}%"))
+            G = NG.build(g, progress=lambda x: say(f"building walkable grid {x * 100:.0f}%"), stood=stood)
             say("building sight voxels")
             V = NV.VisGrid.build(g, G)
             if use_cache:
@@ -132,6 +137,7 @@ class MapNav:
         say("cutting areas")
         t1 = time.perf_counter()
         self = cls(g, G, V)
+        self.stood, self._cache = [list(p) for p in stood], cache
         self.load_info = {"how": how, "geometry_s": t_geom, "mesh_s": time.perf_counter() - t1,
                           "total_s": time.perf_counter() - t0, "cache_file": str(f)}
         say(f"{g.name} ready ({how}, {self.load_info['total_s']:.1f} s)")
@@ -198,6 +204,20 @@ class MapNav:
             if all(a * x + b_ * y + c * z - d <= 0 for a, b_, c, d in self._brush_planes[bi]):
                 return False
         return True
+
+    def learn(self, feet) -> MapNav | None:
+        """The body stands on floor this mesh lacks (a part no spawn reaches on the plan: a gate
+        it takes for a wall, a lift): the mesh built again with that floor in it, and the place
+        kept for the next time this map loads; None when there is no floor to add there."""
+        stood = self.stood + [[round(float(v), 1) for v in feet[:3]]]
+        new = MapNav.load(self.g.name, geometry=self.g, stood=stood, cache=self._cache)
+        if new.G.N <= self.G.N:
+            return None
+        try:
+            stood_file(self.g).write_text(json.dumps(stood))
+        except OSError as exc:
+            log.warning("could not keep what was learned of %s: %s", self.g.name, exc)
+        return new
 
     def locate(self, feet) -> Loc | None:
         """The grid node under a feet position (12 us), or None off the mesh."""
@@ -534,6 +554,17 @@ def _suffix(k: int) -> str:
 
 # ----------------------------------------------------------------------------------------------
 # cache files: numpy arrays plus a JSON document, no pickle
+
+def stood_file(g: B.MapGeometry) -> Path:
+    return cache_dir("stood") / f"{g.name}-{g.sha1[:16]}.json"
+
+
+def read_stood(g: B.MapGeometry) -> list:
+    try:
+        return json.loads(stood_file(g).read_text())
+    except (OSError, ValueError):
+        return []
+
 
 def cache_key(g: B.MapGeometry) -> str:
     size = g.source.size if g.source else len(g.bsp.data)

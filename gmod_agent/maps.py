@@ -43,6 +43,8 @@ class MapManager:
         self._last_try = 0.0
         self._tried_with = 0
         self.named = False        # the console named the current map (not a guess from positions)
+        self._off_since = 0.0     # standing off the mesh since then
+        self._tried: list = []    # places it stood off the mesh that were tried to learn
 
     # status -------------------------------------------------------------------------------------
     def text(self) -> str:
@@ -124,12 +126,40 @@ class MapManager:
         if nav.fits(pose.eye):
             self._misfits = 0
             self._rejected.clear()
+            self._check_floor(nav, pose)
             return
         self._misfits += 1
         # a map the console named takes much more to overrule (it can be stale only after a game
         # restart, and then position after position lands in solid rock)
         if self._misfits >= MISFIT_LIMIT * (3 if self.named else 1):
             self.forget("positions don't fit the map")
+
+    def _check_floor(self, nav, pose) -> None:
+        """Standing still on floor the mesh lacks: the body being there is the proof that it is
+        reached. The mesh is built again with it (a second or two, in the background)."""
+        now = time.monotonic()
+        if nav.locate(pose.feet) is not None or abs(pose.vel[2]) > 20 or self._busy.locked():
+            self._off_since = 0.0
+            return
+        self._off_since = self._off_since or now
+        if now - self._off_since < 1.0 or any(math.dist(pose.feet, p) < 64 for p in self._tried):
+            return
+        self._tried.append(tuple(pose.feet))
+        name = self.name
+
+        def run():
+            with self._busy:
+                try:
+                    new = nav.learn(pose.feet)
+                except Exception:
+                    log.exception("map learn")
+                    return
+                if new is not None and self.nav is nav and self.name == name:
+                    self.nav = new
+                    self.game.events.add("system", f"Map {name}: learned the floor here "
+                                                   f"({nav.G.N} -> {new.G.N} spots to stand on)")
+
+        threading.Thread(target=run, daemon=True, name="map-learn").start()
 
     # identification and loading --------------------------------------------------------------------
     def _identify(self) -> None:

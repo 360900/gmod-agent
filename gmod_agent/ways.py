@@ -71,12 +71,15 @@ def side(bearing: float) -> str:
 class Ways:
     def __init__(self, game):
         self.game = game
-        self.visited: dict[int, float] = {}     # region -> when the body was last in it, this round
+        self.trail: list[tuple] = []            # where the body has been this round, a point per place
+        self.visited: set[int] = set()          # the regions of the trail (on the mesh as it is now)
         self.letters: dict[int, str] = {}       # region -> the letter its way keeps while it is offered
         self.failed: dict[int, float] = {}      # region -> when a walk there failed
+        self._nav = None                        # the mesh these region numbers belong to
 
     def reset(self) -> None:
         """A new round: nowhere has been looked at yet."""
+        self.trail.clear()
         self.visited.clear()
 
     def look(self, frame, frame_t: float) -> list[Way]:
@@ -89,7 +92,12 @@ class Ways:
             self.letters = {}
             return []
         now = time.monotonic()
-        self.visited[here] = now
+        if nav is not self._nav:     # the mesh grew (or another map): its regions are numbered anew
+            self._nav, self.letters, self.failed = nav, {}, {}
+            self.visited = {nav.region_of(p) for p in self.trail}
+        if here not in self.visited:
+            self.visited.add(here)
+            self.trail.append(tuple(pose.feet))
         regions, feet = nav.regions(), pose.feet
         found, seen, queue = [], {here}, [(n, 1) for n in regions[here]["neighbours"]]
         while queue:

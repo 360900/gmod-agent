@@ -50,6 +50,9 @@ class FakeNav:
         self.blocks = []
         self.doors = {}
 
+    def locate(self, feet):
+        return True          # every place of this map is on its mesh
+
     def _free(self, x, y):
         if self.honest and in_lava(x, y, 32):
             return False
@@ -314,6 +317,15 @@ class ReflexTest(World):
         self.step(g, 1 / 30)
         self.assertTrue(self.held(g, "s") and not self.held(g, "w"))
         self.assertTrue(any("walking into a hurt zone" in e.text for e in g.events.since(0)))
+
+    def test_on_floor_the_mesh_lacks_the_map_has_nothing_to_say(self):
+        g = self.game(start=(280.0, 0.0, 0.0))
+        g.maps.nav.locate = lambda feet: None
+        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w"], "timed": True}, ttl=1.5)
+        self.step(g, 1 / 30)
+        g.reflexes.on_pose(g.pose.current())
+        self.step(g, 1 / 30)
+        self.assertTrue(self.held(g, "w") and not self.held(g, "s"))
 
     def test_standing_in_lava_is_news_for_the_actor_not_a_walk(self):
         g = self.game(start=(320.0, 0.0, 0.0))

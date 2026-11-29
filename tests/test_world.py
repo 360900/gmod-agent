@@ -183,6 +183,24 @@ class SyntheticWorldTest(unittest.TestCase):
         self.assertGreaterEqual(gaps[0]["p"][0], TRENCH_X[1] - 8)
         self.assertTrue(all(w["p"][2] > -100 for w in wps))
 
+    def test_floor_the_body_stands_on_is_learned_and_kept(self):
+        from gmod_agent.world import mapnav
+
+        closet = (1950, 980, 0)                      # behind the traitor door: not on the mesh
+        self.assertIsNone(self.nav.locate(closet))
+        kept = self.dir / "stood.json"
+        old, mapnav.stood_file = mapnav.stood_file, lambda g: kept
+        try:
+            self.assertIsNone(self.nav.learn((100, 100, 4000)))      # nothing to stand on up there
+            self.assertFalse(kept.exists())
+            grown = self.nav.learn(closet)           # the body got in (someone opened it): now it is
+            self.assertIsNotNone(grown.locate(closet))
+            self.assertGreater(grown.G.N, self.nav.G.N)
+            again = MapNav.load(str(self.bsp), cache=self.dir / "nav")      # and it stays known
+            self.assertIsNotNone(again.locate(closet))
+        finally:
+            mapnav.stood_file = old
+
     def test_traitor_door_and_closet_hidden(self):
         tdoor = self.ent("func_door", targetname="tdoor")
         self.assertEqual(self.nav.doors()[tdoor]["usable"], "locked")
