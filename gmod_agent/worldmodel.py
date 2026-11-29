@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 
 PERSON_H = 72.0          # Source player height, units
 MATCH_SPEED = 400.0      # u/s a player can plausibly have moved between sightings (+ margin)
+RECALL_S = 3.0           # out of sight longer than this, a detection nearby is not taken for them
 FORGET_PLAYER_S = 60.0   # unseen players drop out of the picture after this
 
 
@@ -177,8 +178,14 @@ class WorldModel:
 
         for other in list(self.entities.values()):
             if other is not e and other.name and same_player(other.name, name):
-                e.notes = other.notes + e.notes
-                del self.entities[other.id]
+                # they keep the id everything already knows them by (the actor's number, a lock on them)
+                other.pos, other.box, other.box_t, other.seen = e.pos, e.box, e.box_t, e.seen
+                other.yaw_total_at_box, other.pitch_at_box = e.yaw_total_at_box, e.pitch_at_box
+                other.notes += [n for n in e.notes if n not in other.notes]
+                del self.entities[e.id]
+                if self.crosshair == e.id:
+                    self.crosshair = other.id
+                return
         e.name = name
 
     def _place(self, b, W: int, H: int, pose) -> tuple[float, float, float] | None:
@@ -207,21 +214,22 @@ class WorldModel:
         return (x + math.cos(yaw) * dist, y + math.sin(yaw) * dist, pose.feet[2])
 
     def _match(self, b, pos, frame_t: float, taken: set[str]) -> Entity | None:
-        best, best_d = None, 1e18
+        """The known player a detection is: where they could have walked to since they were seen
+        (for a few seconds: after that it could be anybody, and the name read anew tells), or,
+        a moment later, about where they were on the screen (the position can be off, the picture
+        is not)."""
+        best, best_d = None, 1.0
         for e in self.entities.values():
             if e.id in taken:
                 continue
             dt = max(0.05, frame_t - e.box_t)
-            if pos is not None and e.pos is not None:
-                limit = MATCH_SPEED * dt + 48
-                d = math.dist(pos[:2], e.pos[:2])
-            elif e.box is not None and dt < 0.5:
-                # no positions: screen continuity only, for a moment
-                limit = 0.9 * max(b[3] - b[1], e.box[3] - e.box[1])
-                d = math.hypot((b[0] + b[2] - e.box[0] - e.box[2]) / 2, (b[1] + b[3] - e.box[1] - e.box[3]) / 2)
-            else:
-                continue
-            if d < limit and d < best_d:
+            d = 1e9
+            if pos is not None and e.pos is not None and dt < RECALL_S:
+                d = math.dist(pos[:2], e.pos[:2]) / (MATCH_SPEED * dt + 48)
+            if e.box is not None and dt < 0.5:
+                off = math.hypot((b[0] + b[2] - e.box[0] - e.box[2]) / 2, (b[1] + b[3] - e.box[1] - e.box[3]) / 2)
+                d = min(d, off / (0.9 * max(b[3] - b[1], e.box[3] - e.box[1])))
+            if d < best_d:
                 best, best_d = e, d
         return best
 

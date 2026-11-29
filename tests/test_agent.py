@@ -459,6 +459,35 @@ class PlannerTest(unittest.TestCase):
         self.assertIn("Server rules", text)
 
 
+class WhoIsWhoTest(unittest.TestCase):
+    def seen(self, g, boxes, t, name=""):
+        g.world.observe_people(boxes, t, (2560, 1440), name)
+        return {e.id: e for e in g.world.players()}
+
+    def test_a_detection_is_the_player_who_was_there_a_moment_ago(self):
+        g = make_game()
+        t = time.monotonic()
+        first = self.seen(g, [(1000, 400, 1100, 800, 0.9)], t)
+        again = self.seen(g, [(1040, 410, 1140, 810, 0.9)], t + 0.2)          # about there on the screen
+        self.assertEqual(list(again), list(first))
+        later = self.seen(g, [(1040, 410, 1140, 810, 0.9)], t + 10)           # ten seconds on: it could be anybody
+        self.assertEqual(len(later), 2)
+
+    def test_a_name_read_again_keeps_the_identity_everything_refers_to(self):
+        g = make_game()
+        t = time.monotonic()
+        at = (1230, 500, 1330, 900, 0.9)                                      # under the crosshair
+        for k in range(2):
+            self.seen(g, [at], t + 0.1 * k, "Bob")
+        (bob,) = g.world.players()
+        bob.notes.append("shot at me")
+        for k in range(2):                                                    # gone for a while, back as a stranger...
+            self.seen(g, [at], t + 20 + 0.1 * k, "Bob")                       # ...until the name is read again
+        (same,) = g.world.players()
+        self.assertEqual((same.id, same.name, same.notes, g.world.crosshair), (bob.id, "Bob", ["shot at me"], bob.id))
+        self.assertAlmostEqual(same.box_t, t + 20.1)
+
+
 class SoundsTest(unittest.TestCase):
     def test_a_voice_is_not_a_scream(self):
         from gmod_agent.audio import SoundEvent
