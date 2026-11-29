@@ -13,10 +13,9 @@ captured frame and keeps our own bookkeeping honest:
 - position: exact, so the navigator can plan on the map, stuck detection is "the position
   doesn't change", and falls, water and hazards are known by where we are.
 
-Reading: with glyph templates learned from captures (showpos.py, ~1 ms a frame) when they
-exist, else with the general text reader (showpos.OcrShowpos, ~25 ms a reading, so about 15
-readings a second), which needs no calibration. Between readings the position is extrapolated
-from the velocity.
+Reading: the console's getpos (conlog.py) when the game logs its console; else the screen, with
+the general text reader (showpos.OcrShowpos, ~25 ms a reading). Between readings the position
+is extrapolated from the velocity.
 
 Conventions (Source): units are inches, z up, yaw in degrees counter-clockwise from +x, pitch
 positive DOWN. The daemon's input.pitch is positive up; it's converted here.
@@ -70,8 +69,7 @@ class PoseTracker:
 
     def __init__(self, game):
         self.game = game
-        self.reader = showpos.ShowposTracker() if showpos.font_available() else None
-        self.mode = "templates" if self.reader is not None else "text reader"
+        self.reader = None                     # the screen reader, made when the console has no position for us
         self.pose: Pose | None = None
         self.yaw_offset: float | None = None   # world yaw = offset - yaw_total
         self._offset_cand: tuple[float, int] | None = None
@@ -79,10 +77,6 @@ class PoseTracker:
         self.seen_text = 0.0                   # last time any showpos field was readable
         self.reads = self.fails = 0
         self.listeners: list = []              # called with each new Pose (map id, world model)
-
-    @property
-    def available(self) -> bool:
-        return self.reader is not None
 
     def start(self) -> None:
         threading.Thread(target=self._loop, daemon=True, name="pose").start()
