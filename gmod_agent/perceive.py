@@ -152,8 +152,6 @@ class Perception:
         world = self.game.world
         world.observe_people(boxes, frame_t, (W, H), name)
         self._identity(world, boxes, mask, W, H)
-        while world.renamed:
-            self.game.name_changed(*world.renamed.pop())
         if whole:     # the detector just saw them: show each player we follow to their follower anew
             seen = {e.id: e for e in self._focus() if e.box_t == frame_t}
             arr = np.asarray(frame) if seen else None

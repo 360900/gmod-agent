@@ -48,7 +48,6 @@ class Entity:
     notes: list[str] = field(default_factory=list)
     name_t: float = 0.0                     # when the name was last read off the screen (or announced)
     name_votes: tuple[str, int] = ("", 0)   # a reading that has to repeat before it becomes the name
-    alone: bool = True                      # nobody else stood close while that reading repeated
 
     def __post_init__(self):
         if self.name and not self.name_t:
@@ -71,7 +70,6 @@ class WorldModel:
         self.crosshair_t = 0.0
         self.crosshair_name = ""                 # what the game prints there
         self.crowded = False                     # someone else stands right at the player under the crosshair
-        self.renamed: list[tuple[Entity, str]] = []   # players whose printed name changed (and their old one), to tell
 
     # lookups --------------------------------------------------------------------------------
     def get(self, ref: str | None) -> Entity | None:
@@ -173,18 +171,15 @@ class WorldModel:
     def _name_reading(self, e: Entity, read: str) -> None:
         """A name read under the crosshair over this player's box. It becomes their name once two
         readings in a row agree. Another name over a player who has one means another person at
-        first (the trigger's guard compares the two). When it stays: it is whoever is known by
-        that name; or, nobody else having been near, this player under a new name (names change,
-        with or without the game announcing it), or someone exactly in their place: either way
-        that body is the new name now, and nothing noted under the old one goes with it; or, in
-        a crowd, a player of their own."""
+        first (the trigger's guard compares the two); when it stays, someone else stands there:
+        whoever is known by that name, or a player of their own. (A player who took a new name
+        is told by the game, see rename; unannounced, the old name runs out, see NAME_S.)"""
         from .ocr import same_player
 
         last, n = e.name_votes
         same = bool(last) and same_player(read, last)
         n = n + 1 if same else 1
         e.name_votes = (read, n)
-        e.alone = (e.alone if same else True) and not self.crowded
         if n < 2:
             return
         if not e.name:
@@ -194,10 +189,6 @@ class WorldModel:
             e.name_t = time.monotonic()      # still them: the name lives on
             return
         if n < 4:
-            return
-        if e.alone and not any(o is not e and o.name and same_player(read, o.name) for o in self.entities.values()):
-            self.renamed.append((e, e.name))
-            e.name, e.name_t, e.notes, e.name_votes = read, time.monotonic(), [], ("", 0)
             return
         # someone else has stood there for several frames: split them off (to the one known by that
         # name, unless that one stands elsewhere in this very frame: then two share a name)
