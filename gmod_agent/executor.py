@@ -13,8 +13,10 @@ and drops, a trigger that fires only while that very person is under the crossha
 - go to a person or spot: a route on the map (navigator.py), else straight toward it.
 - go forward / back / left / right: those keys until the next answer (with a short lifetime, so
   the legs stop if the actor stops answering).
-- shoot a person: aim at them and pull the trigger for a moment; renewed by every answer that says
-  so, and held back by the guard whenever someone else is under the crosshair.
+- shoot a person: the eyes go to them at once; the trigger starts when the next answer names them
+  too (a single look can be wrong, and this is someone's life), pulls for a moment, is renewed by
+  every answer that says so, and is held back by the guard whenever someone else is under the
+  crosshair.
 - keys: tapped, the same key at most once a second; `use` that comes with a look target waits
   until the eyes are on it; a click only while a menu has the mouse (in play it would fire the gun).
 """
@@ -52,6 +54,7 @@ class Executor:
         self.gaze: tuple | None = None
         self.fire: tuple | None = None
         self.stance = None
+        self.asked: str | None = None        # whom the answer before this one wanted shot
         self.tapped: dict[str, float] = {}
 
     # helpers -----------------------------------------------------------------------------
@@ -188,16 +191,17 @@ class Executor:
         return it
 
     def _trigger(self, a, ids, brain) -> None:
-        who = a["shoot"]
-        if who not in ids:
+        who = ids.get(a["shoot"])
+        asked, self.asked = self.asked, who
+        if who is None:
             return                            # the last one runs out by itself (one flickering answer won't stop it)
-        what = ("fire", ids[who])
-        if not self._keep(self.fire, what, SHOOT_TTL):
-            it = brain.add("fire", T.TRIGGER, P.COMBAT, OWNER, {"entity": ids[who], "ref": ids[who]},
-                           {"every": 0.0, "timed": True}, ttl=SHOOT_TTL, guard=fire_guard, why=f"shoot {who}",
-                           on_end=self._stopped)
-            self.fire = (what, it)
-            self.game.events.add("action", f"started shooting at {self._name(ids[who])}")
+        what = ("fire", who)
+        if self._keep(self.fire, what, SHOOT_TTL) or asked != who:
+            return                            # a single look can be wrong: the next one has to say it too
+        it = brain.add("fire", T.TRIGGER, P.COMBAT, OWNER, {"entity": who, "ref": who}, {"every": 0.0, "timed": True},
+                       ttl=SHOOT_TTL, guard=fire_guard, why=f"shoot {a['shoot']}", on_end=self._stopped)
+        self.fire = (what, it)
+        self.game.events.add("action", f"started shooting at {self._name(who)}")
 
     def _name(self, eid: str) -> str:
         e = self.game.world.get(eid)

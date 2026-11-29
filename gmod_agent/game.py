@@ -490,6 +490,11 @@ class Game:
         """Firing, or a fire intent is waiting for its target: no crouch-jumping (server rule)."""
         return self.brain.firing or any(i.live and i.kind == "fire" for i in list(self.brain.intents.values()))
 
+    def firing_at(self) -> list[str]:
+        """The players a trigger is on right now (the actor's, or the reflex's)."""
+        return list(dict.fromkeys(i.target["entity"] for i in list(self.brain.intents.values())
+                                  if i.live and i.kind == "fire" and "entity" in i.target))
+
     # what the models read ---------------------------------------------------------------
     def state_text(self) -> str:
         """Alive or not, health and clip, from the HUD (a scope hides the HUD: that isn't death)."""
@@ -504,9 +509,13 @@ class Game:
         return f"alive, health {h.hp}" + (f", clip {h.ammo:.0%}" if h.ammo is not None else "")
 
     def hurt_text(self) -> str:
+        """Being hurt, or not: said either way while the health bar can be read (a small model
+        takes "nothing said" for anything)."""
         body = getattr(self, "body", None)
-        if body is None or time.monotonic() - body.last_hit > NOTE_S:
+        if body is None or body.hud.hp is None:
             return ""
+        if time.monotonic() - body.last_hit > NOTE_S:
+            return "Nobody is hurting the player."
         what = {"shot": "by a gunshot", "attacked": "by a blade or a silenced gun", "fall": "by a fall",
                 "hazard": "by fire, lava or a trap", "water": "by drowning"}.get(body.last_hurt_kind, "by something unheard")
         return f"YOU ARE BEING HURT {what}: lost {body.last_damage} health just now."
@@ -521,7 +530,7 @@ class Game:
         now = time.monotonic()
         items = [e for e in self.events.since(self.events.next_id - 60) if now - e.t < NOTE_S and self.loud(e)]
         if not items:
-            return ""
+            return "HEARD: nothing loud." if self.analyzer is not None else ""
         seen = {}
         for e in items:
             seen[e.data["label"]] = audio.bearing_text(e.data.get("bearing", 0.0))

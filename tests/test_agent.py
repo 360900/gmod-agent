@@ -90,6 +90,7 @@ class ActorTest(unittest.TestCase):
         self.assertIn("HEARD: gunshot: Deagle", ctx)
         self.assertIn("BLOCKED: walking but not moving", ctx)
         self.assertIn("MARKED: 1", ctx)
+        self.assertIn("SHOOTING: nobody.", ctx)
 
     def test_context_carries_what_was_just_said_and_announced(self):
         g = make_game()
@@ -170,8 +171,15 @@ class ExecutorTest(World):
         g = self.game()
         self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
         self.apply(g, answer(shoot="1"), {"1": "p3"})
+        self.assertEqual(g.executor.gaze[1].target["entity"], "p3")   # the eyes go there at once
+        self.assertIsNone(g.executor.fire)                            # the trigger waits for a second look
+        self.apply(g, answer(), {"1": "p3"})
+        self.apply(g, answer(shoot="1"), {"1": "p3"})                 # not in a row: still one look
+        self.assertIsNone(g.executor.fire)
+        self.apply(g, answer(shoot="1"), {"1": "p3"})
         fire = g.executor.fire[1]
-        self.assertEqual(g.executor.gaze[1].target["entity"], "p3")
+        self.assertIn("SHOOTING: the player is shooting at 1 now.", g.actor._context([("1", g.world.get("p3"), None)]))
+        self.assertIn("SHOOTING: the player is shooting at a person who is not on the screen now.", g.actor._context([]))
         for _ in range(8):                            # the reaction delay, then the trigger
             self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
             self.step(g, 1 / 30)
@@ -207,7 +215,8 @@ class ExecutorTest(World):
         g = self.game()
         self.see(g, {"p3": (500.0, 0.0, 0.0), "p5": (500.0, 300.0, 0.0)}, under="p3")
         g.reflexes._fire_at(g.world.get("p3"), "shot from ahead")
-        self.apply(g, answer(shoot="1"), {"1": "p5"})      # the model picks someone else meanwhile
+        for _ in range(2):
+            self.apply(g, answer(shoot="1"), {"1": "p5"})  # the model picks someone else meanwhile
         self.step(g, 1 / 30)
         self.assertIs(g.brain.winners[T.GAZE], g.reflexes.fight_look)
         self.assertIs(g.brain.winners[T.TRIGGER], g.reflexes.fight)
@@ -342,6 +351,8 @@ class StateTextTest(unittest.TestCase):
         g.blocked = (time.monotonic() - 5, g.blocked[1])
         g.body.last_hit = time.monotonic() - 5
         self.assertEqual((g.blocked_text(), g.hurt_text()), ("", ""))
+        g.body.hud.hp = 80                                      # the health bar can be read: say it either way
+        self.assertEqual(g.hurt_text(), "Nobody is hurting the player.")
         run_brain(g, 0.01)
 
 

@@ -42,6 +42,7 @@ IMAGE_W = 768
 FRESH_S = 0.3            # a tracked box older than this isn't on the screen any more
 GOAL_S = 45.0            # a GOAL the planner hasn't renewed for this long is dropped: the planner is gone
 NO_GOAL = "Find the other players and stay near them. Shoot nobody."
+SHOTS_KEPT = 3000        # frames of "shoot" answers kept on disk (about 200 MB)
 
 SYSTEM = """You control one player in the video game Garry's Mod, game mode Trouble in Terrorist Town.
 The image is the player's screen right now. The crosshair is the exact centre of the image.
@@ -173,7 +174,10 @@ class Actor:
             return
         log.info("actor: playing (%s), %d looks in flight", self.url, IN_FLIGHT)
         d = data_dir() / "actor"
-        d.mkdir(parents=True, exist_ok=True)
+        self._shots = d / "shots"
+        self._shots.mkdir(parents=True, exist_ok=True)
+        for old in sorted(self._shots.glob("*.jpg"))[:-SHOTS_KEPT]:
+            old.unlink(missing_ok=True)
         self._log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a")
         for k in range(IN_FLIGHT):
             threading.Thread(target=self._worker, args=(k,), daemon=True, name=f"actor{k}").start()
@@ -229,6 +233,9 @@ class Actor:
         goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
         lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
         lines += [x for x in (g.hurt_text(), g.heard_text(), g.blocked_text()) if x]
+        on = {e.id: lab for lab, e, _ in marks}
+        at = [on.get(i, "a person who is not on the screen") for i in g.firing_at()]
+        lines.append("SHOOTING: " + (f"the player is shooting at {' and '.join(at)} now." if at else "nobody."))
         con = getattr(g, "conlog", None)
         if con is not None and con.role and con.round_state == 3:
             lines.append(f"ROLE: {con.role}")
@@ -284,14 +291,20 @@ class Actor:
                     continue
                 self.looks += 1
                 self.last, self.last_t, self.image = a, time.monotonic(), im
-                self.history.append(f"go {a['go']}, look {a['look']}, shoot {a['shoot']}, key {a['key']}")
+                # without "shoot": whom the trigger is on is in SHOOTING, and a look that wanted someone
+                # shot must not talk the next one into it
+                self.history.append(f"go {a['go']}, look {a['look']}, key {a['key']}")
                 who = {lab: f"{lab} ({e.name})" for lab, e, _ in marks if e.name}     # the planner thinks in names
                 self.reports.append(f"{a['see']} (go {who.get(a['go'], a['go'])}, look {who.get(a['look'], a['look'])}, "
                                     f"shoot {who.get(a['shoot'], a['shoot'])})")
                 g.executor.apply(a, ids, frame, frame_t)
+                shot = None
+                if a["shoot"] != "-":     # what it saw whenever it wants someone shot: the proof, or the mistake
+                    shot = f"{time.time():.2f}.jpg"
+                    im.save(self._shots / shot, quality=80)
                 if self._log is not None:
                     self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), "context": ctx,
-                                                "answer": a, "ids": ids, "pose": g.pose_tuple()}) + "\n")
+                                                "answer": a, "ids": ids, "pose": g.pose_tuple(), "shot": shot}) + "\n")
                     self._log.flush()
             except Exception as exc:
                 errors += 1
