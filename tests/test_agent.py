@@ -13,7 +13,8 @@ from gmod_agent import actor as actor_mod
 from gmod_agent import executor as executor_mod
 from gmod_agent import game as game_mod
 from gmod_agent import planner as planner_mod
-from gmod_agent.brain import T
+from gmod_agent import view
+from gmod_agent.brain import P, T
 from gmod_agent.worldmodel import Entity
 
 
@@ -334,8 +335,6 @@ class ExecutorTest(World):
         self.assertEqual(clicks, [(0.5, 0.25)])
 
     def test_no_shoot_never_pulls_the_trigger(self):
-        from gmod_agent.brain import P
-
         g = self.game()
         g.cfg.shoot = False
         self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
@@ -566,8 +565,6 @@ class WhoIsWhoTest(unittest.TestCase):
         self.assertEqual((bob.name, len(g.world.players())), ("", 1))
 
     def test_a_new_name_over_a_player_alone_in_view_is_theirs_now(self):
-        from gmod_agent.brain import P
-
         g = make_game()
         g.perception = types.SimpleNamespace(detector=types.SimpleNamespace(available=False))
         t = time.monotonic()
@@ -609,6 +606,58 @@ class WhoIsWhoTest(unittest.TestCase):
         for k in range(2, 4):                               # he steps aside, still in view; another "Bob" under the crosshair
             self.seen(g, [aside, centre], t + 0.1 * k, "Bob")
         self.assertEqual(sorted(e.name for e in g.world.players()), ["Bob", "Bob"])
+
+
+class FollowTest(unittest.TestCase):
+    """Perception between the detector's looks: a player being looked at is followed frame to frame."""
+
+    def setUp(self):
+        from gmod_agent.perceive import Perception
+
+        self.g = g = make_game()
+        self.p = Perception(g)
+        self.asked = []
+        self.p.detector = types.SimpleNamespace(available=True, detect=lambda frame, region, size: (
+            self.asked.append(size), [(1200.0, 500.0, 1300.0, 900.0, 0.9)])[1])
+        self.frame = Image.new("RGB", (2560, 1440))
+        self.t = time.monotonic()
+        self.p.look(self.frame, self.t, full=True)                 # the detector finds one player
+        (self.who,) = g.world.players()
+        g.brain.add("look", T.GAZE, P.MODEL, "actor", {"entity": self.who.id})
+
+    def test_a_player_looked_at_is_followed_between_the_detectors_looks(self):
+        g, p = self.g, self.p
+        p.look(self.frame, self.t + 0.01, full=True)               # looked at now: the follower is shown them
+        self.assertEqual(list(p.followers), [self.who.id])
+        seen = []
+        p.followers[self.who.id].update = lambda arr, t, shift: (seen.append(shift), (1210.0, 500.0, 1310.0, 900.0, 0.8))[1]
+        self.asked.clear()
+        p.look(self.frame, self.t + 0.05)
+        self.assertEqual((self.asked, seen), ([], [(0.0, 0.0)]))   # no detector, and we did not turn
+        self.assertEqual((self.who.box[0], self.who.box_t), (1210.0, self.t + 0.05))
+        p.followers[self.who.id].update = lambda arr, t, shift: None     # lost them: the detector looks there
+        p.look(self.frame, self.t + 0.08)
+        self.assertEqual(self.asked, [(512, 512)])
+        g.brain.add("fire", T.TRIGGER, P.MODEL, "actor", {"entity": self.who.id})
+        self.asked.clear()
+        p.look(self.frame, self.t + 0.11)                          # a trigger is on someone: the detector, and the crosshair
+        self.assertEqual(self.asked, [(512, 512), (384, 512)])
+
+    def test_the_follower_is_told_how_far_our_own_turn_moved_them(self):
+        g, p = self.g, self.p
+        f = types.SimpleNamespace(t=self.t, box=(1230, 620, 100, 200))          # in the middle of the screen
+        g.turn_log.append((self.t + 0.01, 10.0, 0.0))                           # we turned 10 degrees to the right
+        dx, dy = p._shift(f, self.t + 0.02, 2560, 1440)
+        self.assertAlmostEqual(dx, -view.Projection(g.fov, 2560, 1440).focal * 0.17633, delta=2)   # tan(10 deg)
+        self.assertAlmostEqual(dy, 0, delta=2)
+        self.assertEqual(p._shift(f, self.t + 0.005, 2560, 1440), (0.0, 0.0))   # a frame from before the turn
+
+    def test_a_menu_over_the_view_holds_no_people(self):
+        g, p = self.g, self.p
+        g.focus.cursor_free = lambda: True
+        self.asked.clear()
+        p.look(self.frame, self.t + 0.5, full=True)
+        self.assertEqual(self.asked, [])
 
 
 class SoundsTest(unittest.TestCase):

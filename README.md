@@ -23,7 +23,7 @@ Runs on **Windows** and **Linux**.
 
 | | |
 |---|---|
-| **See** | The game window, live. A person detector marks everyone on the very frame the actor gets, each with a number they keep, and the actor reads the scene itself: weapons, fights, bodies, doors, menus. HP and ammo come from the HUD. |
+| **See** | The game window, live. A person detector marks everyone on the very frame the actor gets, each with a number they keep, in sight or out of it, and the actor reads the scene itself: weapons, fights, bodies, doors, menus. Names are read under the crosshair, again with every look, and dropped after half a minute: players change them. HP and ammo come from the HUD. |
 | **Hear** | Game sounds with direction, named from the game's own sound files ("gunshot: Deagle, 30° left"), and voice chat as text, transcribed locally, with who said it. |
 | **Talk** | It speaks in voice chat through a virtual microphone (Voicemod, VB-CABLE, ...) with [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), optionally in a custom voice ([Applio](https://github.com/IAHispano/Applio) RVC models). It waits for a pause before speaking and stops if someone talks over it. |
 | **Know the map** | Its exact position (from the game's console) and the map's walls, floors, lava, water, doors and ladders, read from the map file the game already has. Hidden things a player can't see (traps that are off, traitor-only doors) are left out. |
@@ -242,7 +242,7 @@ sound files, which helps on servers with custom weapons.
 | `gmod_agent/planner.py` | the planner: Claude through Claude Code, goals and voice lines |
 | `gmod_agent/executor.py`, `brain.py` | the actor's answers as intents; the 30 Hz executive (aim, trigger guard, keys) |
 | `gmod_agent/navigator.py`, `reflex.py` | routes on the map; the shoot-back reflex and the safety stops |
-| `gmod_agent/worldmodel.py`, `perceive.py`, `track.py`, `ocr.py` | the players around us; the person detector (D-FINE-N) and name reading |
+| `gmod_agent/worldmodel.py`, `perceive.py`, `track.py`, `follow.py`, `ocr.py` | the players around us; the person detector (D-FINE-N), the follower that keeps a watched player's box between its looks, and name reading |
 | `gmod_agent/world/` | map files: geometry, walkable grid, route planner, map identification |
 | `gmod_agent/pose.py`, `showpos.py`, `maps.py`, `conlog.py` | exact position, the current map, the console log (role, round, chat) |
 | `gmod_agent/body.py`, `depth.py`, `view.py` | HUD, hits and deaths, blocked legs; depth in metres for walks without the map; projection |

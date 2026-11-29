@@ -3,8 +3,9 @@
 One loop runs the person detector (D-FINE-N, in its own process; see track.Detector) on the
 newest frames and hands the boxes to the world model, which places them in the world and keeps
 their identities. It looks at the whole view a few times a second (always at the frame the actor
-is about to see) and, while an intent aims at or fires on a player, at the area around that player
-in every frame, so aiming keeps up with them.
+is about to see). A player an intent looks at is followed in every frame between those looks
+(follow.py), so aiming keeps up with them; while a trigger is on someone the detector itself looks
+at the area around them and under the crosshair in every frame.
 
 Who is under the crosshair: TTT prints the name of the player you aim at under the crosshair.
 Each player's printed name is remembered the first time they're alone under the crosshair;
@@ -20,11 +21,15 @@ import logging
 import threading
 import time
 
-from . import track
+import numpy as np
+
+from . import follow, track
+from .view import Projection
 
 log = logging.getLogger(__name__)
 
 FULL_PERIOD = 0.3        # a look at the whole view at least this often (the actor's own looks count)
+BRIDGE_S = 1.0           # a follower the detector hasn't shown its player for this long is not believed
 CROWD = 0.6              # another person this close (in box widths) to the target: ambiguous
 
 
@@ -38,6 +43,7 @@ class Perception:
         self.talking: list[tuple[float, list[str]]] = []   # (time, names on the voice panels)
         self._last_voice = 0.0
         self._busy = threading.Lock()            # the loop here and the actor both look
+        self.followers: dict[str, follow.Follower] = {}   # entity id -> the follower on that player
 
     def _load_reader(self) -> None:
         try:
@@ -101,23 +107,36 @@ class Perception:
     def _look(self, frame, frame_t: float, full: bool) -> None:
         W, H = frame.size
         now = time.monotonic()
+        g = self.game
         focus = self._focus()
-        regions = []
-        if full or now - self.last_full >= FULL_PERIOD:
+        whole = full or now - self.last_full >= FULL_PERIOD
+        regions, boxes, arr = [], [], None
+        if g.menu_open():
+            pass      # a menu covers the view: what looks like a person there is a picture on it
+        elif whole:
             self.last_full = now
             regions.append(((0, 0, W, H), track.FULL))
         elif not focus:
             return
         else:
+            firing = g.fighting()
             for e in focus:
+                f = self.followers.get(e.id)
+                # between the detector's looks the follower keeps their box, cheaply, in every frame;
+                # with a trigger on someone the detector itself looks every frame, as it always did
+                if f is not None and not firing and frame_t - f.shown < BRIDGE_S:
+                    arr = np.asarray(frame) if arr is None else arr
+                    b = f.update(arr, frame_t, self._shift(f, frame_t, W, H))
+                    if b is not None:
+                        boxes.append(b)
+                        continue
                 b = e.box
                 side = min(min(W, H), max(512.0, 3.0 * (b[3] - b[1])))
                 cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
                 regions.append(((max(0, cx - side / 2), max(0, cy - side / 2), min(W, cx + side / 2), min(H, cy + side / 2)),
                                 track.NEAR))
-            # what's under the crosshair matters to every trigger: always look there too
-            regions.append(((W / 2 - 300, H / 2 - 400, W / 2 + 300, H / 2 + 400), (384, 512)))
-        boxes = []
+            if firing:    # what's under the crosshair matters to every trigger: always look there too
+                regions.append(((W / 2 - 300, H / 2 - 400, W / 2 + 300, H / 2 + 400), (384, 512)))
         for r, size in regions:
             for b in self.detector.detect(frame, r, size):
                 if not track.is_viewmodel(b, W, H):
@@ -135,8 +154,24 @@ class Perception:
         self._identity(world, boxes, mask, W, H)
         while world.renamed:
             self.game.name_changed(*world.renamed.pop())
+        if whole:     # the detector just saw them: show each player we follow to their follower anew
+            seen = {e.id: e for e in self._focus() if e.box_t == frame_t}
+            arr = np.asarray(frame) if seen else None
+            self.followers = {i: follow.Follower(arr, e.box, frame_t) for i, e in seen.items()} | {
+                i: f for i, f in self.followers.items() if i not in seen and frame_t - f.shown < BRIDGE_S}
         if not full:           # the actor is waiting for its marks: the voice panels are read on our own looks
             self._voices(frame, now)
+
+    def _shift(self, f, frame_t: float, W: int, H: int) -> tuple[float, float]:
+        """How far (pixels) our own turn since the follower's last frame moved its player."""
+        g = self.game
+        (y0, p0), (y1, p1) = g.turned_since(f.t), g.turned_since(frame_t)
+        if y0 == y1 and p0 == p1:
+            return 0.0, 0.0
+        proj = Projection(g.fov, W, H)
+        cx, cy = f.box[0] + f.box[2] / 2, f.box[1] + f.box[3] / 2
+        yaw, pitch = proj.pixel_to_turn(cx, cy)
+        return proj.yaw_to_x(yaw - (y0 - y1)) - cx, proj.pitch_to_y(pitch - (p0 - p1)) - cy
 
     def _voices(self, frame, now: float) -> None:
         """While someone talks in voice chat, read the names on the voice panels a few times,
