@@ -79,10 +79,10 @@ class Planner:
         self.enabled = shutil.which("claude") is not None
         self.goal = self.notes = self.say = ""
         self.latency = 0.0
-        self.spent = 0.0          # what the calls would cost on the API (a subscription doesn't bill them)
+        self.spent = 0.0          # what the calls cost on the API (a subscription doesn't bill them); in the log
         self.calls = 0
         self.epoch = 0            # counts round changes: a call that straddles one must not set the GOAL
-        self._warned = False
+        self._ten_t = time.monotonic()   # when the last $10 on the API were full
         self._stop = False
         self._file = state_dir() / "planner-system.md"
 
@@ -169,7 +169,7 @@ class Planner:
                 f"{label}{f' x{n}' if n > 1 else ''} (last {now - e.t:.0f}s ago, {bearing_text(e.data.get('bearing', 0.0))} "
                 "(or behind))" for label, (n, e) in sounds.items()))
         lines.append("PEOPLE THE BODY HAS SEEN (newest first):\n" + ("\n".join(g.world.people()) or "nobody yet"))
-        reports = list(dict.fromkeys(list(g.actor.reports)))
+        reports = list(dict.fromkeys(list(g.actor.reports)))[-12:]
         lines.append("THE SMALL MODEL REPORTED (newest last):\n" + ("\n".join(reports) or "nothing"))
         lines.append(f"YOUR NOTES: {self.notes or 'none'}")
         lines.append(f"CURRENT GOAL: {self.goal or 'none'}")
@@ -219,13 +219,15 @@ class Planner:
         buf = io.BytesIO()
         g.actor.image.save(buf, "JPEG", quality=80)
         text = self._input(events)
-        t = time.perf_counter()
+        t, before = time.perf_counter(), self.spent
         d = self._call(buf.getvalue(), text)
         self.latency = time.perf_counter() - t
         self.calls += 1
-        if self.spent >= 10 and not self._warned:
-            self._warned = True
-            g.events.add("system", f"Planner: $10 of API-equivalent usage after {self.calls} calls")
+        if self.api_key and os.environ.get("ANTHROPIC_API_KEY") and self.spent // 10 > before // 10:
+            now = time.monotonic()      # billed per token: say how fast every $10 goes
+            g.events.add("system", f"Planner: ${self.spent:.0f} spent on the API; the last $10 took "
+                                   f"{(now - self._ten_t) / 60:.0f} min")
+            self._ten_t = now
         goal, notes, self.say = (d[k].strip() for k in ("goal", "notes", "say"))
         if notes.lower() != "same":
             self.notes = notes
@@ -237,5 +239,6 @@ class Planner:
         if self.say and g.speech is not None and g.speech.can_speak and g.driving() and not g.body.dead:
             g.speech.say(self.say, False)
         if logf is not None:
-            logf.write(json.dumps({"t": time.time(), "latency": round(self.latency, 2), "input": text, **d}) + "\n")
+            logf.write(json.dumps({"t": time.time(), "latency": round(self.latency, 2), "cost": round(self.spent - before, 4),
+                                   "total": round(self.spent, 2), "input": text, **d}) + "\n")
             logf.flush()

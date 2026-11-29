@@ -381,6 +381,35 @@ class PlannerTest(unittest.TestCase):
         p.turn([])
         self.assertEqual(g.actor.goal, "Find a gun.")
 
+    def test_on_the_api_every_ten_dollars_are_reported_with_how_long_they_took(self):
+        import os
+        import tempfile
+
+        g = make_game()
+        p = g.planner
+        g.actor.image = Image.new("RGB", (64, 36))
+
+        def call(jpeg, text):
+            p.spent += 6.0
+            return {"goal": "same", "say": "", "notes": "same"}
+
+        p._call = call
+        p._ten_t -= 600
+        with tempfile.TemporaryFile("w+") as logf:
+            p.turn([], logf)
+            p.turn([], logf)                       # $12 on the subscription: logged, no warning
+            logf.seek(0)
+            self.assertEqual([(json.loads(line)["cost"], json.loads(line)["total"]) for line in logf], [(6.0, 6.0), (6.0, 12.0)])
+        self.assertFalse(any("spent on the API" in e.text for e in g.events.since(0)))
+        p.api_key, os.environ["ANTHROPIC_API_KEY"] = True, "sk-test"
+        try:
+            p.turn([])
+            p.turn([])                             # $24: past $20
+        finally:
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+        self.assertEqual([e.text for e in g.events.since(0) if "API" in e.text],
+                         ["Planner: $24 spent on the API; the last $10 took 10 min"])
+
     def test_a_turn_follows_what_happens_and_idles_slowly(self):
         g = make_game()
         due = g.planner.due
