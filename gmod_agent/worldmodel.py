@@ -96,6 +96,23 @@ class WorldModel:
             e.notes.append(text)
             del e.notes[:-5]
 
+    def rename(self, old: str, new: str) -> None:
+        """The game announced a new name for a player: they stay who they are."""
+        from .ocr import same_player
+
+        with self.lock:
+            for e in self.entities.values():
+                if e.name and same_player(e.name, old):
+                    e.name, e.name_votes = new, ("", 0)
+
+    def gone(self, name: str) -> None:
+        """A player left the game: nobody to look for where they were."""
+        from .ocr import same_player
+
+        with self.lock:
+            for e in [e for e in self.entities.values() if e.name and same_player(e.name, name)]:
+                del self.entities[e.id]
+
     def forget_notes(self) -> None:
         """A new round state: what someone did before ("shot at me") says nothing about now."""
         with self.lock:
@@ -145,7 +162,8 @@ class WorldModel:
         """A name read under the crosshair over this player's box. It becomes their name only
         once two readings in a row agree. A player who has a name never gets renamed by a
         reading: a different name there means a different person (the trigger's guard compares
-        the two), and if it persists the box gets a player of its own."""
+        the two), and if it persists the box gets a player of its own. A real change of name is
+        announced by the game (rename)."""
         from .ocr import same_player
 
         last, n = e.name_votes
@@ -158,8 +176,10 @@ class WorldModel:
             return
         if same_player(read, e.name) or n < 4:
             return
-        # someone else has stood there for several frames: split them off
-        other = next((o for o in self.entities.values() if o is not e and o.name and same_player(read, o.name)), None)
+        # someone else has stood there for several frames: split them off (to the one known by that
+        # name, unless that one stands elsewhere in this very frame: then two share a name)
+        other = next((o for o in self.entities.values() if o is not e and o.name and same_player(read, o.name)
+                      and o.box_t != e.box_t), None)
         if other is None:
             other = Entity(f"p{next(self._ids)}", e.pos, e.seen, read)
             self.entities[other.id] = other
@@ -177,7 +197,8 @@ class WorldModel:
         from .ocr import same_player
 
         for other in list(self.entities.values()):
-            if other is not e and other.name and same_player(other.name, name):
+            if other is not e and other.name and same_player(other.name, name) and other.box_t != e.box_t:
+                # (not on this very frame too: two players can carry one name)
                 # they keep the id everything already knows them by (the actor's number, a lock on them)
                 other.pos, other.box, other.box_t, other.seen = e.pos, e.box, e.box_t, e.seen
                 other.yaw_total_at_box, other.pitch_at_box = e.yaw_total_at_box, e.pitch_at_box

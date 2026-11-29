@@ -534,6 +534,32 @@ class WhoIsWhoTest(unittest.TestCase):
         self.assertAlmostEqual(same.box_t, t + 20.1)
 
 
+    def test_a_player_with_a_new_name_stays_who_they_are(self):
+        g = make_game()
+        g.cfg.player_name = "Me"
+        now = time.monotonic()
+        bob = g.world.entities.setdefault("p1", Entity("p1", None, now, "Bob", box=(0, 0, 9, 9), box_t=now))
+        bob.notes.append("shot at me")
+        g.world.entities["p2"] = Entity("p2", None, now, "Ann")
+        g._on_console("renamed", ("Bob", "Rob"))
+        g._on_console("renamed", ("Me", "Myself"))
+        g._on_console("left", "Ann")
+        self.assertEqual([(e.id, e.name, e.notes) for e in g.world.players()], [("p1", "Rob", ["shot at me"])])
+        self.assertEqual(g.cfg.player_name, "Myself")
+        told = [e.text for e in g.events.since(0) if e.kind == "game"]
+        self.assertEqual(told, ["Bob changed their name to Rob", "Me changed their name to Myself", "Ann left the game"])
+
+    def test_two_players_with_one_name_stay_two(self):
+        g = make_game()
+        t = time.monotonic()
+        centre, aside = (1230, 500, 1330, 900, 0.9), (950, 500, 1050, 900, 0.9)
+        for k in range(2):
+            self.seen(g, [centre], t + 0.1 * k, "Bob")
+        for k in range(2, 4):                               # he steps aside, still in view; another "Bob" under the crosshair
+            self.seen(g, [aside, centre], t + 0.1 * k, "Bob")
+        self.assertEqual(sorted(e.name for e in g.world.players()), ["Bob", "Bob"])
+
+
 class SoundsTest(unittest.TestCase):
     def test_a_voice_is_not_a_scream(self):
         from gmod_agent.audio import SoundEvent

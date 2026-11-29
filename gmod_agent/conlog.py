@@ -5,7 +5,8 @@ The console says exactly what the screen only hints at:
   times a second; each press prints "setpos x y z;setang pitch yaw roll" (the eye position);
 - the map ("Map: ttt_lidl" when joining), our role ("You are: TRAITOR"), the round state;
 - chat, word for word, with "(TEAM)" and "*DEAD*" marks, and "(LAST WORDS) name: ...";
-- TTT's messages ("TTT:   Bob found the body of Alice. They were Innocent.").
+- TTT's messages ("TTT:   Bob found the body of Alice. They were Innocent.");
+- who changed their name ("Player Bob changed name to Rob") and who left.
 
 Without -condebug there is no file and nothing here works; the status line says so.
 """
@@ -25,6 +26,8 @@ BIND = 'bind "SCROLLLOCK" "getpos"'
 
 SETPOS = re.compile(r"setpos\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*;\s*setang\s+(-?[\d.]+)\s+(-?[\d.]+)")
 CHAT = re.compile(r"^(?P<dead>\*DEAD\*\s+)?(?P<team>\(TEAM\)\s+)?(?P<name>[^:\t]{1,32}?):\s(?P<text>.*\S)\s*$")
+RENAMED = re.compile(r"^Player (?P<old>.+) changed name to (?P<new>.+)$")
+LEFT = re.compile(r"^Player (?P<name>.+) left the game")
 LAST_WORDS = re.compile(r"^\(LAST WORDS\)\s+(?P<name>[^:]{1,40}?):\s(?P<text>.*)$")
 # console lines that look like "name: text" but aren't chat
 NOT_CHAT = re.compile(
@@ -51,7 +54,7 @@ class ConsoleLog:
         self.lines_t = 0.0                # when the file last grew
         self.pings = 0
         self.answers = 0
-        self.listeners: list = []         # f(kind, data) for map, role, round, setpos
+        self.listeners: list = []         # f(kind, data) for map, role, round, setpos, renamed, left
         self._catchup = False             # reading old lines at start: only the latest state counts
         self._stop = False
 
@@ -242,6 +245,12 @@ class ConsoleLog:
         if line.startswith("TTT:"):
             text = line[4:].strip()
             self.game.events.add("game", text)
+            return
+        if (m := RENAMED.match(line)):
+            self._emit("renamed", (m.group("old"), m.group("new")))
+            return
+        if (m := LEFT.match(line)):
+            self._emit("left", m.group("name"))
             return
         if time.monotonic() - self.pos_t > 1.5:
             return   # not in the world (a map loads: addons print "[LibK] Loading file: x.lua"): nobody is talking

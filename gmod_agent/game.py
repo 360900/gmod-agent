@@ -570,6 +570,15 @@ class Game:
             elif st == 4:
                 self.brain.cancel("move", why="round over")
                 self.body.round_over(time.monotonic())   # the exact end: compacts the agents once
+        elif kind == "renamed":      # names change mid-game: the player stays who they are
+            old, new = data
+            self.world.rename(old, new)
+            if old == self.cfg.player_name:
+                self.cfg.player_name = new
+            self.events.add("game", f"{old} changed their name to {new}")
+        elif kind == "left":
+            self.world.gone(str(data))
+            self.events.add("game", f"{data} left the game")
         elif kind == "setpos" and self.pose is not None:
             x, y, z, pitch, yaw, t = data if len(data) == 6 else (*data, time.monotonic())
             self.pose.feed((x, y, z), pitch, yaw, t)

@@ -32,7 +32,7 @@ class Perception:
     def __init__(self, game):
         self.game = game
         self.detector = track.Detector()
-        self.masks: dict[str, object] = {}       # entity id -> its printed-name mask
+        self.masks: dict[str, tuple] = {}        # entity id -> (their name then, its printed mask)
         self.last_full = 0.0
         self.reader = None                       # ocr.NameReader when available
         self.talking: list[tuple[float, list[str]]] = []   # (time, names on the voice panels)
@@ -172,10 +172,10 @@ class Perception:
         world.crowded = len(others) > 0
         if mask is None:
             return
-        known = self.masks.get(e.id)
-        if known is None:
+        name, known = self.masks.get(e.id, ("", None))
+        if known is None or name != e.name:      # not learned yet, or the game announced a new name for them
             if not world.crowded:
-                self.masks[e.id] = mask
+                self.masks[e.id] = (e.name, mask)
             return
         if not track.same_name(mask, known):
             # the game prints another name than this player's: whoever is there, it isn't them

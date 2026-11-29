@@ -36,6 +36,15 @@ class ConsoleLinesTest(unittest.TestCase):
         self.assertFalse(any("Host_" in t or "hi all" in t or "LibK" in t for t in chats))   # noise, our own line
         self.assertIn(("game", "Cid found the body of Mike. They were Innocent."), events)
 
+    def test_name_changes_and_departures_are_announced(self):
+        g, _ = fake_game()
+        c = conlog.ConsoleLog(g)
+        told = []
+        c.listeners.append(lambda kind, data: told.append((kind, data)))
+        c._line("Player Bob changed name to Rob the 2nd")
+        c._line("Player Ann left the game (Disconnect by user.)")
+        self.assertEqual(told, [("renamed", ("Bob", "Rob the 2nd")), ("left", "Ann")])
+
     def test_console_feeds_the_map_and_the_exact_position(self):
         from test_core import make_game
 
