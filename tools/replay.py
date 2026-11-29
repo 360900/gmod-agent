@@ -23,6 +23,7 @@ import re
 import shlex
 import statistics
 import sys
+import tempfile
 import time
 import types
 from pathlib import Path
@@ -114,7 +115,7 @@ def planner(args) -> None:
     if not frames:
         sys.exit("no recorded frames for these turns")
     p = PL.Planner(types.SimpleNamespace(), "sonnet")
-    p._file = Path(args.system_file)
+    p._file = Path(tempfile.gettempdir()) / "gmod-agent-replay-planner.md"
     p._file.write_text(PL.system_text())
     notes = goal = ""
     kept = 0
@@ -147,7 +148,6 @@ if __name__ == "__main__":
     pl.add_argument("run", type=Path)
     pl.add_argument("--first", type=int, default=0)
     pl.add_argument("--turns", type=int, default=8)
-    pl.add_argument("--system-file", default="/tmp/gmod-agent-replay-planner.md", help=argparse.SUPPRESS)
     pl.set_defaults(func=planner)
     args = ap.parse_args()
     args.func(args)
