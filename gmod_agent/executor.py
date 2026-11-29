@@ -172,8 +172,8 @@ class Executor:
             what = ("entity", ids[look], shooting)
             if not self._keep(self.gaze, what, 10):
                 it = brain.add("look", T.GAZE, P.COMBAT if shooting else P.MODEL, OWNER,
-                               {"entity": ids[look], "ref": ids[look]}, {"combat": shooting}, ttl=10,
-                               why=f"look at {look}")
+                               {"entity": ids[look], "ref": ids[look]}, {"combat": shooting, "react": 0.0}, ttl=10,
+                               why=f"look at {look}")     # no reaction pause: the model's answer was one already
                 self.gaze = (what, it)
             return self.gaze[1]
         px = self._pixel(a, frame) if look == "point" else None

@@ -558,14 +558,15 @@ class Look:
     """Gaze at an entity (its upper body, tracked on screen while visible), a world point, an
     absolute direction (daemon yaw_total/pitch, works without cl_showpos) or a direction relative
     to where we look now. `once`: done when aimed. Moves like a hand: a reaction delay for a new
-    combat target, a quick flick that over- or undershoots, then corrections that lag a bit."""
+    combat target (`react` seconds, a person's by default), a quick flick that over- or undershoots,
+    then corrections that lag a bit."""
 
     def step(self, brain: Brain, it: Intent, ctx: Ctx) -> Out:
         g = ctx.game
         st = it.state
         combat = it.prio >= P.COMBAT or it.args.get("combat")
         if "react_at" not in st:
-            st["react_at"] = ctx.now + (random.uniform(0.15, 0.28) if combat else 0.0)
+            st["react_at"] = ctx.now + (it.args.get("react", random.uniform(0.15, 0.28)) if combat else 0.0)
             st["gain"] = random.uniform(0.3, 0.45) if combat else 0.5
         if ctx.now < st["react_at"]:
             return Out()
