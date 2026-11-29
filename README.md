@@ -51,10 +51,11 @@ Runs on **Windows** and **Linux**.
   a fast **pilot** (Sonnet) carries them out moment to moment, and a **voice** agent (Sonnet)
   holds the conversations. The pilot may only shoot whom the strategist names, or someone
   who is shooting at it right now.
-- **Scout** (optional): a small local vision model looks at the screen about once a second
-  and calls out threats, people and what's ahead, which wakes the pilot right away. It needs
+- **Scout** (optional): a small local vision model looks at the screen several times a second
+  and calls out threats, people and what's ahead; a confirmed threat turns the body and sends
+  it to cover at once, and every change wakes the pilot. It needs
   [llama.cpp](https://github.com/ggml-org/llama.cpp) with a GPU; the daemon starts
-  `llama serve` with Qwen3.5-4B (about 3 GB of VRAM, downloaded on first use) by itself.
+  `llama serve` with Qwen3.5-2B (about 2 GB of VRAM, downloaded on first use) by itself.
 
 ---
 

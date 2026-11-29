@@ -715,32 +715,40 @@ class ReloadTest(unittest.TestCase):
 
 
 class ScoutTest(unittest.TestCase):
-    def test_callouts_wake_the_pilot_on_change_and_at_once_when_urgent(self):
-        import time as _t
+    def look(self, t="none", side="-", ahead="open", n=0):
+        return {"n": n, "who": "", "t": t, "side": side, "ahead": ahead, "item": "", "do": ""}
 
+    def test_a_threat_two_looks_agree_on_starts_the_reflex_at_once(self):
         from gmod_agent.scout import Scout
         from test_core import make_game
 
         g = make_game()
         sc = Scout(g, "off")
-        calls = iter([
-            {"threat": "none", "people": "none", "ahead": "fence", "items": "none", "nudge": "fence ahead: turn left",
-             "urgent": False},
-            {"threat": "none", "people": "none", "ahead": "fence", "items": "none", "nudge": "fence ahead: turn left",
-             "urgent": False},
-            {"threat": "player right aiming a shotgun at you", "people": "1 right near, shotgun", "ahead": "open",
-             "items": "none", "nudge": "turn right, take cover", "urgent": True},
-        ])
+        sent, reflex = [], []
+        g.events.add = lambda kind, text, **d: sent.append(text)
+        g.reflexes.defend = lambda bearing, kind="shot": reflex.append((bearing, kind))
+        sc.consider(self.look("shot", "R"), 0.0)          # one look: could be a slip
+        self.assertEqual(reflex, [])
+        sc.consider(self.look(), 0.15)
+        sc.consider(self.look("shot", "R"), 0.3)          # two of the last three: real
+        self.assertEqual(reflex, [(40.0, "gunfire")])     # turn right, take cover, never fire
+        self.assertTrue(any(t.startswith("URGENT SHOOTING AT YOU from the right") for t in sent))
+
+    def test_changes_go_out_within_a_fraction_of_a_second_repeats_dont(self):
+        from gmod_agent.scout import Scout
+        from test_core import make_game
+
+        g = make_game()
+        sc = Scout(g, "off")
         sent = []
         g.events.add = lambda kind, text, **d: sent.append((kind, text))
-        now = _t.monotonic()
-
-        def step():
-            sc.consider(next(calls), now)
-
-        step()
-        step()                                   # the same picture again: no repeat
-        step()                                   # a threat: at once, despite the 2.5 s gap
-        self.assertEqual([k for k, _ in sent], ["scout", "scout"])
-        self.assertIn("fence", sent[0][1])
-        self.assertTrue(sent[1][1].startswith("URGENT THREAT"))
+        for k in range(4):
+            sc.consider(self.look(ahead="open"), k * 0.15)
+        n0 = len(sent)
+        sc.consider(self.look(ahead="wall"), 0.6)
+        sc.consider(self.look(ahead="wall"), 0.75)        # confirmed: a wall ahead
+        self.assertEqual(len(sent), n0 + 1)
+        self.assertIn("ahead wall", sent[-1][1])
+        for k in range(5):
+            sc.consider(self.look(ahead="wall"), 0.9 + k * 0.15)
+        self.assertEqual(len(sent), n0 + 1)               # the same picture isn't repeated at once

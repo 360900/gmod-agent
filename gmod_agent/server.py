@@ -686,7 +686,7 @@ def main() -> None:
                                    "kokoro:am_michael, piper:0 (remembered)")
     p.add_argument("--name", help="your in-game name, so the model recognizes itself (remembered)")
     p.add_argument("--scout", help="fast vision callouts for the pilot from a small local vision model: auto "
-                                   "(llama.cpp's `llama serve` with Qwen3.5-4B, if installed), off, or an "
+                                   "(llama.cpp's `llama serve` with Qwen3.5-2B, if installed), off, or an "
                                    "OpenAI-compatible chat URL (remembered)")
     p.add_argument("--voice-device", help="Windows: playback device for the voice, a virtual cable "
                                           "(default: the first VB-CABLE / Virtual Audio Cable found)")
