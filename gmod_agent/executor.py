@@ -10,7 +10,8 @@ and drops, a trigger that fires only while that very person is under the crossha
   we move or get pushed.
 - turn left / right / behind / up / down: one smooth turn, measured from the view of the frame
   the answer was decided on (answers are late: two that saw the same view mean one turn).
-- go to a person or spot: a route on the map (navigator.py), else straight toward it.
+- go to a person or spot: a route on the map (navigator.py), else straight toward it. A person
+  who is out of sight: to where they were last seen. A walk that fails is told to the actor.
 - go forward / back / left / right: those keys until the next answer (with a short lifetime, so
   the legs stop if the actor stops answering).
 - shoot a person: the eyes go to them at once; the trigger starts when the next answer names them
@@ -131,7 +132,7 @@ class Executor:
             what = ("follow", ids[go])
             if not self._keep(self.legs, what, 20):
                 it = brain.add("move", T.LEGS, P.MODEL, OWNER, {"entity": ids[go], "ref": ids[go]},
-                               {"near": 100.0, "follow": True}, ttl=20, why=f"walk to {go}")
+                               {"near": 100.0, "follow": True}, ttl=20, why=f"walk to {go}", on_end=self._walked)
                 self.legs = (what, it)
             return
         px = self._pixel(a, frame) if go == "point" else None
@@ -142,7 +143,7 @@ class Executor:
             what = ("point", tuple(round(v / 32) for v in goal))
             if not self._keep(self.legs, what, 20):
                 it = brain.add("move", T.LEGS, P.MODEL, OWNER, {"point": goal, "label": "a spot"}, {"near": 28.0},
-                               ttl=20, why="walk to a spot")
+                               ttl=20, why="walk to a spot", on_end=self._walked)
                 self.legs = (what, it)
             return
         # no map: walk toward that direction for a moment, the next answer corrects it
@@ -151,6 +152,12 @@ class Executor:
         it = brain.add("keys", T.LEGS, P.MODEL, OWNER, args={"heading": yaw_in + dyaw, "timed": True},
                        ttl=KEYS_TTL, why="walk toward a spot")
         self.legs = (("heading",), it)
+
+    def _walked(self, it) -> None:
+        """A walk that could not be finished is the actor's to know (no way there, they are gone)."""
+        g = self.game
+        if it.status.startswith("failed") and (g.blocked is None or time.monotonic() - g.blocked[0] > 0.5):
+            g.note_blocked(it.status.split(": ", 1)[1])
 
     def _eyes(self, a, ids, frame, frame_t, brain):
         """Returns the look this answer asked for (None: keep)."""

@@ -107,7 +107,7 @@ class ActorTest(unittest.TestCase):
             try:
                 a._open(d)
                 for a.looks in (1, 2, 3):
-                    a._record(b"jpeg", "GOAL: x", answer(shoot="1" if a.looks == 3 else "-"), {"1": "p3"})
+                    a._record(b"jpeg", "GOAL: x", answer(shoot="1" if a.looks == 3 else "-"), {"1": "p3"}, ["1"])
             finally:
                 actor_mod.FRAMES_KEPT = saved
                 a._log.close()
@@ -119,8 +119,10 @@ class ActorTest(unittest.TestCase):
             self.assertEqual([(r["frame"], r["answer"]["shoot"], r["context"]) for r in rows][-1], ("000003.jpg", "1", "GOAL: x"))
 
     def test_schema_offers_only_marks_on_the_screen(self):
-        s = actor_mod.schema(["1", "3"])["properties"]
-        self.assertEqual(s["shoot"]["enum"], ["-", "1", "3"])
+        s = actor_mod.schema(["1", "3"], ["4"])["properties"]
+        self.assertEqual(s["shoot"]["enum"], ["-", "1", "3"])       # nobody is shot from memory
+        self.assertIn("4", s["go"]["enum"])                         # but walked back to
+        self.assertIn("4", s["look"]["enum"])
         self.assertIn("1", s["go"]["enum"])
         self.assertIn("behind", s["look"]["enum"])
         self.assertNotIn("2", s["look"]["enum"])
@@ -270,6 +272,29 @@ class ExecutorTest(World):
         self.step(g, 1 / 30)
         self.assertIs(g.brain.winners[T.GAZE], g.reflexes.fight_look)
         self.assertIs(g.brain.winners[T.TRIGGER], g.reflexes.fight)
+
+    def test_someone_out_of_sight_is_remembered_and_can_be_walked_back_to(self):
+        g = self.game()
+        now = self.clock.t
+        frame = Image.new("RGB", (W, H))
+        self.see(g, {"p3": (0.0, 300.0, 0.0)})                       # 300 units to our left (+y), then out of view
+        g.world.entities["p3"].name = "Bob"
+        g.actor._marks(frame, now)
+        self.clock.t += 5
+        away = g.actor._remembered(g.actor._marks(frame, self.clock.t))
+        self.assertEqual([(lab, e.id) for lab, e in away], [("1", "p3")])
+        real, actor_mod.time = actor_mod.time, types.SimpleNamespace(monotonic=self.clock.monotonic)
+        try:
+            ctx = g.actor._context([], away)
+        finally:
+            actor_mod.time = real
+        self.assertIn("MARKED: nobody\nREMEMBERED (not on the screen now): 1 = Bob, 5 seconds ago, 8 m away to the left", ctx)
+        self.apply(g, answer(go="1"), {"1": "p3"})
+        it = g.executor.legs[1]
+        self.assertEqual((it.kind, it.target["entity"]), ("move", "p3"))
+        self.step(g, 1.5)                                            # walks there; Bob is gone
+        self.assertFalse(it.live)
+        self.assertIn("BLOCKED: went to where they were last seen; they're gone from there", g.blocked_text())
 
     def test_answers_decided_on_the_same_view_turn_once(self):
         g = self.game()

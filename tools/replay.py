@@ -62,7 +62,8 @@ def looks(run: Path) -> list[dict]:
             out.append({"t": d["t"], "frame": run / "looks" / d["img"], "context": "\n".join(lines),
                         "labels": d["labels"], "answer": d["answer"]})
         return out
-    return [{"t": r["t"], "frame": run.with_suffix("") / r["frame"], "context": r["context"], "labels": list(r["ids"]),
+    return [{"t": r["t"], "frame": run.with_suffix("") / r["frame"], "context": r["context"],
+             "labels": r.get("seen", list(r["ids"])), "away": [x for x in r["ids"] if x not in r.get("seen", r["ids"])],
              "answer": r["answer"]} for r in rows(run) if r.get("frame") and (run.with_suffix("") / r["frame"]).exists()]
 
 
@@ -77,7 +78,7 @@ def actor(args) -> None:
     got, t0 = [], time.monotonic()
     try:
         for x in todo:
-            ans = a.ask(x["frame"].read_bytes(), x["context"], x["labels"], system)
+            ans = a.ask(x["frame"].read_bytes(), x["context"], x["labels"], system, x.get("away", ()))
             if ans:
                 got.append((x, ans, a.latency, dict(a.timings)))
     finally:

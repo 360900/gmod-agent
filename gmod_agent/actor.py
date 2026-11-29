@@ -20,6 +20,7 @@ import base64
 import io
 import json
 import logging
+import math
 import re
 import shutil
 import socket
@@ -54,6 +55,7 @@ The image is the player's screen right now. The crosshair is the exact centre of
 Every person on the screen has a yellow box and a yellow number. A person keeps the same number.
 A marked person who lies on the floor and does not move is a dead body.
 MARKED lists the numbers on the screen now, each with the name of that person. "name not read" means the eyes have not been on that person yet: look at that person (look = their number) and the game shows their name.
+REMEMBERED lists people who are not on the screen now: the number they keep, how long ago they were seen and where that was from here. "go" with such a number walks to where they were last seen. "look" with it turns the eyes there.
 You answer several times every second. Each answer is what the player does now.
 
 GOAL comes from your boss. It is the long-term plan: who is who, where to go, whom to keep in sight.
@@ -94,11 +96,13 @@ KEYS = ["-", "jump", "crouch", "use", "reload", "zoom", "slot1", "slot2", "slot3
         "drop", "click"]
 
 
-def schema(labels: list[str]) -> dict:
+def schema(labels: list[str], away: list[str] = ()) -> dict:
+    """The answer's form: the people on the screen (`labels`) can be walked to, looked at and shot;
+    the remembered ones (`away`) walked to and looked toward."""
     return {"type": "object", "properties": {
         "see": {"type": "string", "maxLength": 40},
-        "go": {"enum": GOS + labels},
-        "look": {"enum": LOOKS + labels},
+        "go": {"enum": GOS + labels + list(away)},
+        "look": {"enum": LOOKS + labels + list(away)},
         "point": {"type": "string", "pattern": "^(-|[0-9]{1,4},[0-9]{1,4})$"},
         "shoot": {"enum": ["-"] + labels},
         "key": {"enum": KEYS},
@@ -213,14 +217,14 @@ class Actor:
             old.unlink(missing_ok=True)
         self._log = open(d / f"{run}.jsonl", "a")
 
-    def _record(self, jpeg: bytes, ctx: str, a: dict, ids: dict) -> None:
+    def _record(self, jpeg: bytes, ctx: str, a: dict, ids: dict, seen: list[str]) -> None:
         name = f"{self.looks:06d}.jpg"
         (self._frames / name).write_bytes(jpeg)
         (self._frames / f"{self.looks - FRAMES_KEPT:06d}.jpg").unlink(missing_ok=True)
         if a["shoot"] != "-":     # what it saw whenever it wants someone shot: the proof, or the mistake
             (self._shots / f"{time.time():.2f}.jpg").write_bytes(jpeg)
         self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), **self.timings, "frame": name,
-                                    "context": ctx, "answer": a, "ids": ids, "pose": self.game.pose_tuple()}) + "\n")
+                                    "context": ctx, "answer": a, "ids": ids, "seen": seen, "pose": self.game.pose_tuple()}) + "\n")
         self._log.flush()
 
     # one look ----------------------------------------------------------------------------
@@ -264,7 +268,30 @@ class Actor:
         eyes have been on them, and what the body noted about them ("shot at me")."""
         return f"{lab} = {e.name or 'name not read'}" + (f" ({'; '.join(e.notes[-2:])})" if e.notes else "")
 
-    def _context(self, marks) -> str:
+    def _remembered(self, marks) -> list[tuple[str, object]]:
+        """(label, entity) of the people who keep a number but are not on this frame, newest
+        first: where each was last seen is a place to go back to."""
+        on = {e.id for _, e, _ in marks}
+        known = self.game.world.entities
+        away = [(str(n), known[i]) for i, n in self.numbers.items() if i in known and i not in on
+                and known[i].pos is not None]
+        return sorted(away, key=lambda m: -m[1].seen)[:4]
+
+    def _where(self, e) -> str:
+        """How long ago and where from here a remembered person was last seen."""
+        g = self.game
+        ago = f"{time.monotonic() - e.seen:.0f} seconds ago"
+        pose = g.pose.current(1.0) if g.pose is not None else None
+        view = g.pose.world_yaw() if pose is not None else None
+        if view is None:
+            return ago
+        dx, dy = e.pos[0] - pose.feet[0], e.pos[1] - pose.feet[1]
+        right = (view - math.degrees(math.atan2(dy, dx)) + 180) % 360 - 180     # Source yaw grows to the left
+        side = "ahead" if abs(right) < 30 else "behind you" if abs(right) > 150 else \
+            ("to the right" if right > 0 else "to the left") + (" behind you" if abs(right) > 100 else "")
+        return f"{ago}, {math.hypot(dx, dy) * 0.0254:.0f} m away {side}"
+
+    def _context(self, marks, away=()) -> str:
         g = self.game
         goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
         lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
@@ -276,6 +303,9 @@ class Actor:
         if con is not None and con.role and con.round_state == 3:
             lines.append(f"ROLE: {con.role}")
         lines.append(f"MARKED: {'; '.join(self._who(lab, e) for lab, e, _ in marks) or 'nobody'}")
+        if away:
+            lines.append("REMEMBERED (not on the screen now): "
+                         + "; ".join(f"{self._who(lab, e)}, {self._where(e)}" for lab, e in away))
         if news := g.news_text():
             lines.append(news)
         if self.history:
@@ -284,14 +314,14 @@ class Actor:
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)
 
-    def ask(self, jpeg: bytes, context: str, labels: list[str], system: str = "") -> dict | None:
+    def ask(self, jpeg: bytes, context: str, labels: list[str], system: str = "", away: list[str] = ()) -> dict | None:
         body = {"messages": [
             {"role": "system", "content": system or SYSTEM},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
                 {"type": "text", "text": context}]}],
             "max_tokens": 80, "temperature": 0.2,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "act", "schema": schema(labels)}}}
+            "response_format": {"type": "json_schema", "json_schema": {"name": "act", "schema": schema(labels, away)}}}
         t = time.perf_counter()
         with urlopen(Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"}),
                      timeout=10) as r:
@@ -321,12 +351,14 @@ class Actor:
                 if g.perception is not None and g.perception.detector.available:
                     g.perception.look(frame, frame_t, full=True)     # the marks are of this very frame
                 marks = self._marks(frame, frame_t)
-                ids = {lab: e.id for lab, e, _ in marks}
+                away = self._remembered(marks)
+                seen = [lab for lab, _, _ in marks]
+                ids = {lab: e.id for lab, e, _ in marks} | {lab: e.id for lab, e in away}
                 im = self._image(frame, marks)
                 buf = io.BytesIO()
                 im.save(buf, "JPEG", quality=85)
-                ctx = self._context(marks)
-                a = self.ask(buf.getvalue(), ctx, list(ids))
+                ctx = self._context(marks, away)
+                a = self.ask(buf.getvalue(), ctx, seen, away=[lab for lab, _ in away])
                 if errors >= GIVE_UP:
                     g.events.add("system", "The actor answers again")
                 errors = 0
@@ -337,11 +369,11 @@ class Actor:
                 # without "shoot": whom the trigger is on is in SHOOTING, and a look that wanted someone
                 # shot must not talk the next one into it
                 self.history.append(f"go {a['go']}, look {a['look']}, key {a['key']}")
-                who = {lab: f"{lab} ({e.name})" for lab, e, _ in marks if e.name}     # the planner thinks in names
+                who = {lab: f"{lab} ({e.name})" for lab, e in [m[:2] for m in marks] + away if e.name}   # the planner thinks in names
                 self.reports.append(f"{a['see']} (go {who.get(a['go'], a['go'])}, look {who.get(a['look'], a['look'])}, "
                                     f"shoot {who.get(a['shoot'], a['shoot'])})")
                 g.executor.apply(a, ids, frame, frame_t)
-                self._record(buf.getvalue(), ctx, a, ids)
+                self._record(buf.getvalue(), ctx, a, ids, seen)
             except Exception as exc:
                 if type(exc).__name__ == "PortalError":    # no frame (the game isn't in front): nothing to look at
                     time.sleep(0.4)
