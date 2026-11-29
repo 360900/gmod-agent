@@ -250,11 +250,11 @@ class PlayerLikeTest(World):
         g.body.under_fire = lambda within=4.0: True
         out, _ = g.run_commands("fire p3")
         self.step(g, 0.1)
-        self.assertTrue(self.held(g, "mouse1"))                  # firing, crouched
+        self.assertTrue(g.brain.firing)                          # firing, crouched
         self.assertTrue(self.held(g, "ctrl"))
         g.run_commands("stopshoot")
         self.step(g, 0.05)
-        self.assertFalse(self.held(g, "mouse1"))
+        self.assertFalse(g.brain.firing or self.held(g, "mouse1"))
         self.assertTrue(self.held(g, "ctrl"))                    # still crouched
         g.run_commands("stand")
         self.step(g, 0.05)
@@ -286,13 +286,13 @@ class PlayerLikeTest(World):
         self.step(g, 0.2)
         self.assertEqual(follow.status, "active")
         self.assertEqual(talk.status, "active")
-        self.assertTrue(self.held(g, "mouse1"))                  # all three at once
+        self.assertTrue(g.brain.firing)                          # all three at once
         self.assertTrue(any(self.held(g, k) for k in "wasd"))
         g.run_commands(f"cancel #{talk.id}")
         self.assertEqual(said[1][1], "cut off")                  # stops talking mid-line
         g.run_commands(f"cancel #{fire.id}")
         self.step(g, 0.05)
-        self.assertFalse(self.held(g, "mouse1"))
+        self.assertFalse(g.brain.firing or self.held(g, "mouse1"))
         self.assertEqual(follow.status, "active")                # still following
         g.run_commands(f"cancel #{follow.id}")
         self.step(g, 0.05)
@@ -307,19 +307,19 @@ class PlayerLikeTest(World):
         g.body.under_fire = lambda within=4.0: True
         g.run_commands("fire p3 for 5000")
         self.step(g, 0.1)
-        self.assertTrue(self.held(g, "mouse1"))
+        self.assertTrue(g.brain.firing)        
         # someone else steps in front: the boxes say p5, or the printed name differs
         self.see(g, {"p3": (500.0, 0.0, 0.0), "p5": (300.0, 0.0, 0.0)}, under="p5")
         self.step(g, 1 / 30)
-        self.assertFalse(self.held(g, "mouse1"))                 # within one tick
+        self.assertFalse(g.brain.firing or self.held(g, "mouse1"))                 # within one tick
         fire = next(i for i in g.brain.intents.values() if i.kind == "fire")
         self.assertIn("p5", fire.status)
         self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3", name="Huffman")
         self.step(g, 1 / 30)
-        self.assertFalse(self.held(g, "mouse1"))                 # the printed name isn't Hofman's
+        self.assertFalse(g.brain.firing or self.held(g, "mouse1"))                 # the printed name isn't Hofman's
         self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3", name="Hofman")
         self.step(g, 1 / 30)
-        self.assertTrue(self.held(g, "mouse1"))                  # back on target: fires again
+        self.assertTrue(g.brain.firing)                          # back on target: fires again
 
     def test_chains_run_in_order_and_a_failed_step_ends_the_chain(self):
         g = self.game()
@@ -671,3 +671,18 @@ class CloseGunfireTest(unittest.TestCase):
         self.assertEqual(calls, [(80, "gunfire")])
         g.body.on_sound(ev(-80.0, -15.0))            # not again within 3 s
         self.assertEqual(len(calls), 1)
+
+
+class TriggerTest(unittest.TestCase):
+    def test_the_trigger_is_pulled_again_and_again_for_semi_automatic_guns(self):
+        from test_core import make_game, run_brain
+
+        g = make_game()
+        g.may_shoot = lambda: None
+        m1 = g.input.code("mouse1")
+        presses = []
+        orig = g.input.press
+        g.input.press = lambda c, protected=False: (presses.append(c), orig(c, protected))[1]
+        g.brain.add("fire", T.TRIGGER, P.MODEL, "model", args={"every": 0.0, "timed": True}, ttl=1.0)
+        run_brain(g, 1.0)
+        self.assertGreaterEqual(presses.count(m1), 6)       # ~10 pulls a second, not one long hold

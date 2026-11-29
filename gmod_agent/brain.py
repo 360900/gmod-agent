@@ -142,6 +142,7 @@ class Brain:
         self.fire_next = 0.0
         self.firing = False
         self.last_fire = 0.0
+        self.pull_n = 0
         self.crouch_jump_until = 0.0
         self.pushing_rel = 0.0          # the way the legs last pushed, degrees right of the view
         self.winners: dict[T, Intent] = {}
@@ -366,7 +367,12 @@ class Brain:
             want.add("space")
         if fire is not None and g.may_shoot() is None:
             if fire == 0:
-                want.add("mouse1")
+                # pulled again and again, not held: a pistol, deagle or rifle fires once per
+                # pull; an automatic keeps firing within each pull
+                # (counted in ticks, so a release is never skipped between two ticks)
+                self.pull_n = self.pull_n + 1 if self.firing else 0
+                if self.pull_n % (PULL_DOWN + PULL_UP) < PULL_DOWN:
+                    want.add("mouse1")
             elif now >= self.fire_next:
                 taps.append("mouse1")
                 self.fire_next = now + fire / 1000
@@ -469,6 +475,8 @@ class Brain:
 def now_ok(brain: Brain, ctx: Ctx) -> bool:
     return ctx.now >= brain.manual_until
 
+
+PULL_DOWN, PULL_UP = 2, 1     # the trigger finger: ticks pressed, ticks released (10 pulls a second)
 
 KEY_ANGLES = {("w",): 0.0, ("d", "w"): 45.0, ("d",): 90.0, ("d", "s"): 135.0, ("s",): 180.0,
               ("a", "s"): -135.0, ("a",): -90.0, ("a", "w"): -45.0}
