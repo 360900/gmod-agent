@@ -127,9 +127,11 @@ class Game:
         self.overlay_open = False   # the Steam overlay covers the game (see steam_overlay.py)
         self.cursors: dict[str, int] = {}   # per agent role: last event each one has seen
         self.orders = {"text": "", "situation": "", "goal": "", "t": 0.0}
+        from .behave import Behaviours
         from .scout import Scout
 
         self.scout = Scout(self, getattr(self.cfg, "scout", "auto"))
+        self.behave = Behaviours(self)
         self.last_call = time.monotonic()
         self.speech = None   # set by speech.attach()
         self.listener = None
@@ -240,6 +242,7 @@ class Game:
         self.roam = Roamer(self, enabled=self.cfg.always_move)
         self.roam.start()
         self.scout.start()
+        self.behave.start()
         from .conlog import ConsoleLog
 
         self.conlog = ConsoleLog(self)

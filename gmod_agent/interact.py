@@ -155,6 +155,9 @@ class Popup:
             return Out()
         g.interact.pending_images.append(img)
         st["closed"] = True
+        ref = (use.target or {}).get("entity") if use is not None else None
+        if ref:
+            g.world.note(ref, "searched")     # behaviours don't go back to it
         g.events.add("instinct", "searched the body: the search window is attached (closed it)")
         brain.finish(it, "done: searched; window attached")
         return Out(taps=("scrolllock",))

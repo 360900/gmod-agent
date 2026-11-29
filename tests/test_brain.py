@@ -768,32 +768,37 @@ class LocalPilotTest(unittest.TestCase):
         g.run_commands = lambda cmd, owner="model": (ran.append(cmd), ([f"#{len(ran) + 50} {cmd}"], []))[1]
         lp = LocalPilot(g, Scout(g, "off"))
         g.driver_seen = _t.monotonic() - 100
+        g.behave.since = _t.monotonic() - 10
         return g, lp, ran
 
     @staticmethod
-    def d(legs="keep", legs_id="-", look="keep", look_id="-", hands="none", hands_id="-"):
-        return {"t": "none", "side": "-", "ahead": "open", "legs": legs, "legs_id": legs_id, "look": look,
-                "look_id": look_id, "hands": hands, "hands_id": hands_id}
+    def d(mode="keep", target="-", hands="none"):
+        return {"t": "none", "side": "-", "ahead": "open", "mode": mode, "target": target, "hands": hands}
 
-    def test_acts_on_what_two_looks_agree_on(self):
+    def test_switches_when_two_looks_agree(self):
         g, lp, ran = self.pilot()
-        lp.decide(self.d(legs="follow", legs_id="p3"))
-        self.assertEqual(ran, [])                                   # one look: could be a slip
-        lp.decide(self.d(legs="follow", legs_id="p3", look="at", look_id="p3"))
-        self.assertEqual(ran, ["follow p3"])
-        lp.decide(self.d(legs="follow", legs_id="p3", look="at", look_id="p3"))
-        self.assertEqual(ran, ["follow p3", "look p3"])             # the look confirmed now too
+        lp.decide(self.d("search", "b2"))
+        self.assertEqual(g.behave.mode, "group")                    # one look: could be a slip
+        lp.decide(self.d("search", "b2"))
+        self.assertEqual((g.behave.mode, g.behave.target), ("search", "b2"))
 
-    def test_never_without_a_target_and_never_a_running_intent_again(self):
+    def test_a_calm_switch_waits_its_turn_cover_goes_at_once(self):
+        g, lp, ran = self.pilot()
+        lp.decide(self.d("explore"))
+        lp.decide(self.d("explore"))
+        self.assertEqual(g.behave.mode, "explore")
+        lp.decide(self.d("hold"))
+        lp.decide(self.d("hold"))
+        self.assertEqual(g.behave.mode, "explore")                  # explore only just started
+        lp.decide(self.d("cover"))
+        lp.decide(self.d("cover"))
+        self.assertEqual(g.behave.mode, "cover")                    # cover never waits
+
+    def test_hunt_needs_a_target(self):
         g, lp, ran = self.pilot()
         for _ in range(3):
-            lp.decide(self.d(hands="attack"))                       # attack whom? nothing happens
-        self.assertEqual(ran, [])
-        it = g.brain.add("move", T.LEGS, P.MODEL, "model", {"point": (0.0, 0.0, 0.0)}, ttl=30)
-        lp.current["legs"] = ("explore", it.id)
-        for _ in range(3):
-            lp.decide(self.d(legs="explore"))
-        self.assertEqual(ran, [])                                   # already exploring
+            lp.decide(self.d("hunt"))
+        self.assertEqual(g.behave.mode, "group")
 
     def test_stands_down_while_a_model_pilot_drives(self):
         import time as _t
@@ -803,3 +808,48 @@ class LocalPilotTest(unittest.TestCase):
         self.assertTrue(lp.active())
         g.driver_seen = _t.monotonic()
         self.assertFalse(lp.active())
+
+
+class BehaviourTest(unittest.TestCase):
+    def game(self):
+        import time as _t
+
+        from test_core import make_game
+
+        g = make_game()
+        ran = []
+
+        def run(cmd, owner="model"):
+            ran.append(cmd)
+            it = g.brain.add("wait", T.LEGS if not cmd.startswith(("id", "look")) else T.HANDS, P.MODEL, owner, ttl=30)
+            return [f"#{it.id} {cmd}"], []
+        g.run_commands = run
+        g.pose = types.SimpleNamespace(current=lambda age=1.0: types.SimpleNamespace(feet=(0.0, 0.0, 0.0)))
+        now = _t.monotonic()
+        return g, ran, now
+
+    def test_group_follows_the_nearest_player_and_explores_alone(self):
+        g, ran, now = self.game()
+        b = g.behave
+        b.tick(now)
+        self.assertEqual(ran, ["explore"])                          # nobody around
+        far = g.world.add("player", (2000.0, 0.0, 0.0))
+        near = g.world.add("player", (300.0, 0.0, 0.0))
+        b._end_all("test")
+        b.tick(now)
+        self.assertEqual(ran[-1], f"follow {near.id} near 160")
+        self.assertNotEqual(near.id, far.id)
+
+    def test_search_goes_to_the_nearest_unsearched_body_then_back_to_the_group(self):
+        g, ran, now = self.game()
+        b = g.behave
+        b1 = g.world.add("body", (500.0, 0.0, 0.0))
+        b2 = g.world.add("body", (100.0, 0.0, 0.0))
+        g.world.note(b2.id, "searched")
+        b.set("search")
+        b.tick(now)
+        self.assertIn(f"id {b1.id}", ran)
+        g.world.note(b1.id, "searched")
+        b._end_all("test")
+        b.tick(now)
+        self.assertEqual(b.mode, "group")
