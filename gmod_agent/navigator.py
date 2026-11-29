@@ -140,7 +140,7 @@ class RouteDriver:
             return Out()
         if self.replan or not self.route or now - self.planned_at > 4.0:
             if not self._plan(brain, it, nav, feet, now):
-                return Out()
+                return self._without_map(brain, it, ctx) if it.live else Out()
         wp = self._advance(feet)
         if wp is None:
             if follow:
@@ -177,6 +177,13 @@ class RouteDriver:
                 self.goal = tuple(float(v) for v in near)
                 res = nav.path(feet, self.goal)
             if not res or not res.get("ok") or len(res["waypoints"]) < 2:
+                e = self.game.world.get(it.target["entity"]) if "entity" in it.target else None
+                if e is not None and e.box is not None and now - e.box_t < 3.0:
+                    # in sight, and the map shows no way: where a player stands is floor (the map
+                    # learns it), and what is in sight is walked to by sight meanwhile
+                    self.game.maps.learn_at(e.pos)
+                    self.planned_at = now - 3.0       # look at the map again in a second
+                    return False
                 brain.finish(it, "failed: no way there on the map; pick another target")
                 return False
         self.route, self.i = res["waypoints"], 1

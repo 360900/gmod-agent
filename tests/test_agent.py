@@ -620,7 +620,7 @@ class FakeNav:
 class WaysTest(World):
     def at(self, g, x, y=0.0, yaw=0.0):
         pose = types.SimpleNamespace(eye=(x, y, 64.0), feet=(x, y, 0.0), yaw=yaw, pitch=0.0)
-        g.pose = types.SimpleNamespace(at=lambda t: pose, current=lambda age=1.0: pose, world_yaw=lambda: yaw)
+        g.pose = types.SimpleNamespace(at=lambda t, within=0.12: pose, current=lambda age=1.0: pose, world_yaw=lambda: yaw)
         return g.ways.look(Image.new("RGB", (W, H)), 0.0)
 
     def game(self):

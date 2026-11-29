@@ -136,28 +136,35 @@ class MapManager:
 
     def _check_floor(self, nav, pose) -> None:
         """Standing still on floor the mesh lacks: the body being there is the proof that it is
-        reached. The mesh is built again with it (a second or two, in the background)."""
+        reached."""
         now = time.monotonic()
-        if nav.locate(pose.feet) is not None or abs(pose.vel[2]) > 20 or self._busy.locked():
+        if nav.locate(pose.feet) is not None or abs(pose.vel[2]) > 20:
             self._off_since = 0.0
             return
         self._off_since = self._off_since or now
-        if now - self._off_since < 1.0 or any(math.dist(pose.feet, p) < 64 for p in self._tried):
+        if now - self._off_since >= 1.0:
+            self.learn_at(pose.feet)
+
+    def learn_at(self, feet) -> None:
+        """Someone stands there (the body, or a player it sees) and the mesh has no floor there:
+        the mesh is built again with it (a second or two, in the background)."""
+        nav, name = self.nav, self.name
+        if (nav is None or feet is None or self._busy.locked() or nav.locate(feet) is not None
+                or any(math.dist(feet, p) < 64 for p in self._tried)):
             return
-        self._tried.append(tuple(pose.feet))
-        name = self.name
+        self._tried.append(tuple(feet))
 
         def run():
             with self._busy:
                 try:
-                    new = nav.learn(pose.feet)
+                    new = nav.learn(feet)
                 except Exception:
                     log.exception("map learn")
                     return
                 if new is not None and self.nav is nav and self.name == name:
                     self.nav = new
-                    self.game.events.add("system", f"Map {name}: learned the floor here "
-                                                   f"({nav.G.N} -> {new.G.N} spots to stand on)")
+                    self.game.events.add("system", f"Map {name}: learned the floor at ({feet[0]:.0f}, {feet[1]:.0f}, "
+                                                   f"{feet[2]:.0f}): {nav.G.N} -> {new.G.N} spots to stand on")
 
         threading.Thread(target=run, daemon=True, name="map-learn").start()
 

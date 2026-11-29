@@ -86,7 +86,9 @@ class Ways:
         """The ways from where the body stood in that frame, a letter each (kept from look to look)."""
         g = self.game
         nav = g.maps.nav if getattr(g, "maps", None) else None
-        pose = g.pose.at(frame_t) if getattr(g, "pose", None) is not None else None
+        # a reading up to a third of a second from the frame will do (our own turns since are known
+        # exactly): with the default every other look had no pose, so no ways, and the letters changed
+        pose = g.pose.at(frame_t, 0.35) if getattr(g, "pose", None) is not None else None
         here = nav.region_of(pose.feet) if nav is not None and pose is not None else -1
         if here < 0:
             self.letters = {}

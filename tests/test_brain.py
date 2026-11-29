@@ -279,6 +279,22 @@ class NavigationTest(World):
         self.assertFalse(burned)
         self.assertTrue(it.status.startswith("done: arrived"), it.status)
 
+    def test_a_player_in_sight_the_map_shows_no_way_to_is_walked_to_by_sight(self):
+        nav = FakeNav()
+        nav.path = lambda start, goal: {"ok": False, "reason": "no path", "waypoints": []}
+        nav.nearest_walkable = lambda p, r=160.0: None
+        g = self.game(nav)
+        learned = []
+        g.maps.learn_at = learned.append
+        self.see(g, {"p1": (600.0, 0.0, 0.0)}, under="p1")       # straight ahead, on floor the map lacks
+        it = g.brain.add("move", T.LEGS, P.MODEL, "actor", {"entity": "p1", "ref": "p1"}, {"near": 100.0, "follow": True}, ttl=5)
+        self.step(g, 0.5)
+        self.assertTrue(it.live and self.held(g, "w"), it.status)   # no "no way there": it walks toward them
+        self.assertEqual(learned[0], (600.0, 0.0, 0.0))              # and where they stand is floor to learn
+        g.world.entities["p1"].box_t -= 10                           # out of sight: then the map decides
+        self.step(g, 1.5)
+        self.assertEqual(it.status, "failed: no way there on the map; pick another target")
+
     def test_never_walks_into_lava_even_with_a_wrong_plan(self):
         nav = FakeNav(honest=False)
         g = self.game(nav)
