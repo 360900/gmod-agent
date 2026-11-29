@@ -176,10 +176,16 @@ The view spins twice and the measured correction is saved.
 ## Data
 
 Every actor answer (with what it was told, how long it took and your position) goes to
-`~/.local/share/gmod-agent/actor/` (`%LOCALAPPDATA%\gmod-agent\actor` on Windows), the frame of
-every answer that wanted someone shot to `actor/shots/`, llama.cpp's own output to
-`actor/llama.log`, and every planner turn with its cost to `.../planner/` (on a subscription the
-cost is what the API would have charged; with `--planner-api-key` every $10 spent is reported). The planner's guide is [`gmod_agent/knowledge/`](gmod_agent/knowledge/):
+`~/.local/share/gmod-agent/actor/` (`%LOCALAPPDATA%\gmod-agent\actor` on Windows) together with
+the frame it saw (an hour per run, the last three runs, about 2 GB at most), the frame of every
+answer that wanted someone shot to `actor/shots/`, llama.cpp's own output to `actor/llama.log`,
+and every planner turn with its cost to `.../planner/` (on a subscription the cost is what the
+API would have charged; with `--planner-api-key` every $10 spent is reported).
+
+`python tools/replay.py actor <run>.jsonl` asks the model again about every recorded frame and
+prints what it decides and how fast, so a changed prompt (`--system`) or server setting
+(`--flags`) is tried on what really happened first; `tools/replay.py planner` does the same for
+the planner's turns. The planner's guide is [`gmod_agent/knowledge/`](gmod_agent/knowledge/):
 TTT's rules, roles, weapons and menus, and this server's rules, in plain Markdown, so edit them
 freely.
 

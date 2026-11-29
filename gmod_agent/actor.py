@@ -121,6 +121,7 @@ class Actor:
         self.model = model
         self.enabled = self.setting != "off"
         self.proc: subprocess.Popen | None = None
+        self.flags: list[str] = []             # more llama.cpp flags (tools/replay.py tries settings with them)
         self.goal = ""
         self.goal_t = 0.0
         self.last: dict | None = None          # the newest answer
@@ -164,9 +165,9 @@ class Actor:
         # with the model's own draft heads first: measured, answers come twice as fast. A model without
         # them (or an older llama.cpp) exits on that flag, and it starts again without.
         for draft in (DRAFT, []):
-            log.info("actor: starting %s (the first start downloads the model)", " ".join(cmd + draft))
+            log.info("actor: starting %s (the first start downloads the model)", " ".join(cmd + self.flags + draft))
             with open(d / "llama.log", "w") as out:
-                self.proc = subprocess.Popen(cmd + draft, stdout=out, stderr=subprocess.STDOUT)
+                self.proc = subprocess.Popen(cmd + self.flags + draft, stdout=out, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + 900
             while time.monotonic() < deadline and not self._stop and self.proc.poll() is None:
                 if self._ready():
