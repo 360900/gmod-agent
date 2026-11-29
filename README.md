@@ -1,21 +1,21 @@
 # gmod-agent
 
-**An LLM that plays Garry's Mod's Trouble in Terrorist Town like a person: it watches the
-screen, listens, talks in voice chat, walks the map and plays by the rules.**
+**Models that play Garry's Mod's Trouble in Terrorist Town like a person: they watch the screen,
+listen, talk in voice chat, walk the map and play by the rules.**
 
-It connects to any MCP client (Claude Code, opencode, ...). The model makes the decisions: where
-to go, whom to trust, what to say, whom to shoot. A local brain carries them out 30 times a
-second: every action is an intent on a part of the body (gaze, legs, stance, trigger, hands,
-voice), so they combine (follow someone, talk and fire back at once), and each is re-checked
-every tick against what it knows (the trigger holds the moment someone else is under the
-crosshair). It only uses what a player sees and hears. Speech, hearing and vision run on your
-own machine.
+Two models share the work. A **small vision model on your GPU** (the actor) looks at the screen
+several times a second and decides what the body does right now: where to walk, whom to look at,
+whom to shoot, which key to press. **Claude** (the planner, through Claude Code) thinks about the
+round every few seconds, gives the actor its goal in plain words and does all the talking. Code
+carries the actor's decisions out 30 times a second: aim that follows a person, routes on the map,
+a trigger that only fires while that very person is under the crosshair. It only uses what a
+player sees and hears. Speech, hearing and vision run on your own machine.
 
 Runs on **Windows** and **Linux**.
 
 > **Bots are not welcome everywhere.** Only play where the server allows it, and put that
 > server's rules in [`gmod_agent/knowledge/server_rules.md`](gmod_agent/knowledge/server_rules.md):
-> the model reads them and follows them.
+> the planner reads them and follows them.
 
 ---
 
@@ -23,48 +23,50 @@ Runs on **Windows** and **Linux**.
 
 | | |
 |---|---|
-| **See** | The game window, live, with aim rulers, a radar of what's around and a depth reading in metres. It finds players on screen, places them on the map and reads their names (under the crosshair, on the voice chat panels), and reads HP and ammo from the HUD. |
-| **Hear** | Game sounds with direction, named from the game's own sound files ("gunshot: Deagle, 30° left"), and voice chat as text, transcribed locally. |
-| **Talk** | It speaks in voice chat through a virtual microphone (Voicemod, VB-CABLE, ...) with [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), optionally in a custom voice ([Applio](https://github.com/IAHispano/Applio) RVC models), and types in chat. It knows who said each line, waits for a pause before speaking and stops if someone talks over it. |
-| **Know the map** | Its exact position (from the game's console, or the `cl_showpos` numbers on screen) and the map's walls, floors, lava, water, doors and ladders, read from the map file the game already has. Hidden things a player can't see (traps that are off, traitor-only doors) are left out. |
-| **Move** | Routes to anything it points at, a named area or a marked place: around walls, never into lava or off a deadly drop, crouch-jumping onto ledges, opening doors, climbing ladders, swimming. It looks where it walks and glances around, learns obstacles it bumps into, and keeps walking when a fight holds the view. |
-| **Fight** | It picks the target. The brain aims like a decent human, with reaction time and imperfect tracking, and fires only while that player, by box and by name, is under the crosshair. When shot at, it turns to the shooter and fires back if exactly one player is there. |
-| **Follow the round** | Its role, the round state, every chat line word for word, bodies found and their roles, and KOS calls from chat, voice and **last words**. A KOS in a dying player's last words lets an Innocent hunt that player unless they're proven innocent. |
-| **Use things** | Doors, buttons, bodies (search), the Traitor and Detective shops (including scrolling long item lists), the Magneto-stick to pick up, carry and push props. |
-| **Stay safe** | Input stops the moment you switch away from the game or open the Steam overlay. Frames of the overlay are never sent to the model. Esc is refused. A web page lets you pause it at any time. |
+| **See** | The game window, live. A person detector marks everyone on screen (bodies on the floor apart), and the actor reads the scene itself: names, weapons, fights, doors, menus. HP and ammo come from the HUD. |
+| **Hear** | Game sounds with direction, named from the game's own sound files ("gunshot: Deagle, 30° left"), and voice chat as text, transcribed locally, with who said it. |
+| **Talk** | It speaks in voice chat through a virtual microphone (Voicemod, VB-CABLE, ...) with [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), optionally in a custom voice ([Applio](https://github.com/IAHispano/Applio) RVC models). It waits for a pause before speaking and stops if someone talks over it. |
+| **Know the map** | Its exact position (from the game's console) and the map's walls, floors, lava, water, doors and ladders, read from the map file the game already has. Hidden things a player can't see (traps that are off, traitor-only doors) are left out. |
+| **Move** | The actor says where; routes go around walls, never into lava or off a deadly drop, through doors, up ladders and onto ledges. Legs that push without moving stop and the actor is told. |
+| **Fight** | The actor picks the target the moment something happens; the aim follows that person like a decent human would, and the trigger fires only while that person, by box and by name, is under the crosshair. Shot at, it turns to the shooter at once and fires back when exactly one player is there. |
+| **Follow the round** | Its role, the round state, every chat line, bodies found and their roles, and last words, from the console; the planner keeps its own notes on who did what. |
+| **Stay safe** | Input stops the moment you switch away from the game or open the Steam overlay; frames of the overlay are never sent anywhere. A web page lets you pause it at any time. |
 
 ## How it works
 
 ```
- you / runner ──► MCP client(s) ──HTTP──► gmod-agent daemon ──► Garry's Mod
- (Claude Code,     one model, or a        ├ vision: capture, HUD, depth, person detector, scout
-  opencode)        team of three:         ├ hearing: sound recognizer, speech-to-text
-                   strategist + pilot     ├ voice: text-to-speech (+ RVC) into a virtual mic
-                   + voice                ├ brain: intents on body tracks, routes, reflexes
-                                          ├ world model: map, players, bodies, places
-                                          ├ console.log: position, map, role, chat, last words
-                                          └ web UI: live view, intents, pause button
+ Claude (planner, via Claude Code)      every few seconds: the round, the GOAL, voice lines
+            │ GOAL
+            ▼
+ small vision model (actor, llama.cpp)  several times a second: go / look / shoot / key
+            │ answer
+            ▼
+ executor + brain (30 Hz)               aim, routes, trigger guard, keys and mouse
+            ▲
+ senses: capture, person detector, HUD, console.log (position, map, role, chat), sounds,
+         voice chat transcripts, the map file
+ reflex: shot at → turn to the shooter and fire back (no model involved)
 ```
 
-- **Solo:** one model sees, decides, talks and acts.
-- **Duo** (`play --duo`): a **strategist** (Opus) thinks about the round and publishes orders,
-  a fast **pilot** (Sonnet) carries them out moment to moment, and a **voice** agent (Sonnet)
-  holds the conversations. The pilot may only shoot whom the strategist names, or someone
-  who is shooting at it right now.
-- **Scout** (optional): a small local vision model looks at the screen several times a second
-  and calls out threats, people and what's ahead; a confirmed threat turns the body and sends
-  it to cover at once, and every change wakes the pilot. It needs
-  [llama.cpp](https://github.com/ggml-org/llama.cpp) with a GPU; the daemon starts
-  `llama serve` with Qwen3.5-2B (about 2 GB of VRAM, downloaded on first use) by itself.
-- **Local pilot** (`play --duo --pilot-model local`): no model pilot. The scout's model gives
-  the orders about four times a second, choosing a behaviour (stay with the group, search
-  bodies, explore, hunt a target, take cover, hold), and the body carries it out on its own
-  through the brain. The strategist still plans the round, and shooting follows the same
-  rules.
+- **Actor:** the newest frame with a number on every person, the GOAL, its state (health, being
+  hurt, sounds, blocked legs) and its last answers. Everything that happens in the moment is its
+  call; it never waits for the planner. Default model: Qwen3.5-4B (Q4, about 3 GB of VRAM),
+  started by the daemon through llama.cpp and downloaded on first use; `--actor-model` picks another.
+- **Planner:** Claude through Claude Code (`claude -p`), so it runs on your Claude subscription,
+  not per-token API billing. It writes the actor's GOAL in short literal sentences, decides what
+  to say, and keeps notes on the round.
+- **Watching:** `gmod-agent --watch` sends no input: both models decide while you play, and
+  their answers are logged next to what you did (see Data below).
 
 ---
 
 ## Install
+
+Both systems also need:
+
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama serve` or `llama-server` on the PATH)
+  and a GPU with about 4 GB of free VRAM next to the game, for the actor;
+- [Claude Code](https://code.claude.com) (`claude` on the PATH), logged in, for the planner.
 
 ### Windows
 
@@ -101,10 +103,12 @@ The first start downloads about 700 MB of speech, sound and text models.
 2. **Add `-condebug` to the launch options** (Steam → Garry's Mod → Properties → Launch Options).
    The game then writes its console to `garrysmod/console.log`. That gives the bot its exact
    position, the map, its role, the round state and every chat line. On first start the
-   daemon binds **F9** to `getpos` (in `cfg/gmod-agent.cfg`, run from `autoexec.cfg`), so
-   **restart the game once** afterwards. Also type `cl_showpos 1` in the console once (it's
-   saved): without `-condebug` the bot reads its position from those numbers and recognizes the
-   map by where it walks. Without either it still plays, steering by sight alone.
+   daemon binds **keypad 0** to `getpos` (in `cfg/gmod-agent.cfg`, run from `autoexec.cfg`) and
+   presses it a few times a second while it plays, so **restart the game once** afterwards (or
+   type `exec gmod-agent` in its console). Not an F key: one pressed while you hold Ctrl would be a
+   desktop shortcut. Also type `cl_showpos 1` in the console once (it's saved): without
+   `-condebug` the bot reads its position from those numbers and recognizes the map by where it
+   walks. Without either it still plays, steering by sight alone.
 3. **Push-to-talk on X** (TTT's default, `+voicerecord`); `--ptt-key` if yours differs.
 4. For routes, the map file (`.bsp`) must be on your PC. It is for any map you've played or
    downloaded: loose in `garrysmod/maps` or inside a workshop `.gma` in the cache. The first
@@ -139,30 +143,20 @@ Start the game and join a server, then start the daemon:
 .venv\Scripts\gmod-agent --name "<your in-game name>"
 ```
 
-The name lets the model recognize itself in chat and when people talk to it, and is
-remembered. On Linux you pick the game window once.
+The name lets the planner recognize itself in chat and when people talk to it, and is
+remembered. On Linux you pick the game window once. The first start downloads the actor's model
+(about 3 GB). From then on it plays: the actor drives the body, the planner sets goals and talks.
+Switch to another window or pause it in the web UI to take the controls back.
 
-Then let a model play, in a second terminal:
-
-```powershell
-.venv\Scripts\gmod-agent play --duo      # strategist (Opus) + pilot (Sonnet) + voice (Sonnet)
-.venv\Scripts\gmod-agent play --duo --pilot-model local   # the local model gives the orders (needs the scout)
-.venv\Scripts\gmod-agent play            # one model (Claude Code)
-.venv\Scripts\gmod-agent play --model haiku
-.venv\Scripts\gmod-agent play --client opencode --model <provider/model>
-```
-
-`play` keeps the agents running round after round and starts each round with a fresh context.
-Notes the model saves with `remember` carry over.
-
-**Interactive:** open Claude Code in this folder (`.mcp.json` connects it to the daemon) and type
-`/play`. Any other MCP client works with `http://127.0.0.1:8765/mcp`. The duo uses
-`/strategist/mcp`, `/pilot/mcp` and `/voice/mcp`.
+**Watch first:** `gmod-agent --watch` plays nothing. Both models decide while you play and their
+answers are logged, so you can see what it would have done before letting it play. It still
+presses keypad 0 for your position while the game is focused.
 
 ### Web UI
 
-**http://127.0.0.1:8765/** shows what the model sees, its intents, the events and a **pause**
-button. `--lan` serves it to your phone on the local network, protected by a token.
+**http://127.0.0.1:8765/** shows the game, what the actor saw with its marks, its last answer,
+the planner's goal, the events and a **pause** button. `--lan` serves it to your phone on the
+local network, protected by a token.
 
 ### Calibrate the aim
 
@@ -175,33 +169,13 @@ detailed wall and run:
 
 The view spins twice and the measured correction is saved.
 
-## What the model can do
+## Data
 
-Everything goes through a handful of tools: `look`, `act`, `zoom`, `wait_for`, `say`, `chat`,
-`remember`, `guide`, `evidence`, `set_orders` (strategist). `act` takes commands: `;` runs them
-side by side, `>` chains them, each answers with an intent id, and every result shows what the
-body is DOING and which players, bodies and places it KNOWS (`p3`, `b2`, ...). For example
-`crouch; id b2 > attack p4`. Targets are ids, names, pixels of the picture, `area C4` or
-`dir yaw`.
-
-| Command | What it does |
-|---|---|
-| `move <target>` · `follow <target>` | Walk there on a planned route · keep near a player. |
-| `look <target>` · `aim yaw pitch` | Keep looking at it (a player is tracked) · turn by degrees. |
-| `attack <target>` · `fire` · `shoot` | Aim and fire only while that player is under the crosshair · pull the trigger. |
-| `id <target>` · `use <target>` | Walk to a body, search it and get the search window · walk up to something and press E. |
-| `crouch` · `stand` · `jump` · `walk w+a 800` | Stance · a crouch jump (says so if it was too high) · raw keys. |
-| `cover` · `explore` | Out of the attacker's sight · to the nearest unvisited part of the map. |
-| `where` · `map` · `mark <name>` · `ladder` | Where you are · a picture from above · save a place · climb the nearest ladder. |
-| `cancel #5` · `stop` | End one intent · all of yours. |
-| `tap e` · `click x y` · `scroll -3 x y` | Raw keys · click menus · scroll a menu list (shop items). |
-| `tap 3` · `scores` · `sweep` | Hold a weapon slot (returns the weapon list) · the scoreboard · look all around. |
-| `grab x y` · `drop` · `push x y` · `pull x y` | The Magneto-stick: pick up, let go, shove and drag props. |
-| `roam on` / `roam off` | Keep walking on its own between turns, looking around as it goes. |
-
-The model reads TTT's rules, roles, weapons, shop items, menus and this server's rules with
-`guide`. They live in [`gmod_agent/knowledge/`](gmod_agent/knowledge/) and are plain Markdown,
-so edit them freely.
+Every actor answer (with what it was told and your position) goes to
+`~/.local/share/gmod-agent/actor/` (`%LOCALAPPDATA%\gmod-agent\actor` on Windows), every planner
+turn to `.../planner/`. The planner's guide is [`gmod_agent/knowledge/`](gmod_agent/knowledge/):
+TTT's rules, roles, weapons and menus, and this server's rules, in plain Markdown, so edit them
+freely.
 
 ## Options
 
@@ -210,15 +184,16 @@ so edit them freely.
 | Option | |
 |---|---|
 | `--name` | Your in-game name (remembered). |
-| `--always-move` / `--no-always-move` | Keep walking between model turns (remembered). |
 | `--voice`, `--voice-device`, `--rvc-model`, `--rvc-pitch`, `--gpu-voice` | Voice, see above. |
-| `--scout` | `auto` (llama.cpp if installed), `off`, or an OpenAI-compatible chat URL (remembered). |
+| `--actor`, `--actor-model` | The actor: `auto` (llama.cpp, started by the daemon), `off`, or an OpenAI-compatible chat URL; the GGUF it runs (remembered). |
+| `--planner-model` | The planner's Claude model, e.g. `sonnet` (default) or `opus` (remembered). |
+| `--planner-api-key` | Let the planner use `ANTHROPIC_API_KEY` (per-token billing) instead of the Claude Code login. |
+| `--watch` | Send no input: the models only decide and log. |
 | `--ptt-key` | Push-to-talk key (default `x`). |
-| `--image-width` | Width of frames sent to the model (smaller = faster turns). |
 | `--fov`, `--sensitivity` | Override what's read from the game's config. |
 | `--keyboard-layout` | Linux: layout for typing chat, e.g. `de`. |
-| `--no-listen`, `--no-speak`, `--no-instincts`, `--no-focus-guard` | Turn parts off. |
-| `--lan`, `--auth`, `--host`, `--port` | Web UI and MCP access. |
+| `--no-listen`, `--no-speak`, `--no-instincts`, `--no-focus-guard` | Turn parts off (`--no-instincts`: no shoot-back reflex, no safety stops). |
+| `--lan`, `--auth`, `--host`, `--port` | Web UI access. |
 
 `gmod-agent train-sounds` retrains the sound recognizer on the game's and the server's own
 sound files, which helps on servers with custom weapons.
@@ -227,8 +202,11 @@ sound files, which helps on servers with custom weapons.
 
 - **"position unknown: no live console.log"**: add `-condebug` to the launch options and
   restart the game.
-- **"F9 doesn't print getpos"**: restart the game once, so `autoexec.cfg` runs
-  `exec gmod-agent`; or bind it yourself in the console: `bind F9 getpos`.
+- **"keypad 0 doesn't print getpos"**: restart the game once, so `autoexec.cfg` runs
+  `exec gmod-agent`, or type `exec gmod-agent` in its console.
+- **"The actor (small vision model) is unavailable"**: install llama.cpp so `llama serve` (or
+  `llama-server`) is on the PATH, or point `--actor` at a running OpenAI-compatible server.
+- **"planner off"**: install Claude Code and log in (`claude`), so `claude -p` works.
 - **"no way there on the map"**: that area is only reached by a lift, a button-opened door or a
   traitor door. Pick another target.
 - **"position unknown"** without `-condebug`: type `cl_showpos 1` in the game's console.
@@ -242,21 +220,19 @@ sound files, which helps on servers with custom weapons.
 
 | | |
 |---|---|
-| `gmod_agent/server.py` | MCP server, tools, web UI, command line |
-| `gmod_agent/game.py` | the game session: commands, events, status line |
-| `gmod_agent/brain.py`, `commands.py` | intents on body tracks, the executive, the command language |
-| `gmod_agent/worldmodel.py`, `perceive.py`, `ocr.py` | players, bodies and places; the detector and name reading |
-| `gmod_agent/navigator.py`, `reflex.py`, `roam.py` | routes, reflexes (shot at, lava), roaming |
+| `gmod_agent/server.py` | the daemon: command line, web UI |
+| `gmod_agent/game.py` | the game session: senses, guards, events, the state lines the models read |
+| `gmod_agent/actor.py` | the actor: the small vision model's loop, its marks and its prompt |
+| `gmod_agent/planner.py` | the planner: Claude through Claude Code, goals and voice lines |
+| `gmod_agent/executor.py`, `brain.py` | the actor's answers as intents; the 30 Hz executive (aim, trigger guard, keys) |
+| `gmod_agent/navigator.py`, `reflex.py` | routes on the map; the shoot-back reflex and the safety stops |
+| `gmod_agent/worldmodel.py`, `perceive.py`, `track.py`, `ocr.py` | players and bodies; the person detector and name reading |
 | `gmod_agent/world/` | map files: geometry, walkable grid, route planner, map identification |
-| `gmod_agent/pose.py`, `showpos.py`, `maps.py` | exact position and the current map |
-| `gmod_agent/conlog.py`, `evidence.py` | console log (position, map, chat, role) and round evidence |
-| `gmod_agent/body.py`, `track.py`, `nav.py` | HUD, hits and deaths; the person detector; depth steering |
-| `gmod_agent/depth.py`, `view.py` | depth in metres, frames for the model |
-| `gmod_agent/scout.py`, `localpilot.py`, `behave.py` | the scout and the local pilot (a small local vision model), and the behaviours it orders |
+| `gmod_agent/pose.py`, `showpos.py`, `maps.py`, `conlog.py` | exact position, the current map, the console log (role, round, chat) |
+| `gmod_agent/body.py`, `depth.py`, `view.py` | HUD, hits and deaths, blocked legs; depth in metres; projection |
 | `gmod_agent/audio*.py`, `speech.py`, `rvc*.py` | hearing, speech in and out, voice conversion |
 | `gmod_agent/capture*`, `inputdev*`, `focus*` | screen capture, virtual input, focus guard per platform |
-| `gmod_agent/runner.py` | `gmod-agent play`: runs the agents round after round |
-| `gmod_agent/knowledge/` | what the model knows: TTT, the server's rules, how to play |
+| `gmod_agent/knowledge/` | what the planner knows: TTT and the server's rules |
 
 ## License
 

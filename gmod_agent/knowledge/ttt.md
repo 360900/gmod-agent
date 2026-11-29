@@ -53,7 +53,7 @@ Traitors. Detectives gain credits whenever a Traitor dies.
 | R | reload |
 | E | use: open doors, press map buttons (traitor traps), search bodies, pick up some items |
 | Alt + E | search a body covertly, without confirming the death (useful for Traitors) |
-| 1-9 / mouse wheel | weapon slots / cycle weapons; both open the weapon list (by default Mouse1 confirms the pick; `tap 1-9` does that for you) |
+| 1-9 / mouse wheel | weapon slots / cycle weapons; both open the weapon list (by default Mouse1 confirms the pick) |
 | Q | drop the current weapon (to swap for another one on the floor) |
 | Z | drop ammo for the current weapon |
 | V | switch between equipment items |
@@ -84,7 +84,7 @@ Traitors. Detectives gain credits whenever a Traitor dies.
 Slots: 1 crowbar (melee; its secondary fire pushes players), 2 pistols, 3 heavy weapons,
 4 grenades, 5 Magneto-stick (carry props and bodies), 6-8 equipment. You can hold one weapon
 per slot; walking over a weapon picks it up only if that slot is free (press Q to drop yours
-first). Before going for a weapon, check what you carry: `tap 3` (or 2) holds that slot and shows
+first). Before going for a weapon, check what you carry: slot 3 (or 2) holds that slot and shows
 your weapon list. Already have one there? Leave the floor weapon alone.
 
 | Weapon | Slot | Damage | Clip | Notes |
@@ -107,8 +107,8 @@ Detective can scan.
 
 Press C during the round (Traitor or Detective). Every item costs 1 credit, you can only buy what
 you have a free slot for, and some items are limited to one per round. Servers often add many
-items: the item list (icons, left) may hold more than fits; scroll it with `scroll -3 x y` on the
-list (negative = down) and look again. Click an item to read it, then the buy button
+items: the item list (icons, left) may hold more than fits; scroll it with the mouse wheel on the
+list and look again. Click an item to read it, then the buy button
 ("Buy Equipment" / "Receive"), or double-click it. Close the menu with its Close button or C.
 
 Traitor items:
@@ -142,10 +142,10 @@ Detective items:
 
 ## Magneto-stick
 
-Everyone carries it in slot 5. Right click (`grab x y`) picks up a prop you aim at within about 2 m
+Everyone carries it in slot 5. Right click picks up a prop you aim at within about 2 m
 if it weighs under 45 kg and you aren't standing on it; heavier props are pulled toward you a
-bit instead (`pull x y` repeats that to drag them). Left click (`push x y`) shoves a prop away.
-While holding something, either button drops it with a small shove where you look (`drop`).
+bit instead (repeat it to drag them). Left click shoves a prop away.
+While holding something, either button drops it with a small shove where you look.
 Bodies can be carried too (drag them with right click).
 
 Uses: block a doorway or a corridor with a crate or a table; stand a crate against a wall to climb
@@ -159,9 +159,9 @@ prop-killing (RDM); never throw props at players you may not shoot.
 
 When someone dies while typing, their text is sent as their last words: "(LAST WORDS) Bob: kos
 mike" in chat. A KOS in last words names the killer: Innocents and Detectives hunt that player
-unless they are proven innocent (a Detective, a passed traitor tester, cleared by evidence). The
-EVIDENCE line in your results tracks it; when you prove someone innocent, record it with the
-`evidence` tool so nobody hunts them. As Traitor, never act on it against your own team.
+unless they are proven innocent (a Detective, a passed traitor tester, cleared by evidence). Keep
+track of it in your notes; when someone is proven innocent, note that too, so nobody gets hunted
+by mistake. As Traitor, never act on it against your own team.
 
 ## Bodies, DNA and C4
 
@@ -179,7 +179,7 @@ EVIDENCE line in your results tracks it; when you prove someone innocent, record
 
 ## Scoreboard
 
-Hold Tab (the `scores` command takes one sharp look and lets go). Sections, top to bottom:
+Hold Tab. Sections, top to bottom:
 - **Terrorists (n)**: players alive as far as everyone knows.
 - **Missing In Action (n)**: dead, but their body hasn't been found. ONLY Traitors (and the dead
   and spectators) see this section. If you see it while alive, you are a Traitor: never say who
@@ -210,8 +210,8 @@ you kicked. Never shoot without a reason.
 
 ## What to do
 
-- **Preparing**: get a primary (slot 3) and a pistol, plus ammo if you see some; `tap 3` and `tap 2`
-  first to see whether you already have them. Don't shoot anyone.
+- **Preparing**: get a primary (slot 3) and a pistol, plus ammo if you see some; check slots 3
+  and 2 first to see whether you already have them. Don't shoot anyone.
   Note who is near you.
 - **Round start**: check the role box. As Traitor, read the teammate list in the popup and plan.
   As Detective, buy items (C).
@@ -250,7 +250,7 @@ waiting; never click Yes, Connect, Disconnect or Quit.
 - **Idle popup** ("moved into Spectator-only mode"): click the button that disables it, or
   open F1 > Settings and untick spectator-only.
 - **Server rules / MOTD window**: close with its X button.
-- **Scoreboard**: hold Tab (or use `scores`). The cursor works while it is open. See "Scoreboard".
+- **Scoreboard**: hold Tab. The cursor works while it is open. See "Scoreboard".
 - If the mouse doesn't turn the view, a menu has the cursor. Close it (its X or Close button,
   or the key that opened it; never Esc, which opens Garry's Mod's main menu) before trying to
   look around.
