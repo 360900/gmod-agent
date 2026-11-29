@@ -215,11 +215,7 @@ class World(unittest.TestCase):
         whose box holds the crosshair."""
         w = g.world
         for pid, pos in people.items():
-            e = w.get(pid) or w.add("player", pos)
-            if e.id != pid:   # make the test's ids the entity ids
-                w.entities.pop(e.id)
-                e.id = pid
-                w.entities[pid] = e
+            e = w.entities.setdefault(pid, worldmodel.Entity(pid, pos, self.clock.t))
             e.pos, e.seen = pos, self.clock.t
             cx = W / 2 if pid == under else W / 2 + 400
             e.box, e.box_t = (cx - 40, H / 2 - 150, cx + 40, H / 2 + 150), self.clock.t
@@ -485,7 +481,6 @@ class MouseFreeTest(unittest.TestCase):
         y, _ = g.turn(45.0, 0.0, 26)                             # capped: the rest comes next ticks
         self.assertLess(y, 45.0)
         self.assertGreater(y, 0.0)
-        self.assertAlmostEqual(g.turn_fully(45.0, 0.0, 26)[0], 45.0)   # set amounts still arrive whole
 
     def test_overview_takes_the_input(self):
         f = self.guard()

@@ -214,15 +214,9 @@ def same_name(a: np.ndarray, b: np.ndarray) -> bool:
     return False
 
 
-# --- following a target --------------------------------------------------------------------
 def is_viewmodel(b, w: int, h: int) -> bool:
     """Our own hands and gun: they reach the bottom edge on the lower right."""
     return b[3] > h * 0.96 and (b[0] + b[2]) / 2 > w * 0.4
-
-
-def natural_ms(degrees: float) -> float:
-    """Small corrections are instant; bigger flicks take a few frames."""
-    return 0.0 if degrees < 3 else min(250.0, degrees * 4)
 
 
 if __name__ == "__main__":

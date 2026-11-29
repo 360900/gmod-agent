@@ -254,11 +254,6 @@ class BodyTest(unittest.TestCase):
         h = read_hud(Image.new("RGB", (2560, 1440), (70, 80, 90)))  # no HUD: spectating, custom HUD
         self.assertEqual((h.role, h.hp, h.ammo), (None, None, None))
 
-    def test_status_line_leaves_role_to_the_model(self):
-        from gmod_agent.body import Hud
-        text = Hud(role="traitor", hp=43, ammo=0.5).text()
-        self.assertEqual(text, "HP 43 | clip 50%")
-
     def test_walk_and_shoot_continue_in_background(self):
         from gmod_agent.brain import P, T
 
@@ -282,7 +277,6 @@ class BodyTest(unittest.TestCase):
     def test_sounds_never_turn_the_view(self):
         g = make_game()
         for label, b in [("gunshot: Deagle", 60), ("scream", -120), ("footsteps", 150)]:
-            g.body.last_instinct_turn -= 1
             g.body.on_sound(audio.SoundEvent(id=1, t_start=0, bearing=b, level_db=-15, onset_db=20,
                                              impulsive=True, label=label))
         self.assertEqual(g.input.turns, [])
@@ -382,7 +376,6 @@ class RoundTest(unittest.TestCase):
         for t in range(70, 90):
             b._round_tick("none", t)     # the HUD reads grey for 20 s: ignored
         self.assertEqual(hits, [])
-        self.assertIn("ROLE TRAITOR", g.status_line())   # the console's role, for every fresh session
         g._on_console("round", 4)
         self.assertEqual(hits, [1])
 
@@ -739,7 +732,6 @@ class SteamOverlayTest(unittest.TestCase):
         g.set_overlay(True)
         self.assertFalse(g.input.held)                     # keys let go at once
         self.assertFalse(g.input_allowed())
-        self.assertIn("STEAM OVERLAY", g.status_line())
         with self.assertRaises(InputBlocked):
             g.check_input()
         with self.assertRaises(InputBlocked):
@@ -892,7 +884,7 @@ class DeadTest(unittest.TestCase):
         for k in range(70):               # ...then the bar is gone for 7 s: killed, spectating
             read(None, 13.3 + k * 0.1)
         self.assertTrue(b.dead)
-        self.assertIn("DEAD", g.status_line())
+        self.assertIn("dead", g.state_text())
         read(100, 30.0)
         read(100, 30.1)                   # a real health bar again: alive
         self.assertFalse(b.dead)

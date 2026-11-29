@@ -94,17 +94,6 @@ class MapManager:
 
         threading.Thread(target=run, daemon=True, name="map-load").start()
 
-    def remember_place(self, name: str, feet) -> None:
-        """A place the model marked, kept for this map across rounds and restarts."""
-        st = self._state()
-        places = st.setdefault("places", {}).setdefault(self.name or "?", {})
-        places[name] = [round(float(v), 1) for v in feet]
-        self._save(st)
-
-    def _restore_places(self, name: str) -> None:
-        for label, p in self._state().get("places", {}).get(name, {}).items():
-            self.game.world.add("thing", tuple(p), name=label)
-
     def new_round(self) -> None:
         """Round over (maybe a map change too): positions from before don't vouch for what comes."""
         if self.state != "ready":
@@ -180,7 +169,6 @@ class MapManager:
             return
         self.nav, self.state, self.detail = nav, "ready", ""
         self._remember(name)
-        self._restore_places(name)
         self.game.events.add("system", f"Map {name} ready ({time.monotonic() - t0:.1f} s): goto plans paths "
                                        "on the map, around walls, lava and deadly drops")
 

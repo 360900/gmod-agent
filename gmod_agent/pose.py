@@ -65,12 +65,6 @@ def wrap(deg: float) -> float:
     return (deg + 180.0) % 360.0 - 180.0
 
 
-def forward(yaw: float, pitch: float = 0.0) -> tuple[float, float, float]:
-    """Unit view vector from Source angles (pitch + down)."""
-    p, y = math.radians(pitch), math.radians(yaw)
-    return (math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), -math.sin(p))
-
-
 class PoseTracker:
     """Reads cl_showpos from every new frame in its own thread; see the module docstring."""
 
@@ -82,7 +76,6 @@ class PoseTracker:
         self.yaw_offset: float | None = None   # world yaw = offset - yaw_total
         self._offset_cand: tuple[float, int] | None = None
         self.history: deque[Pose] = deque(maxlen=90)   # ~3 s at 30 fps
-        self.cond = threading.Condition()
         self.seen_text = 0.0                   # last time any showpos field was readable
         self.reads = self.fails = 0
         self.listeners: list = []              # called with each new Pose (map id, world model)
@@ -149,10 +142,6 @@ class PoseTracker:
             return None
         return wrap(self.yaw_offset - self.game.yaw_total)
 
-    def world_pitch(self) -> float:
-        """Source pitch (+ down) right now, from the corrected estimate."""
-        return -self.game.input.pitch
-
     def text(self) -> str:
         p = self.current(1.0)
         if p is None:
@@ -164,12 +153,6 @@ class PoseTracker:
                     if time.monotonic() - self.seen_text > 5 else "")
         x, y, z = p.feet
         return f"at ({x:.0f}, {y:.0f}, {z:.0f})"
-
-    def wait_new(self, after: float, timeout: float) -> Pose | None:
-        with self.cond:
-            self.cond.wait_for(lambda: self.pose is not None and self.pose.t > after, timeout)
-        p = self.pose
-        return p if p is not None and p.t > after else None
 
     # loop ---------------------------------------------------------------------------------
     def _loop(self) -> None:
@@ -242,10 +225,8 @@ class PoseTracker:
             if prev.crouched != crouched:   # the eye moves 36 u when ducking, the body doesn't
                 vel = (vel[0], vel[1], prev.vel[2])
         pose = Pose(t, tuple(r.pos), yaw, pitch, r.vel, vel, crouched)
-        with self.cond:
-            self.pose = pose
-            self.history.append(pose)
-            self.cond.notify_all()
+        self.pose = pose
+        self.history.append(pose)
         for fn in list(self.listeners):
             try:
                 fn(pose)

@@ -535,7 +535,7 @@ class Look:
                 st["aim_until"] = ctx.now + random.uniform(0.4, 1.0)
             err = box_turn(ctx, e, st["aim_at"] if combat else (0.0, 0.25))
         elif e is not None or "point" in t:
-            p = target_point(ctx, it, 56.0 if e is not None and e.kind == "player" else t.get("dz", 0.0))
+            p = target_point(ctx, it, 56.0 if e is not None else t.get("dz", 0.0))
             err = aim_turn(ctx, p) if p is not None else None
             if err is None and e is not None:
                 return Out()   # an entity out of sight without a position: hold still

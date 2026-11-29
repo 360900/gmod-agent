@@ -90,13 +90,6 @@ class EventLog:
         with self.cond:
             return [e for e in self.items if e.id > after_id]
 
-    def since_with_last(self, after_id: int) -> tuple[list[Event], int]:
-        """Events after after_id and the id of the newest one, read under one lock, so an event
-        added meanwhile is neither lost nor shown twice."""
-        with self.cond:
-            return [e for e in self.items if e.id > after_id], self.next_id - 1
-
-
 TURN_RATE_MIN, TURN_RATE_MAX = 15.0, 200.0   # mouse counts per ms (227 counts/deg: 66 to 880 deg/s)
 NOTE_S = 2.0                                 # how long a hit, a sound or a blocked step stays news
 NEWS_S = 10.0                                # and what was said or announced
@@ -127,7 +120,6 @@ class Game:
         self._overshoot_t = 0.0
         self._far_t = 0.0
         self.blocked: tuple[float, str] | None = None   # (time, what) the legs ran into
-        self.round_no = 0
         self.typing = threading.Event()   # chat is being typed: nothing else may press keys
         from .actor import Actor
         from .brain import Brain
@@ -344,7 +336,6 @@ class Game:
 
     def on_round_boundary(self) -> None:
         """Called when a round ends (console.log, or the HUD without it)."""
-        self.round_no += 1
         self.body.dead = False
         self.round_changed()
         if self.maps is not None:
@@ -440,18 +431,6 @@ class Game:
         self.turn_log.append((time.monotonic(), y, p))
         self.yaw_total += y
         return y, p
-
-    def turn_fully(self, yaw: float, pitch: float = 0.0, ms: float = 0.0) -> tuple[float, float]:
-        """A turn by a set amount (not chasing a target): as many capped turns as it takes. Stops
-        early when the game lets go of the mouse or at the pitch limit."""
-        dy = dp = 0.0
-        deadline = time.monotonic() + 3.0
-        while (abs(yaw - dy) > 0.05 or abs(pitch - dp) > 0.05) and time.monotonic() < deadline:
-            y, p = self.turn(yaw - dy, pitch - dp, ms)
-            if abs(y) < 1e-6 and abs(p) < 1e-6:
-                break
-            dy, dp = dy + y, dp + p
-        return dy, dp
 
     def _on_drift(self, frac: float) -> None:
         """The cursor got `frac` of the way from the window's middle to its edge."""
@@ -568,43 +547,6 @@ class Game:
         self.check_overlay_now()
         nx, ny = self.focus.to_desktop(fx, fy)
         self.input.click_at(nx, ny, self.input.code("mouse1"))
-
-    def status_line(self) -> str:
-        foc = "focused" if self.focus.focused else "NOT FOCUSED"
-        if self.overlay_open:
-            foc = "STEAM OVERLAY OPEN (paused, no frames)"
-        if self.paused:
-            foc = "PAUSED"
-        parts = [foc]
-        if hasattr(self, "body") and self.body.dead:
-            parts.append("DEAD: out until the next round")
-        con = self.conlog
-        if con is not None and con.role and con.round_state == 3:
-            # the console says it exactly; reading the role box from the picture misreads it
-            # (the shop over it, a dark scene)
-            parts.append(f"ROLE {con.role.upper()}")
-        hud = self.body.hud.text() if hasattr(self, "body") else ""
-        if hud:
-            parts.append(hud)
-        walking = self.body.walking() if hasattr(self, "body") else []
-        parts.append(f"walking {'+'.join(walking)}" if walking else "standing")
-        if self.brain.firing:
-            parts.append("FIRING")
-        parts.append(f"pitch {self.input.pitch:+.0f}°")
-        if self.pose is not None and (where := self.pose.text()):
-            if self.maps is not None and self.maps.nav is not None and (p := self.pose.current(1.0)):
-                try:
-                    where += f" area {self.maps.nav.region_label(p.feet)}"
-                except Exception:
-                    pass
-            parts.append(where)
-        if self.maps is not None and (m := self.maps.text()):
-            parts.append(m)
-        if getattr(self, "depth", None) and (space := self.depth.text()):
-            parts.append(space)
-        if self.speech and self.speech.speaking:
-            parts.append("speaking")
-        return " | ".join(parts)
 
     def _on_console(self, kind: str, data) -> None:
         """What the console log tells (map, role, round, position): -condebug, see conlog.py."""

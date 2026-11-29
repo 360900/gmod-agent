@@ -19,10 +19,6 @@ from .brain import T
 
 log = logging.getLogger(__name__)
 
-MOVE_KEYS = ("w", "a", "s", "d", "ctrl", "space")
-
-# Vanilla TTT HUD geometry (cl_hud.lua), in window pixels from the bottom-left corner.
-HUD_MARGIN = 10
 HEALTH_ROW = 90 - 13      # health bar: y = H - 90 .. H - 65; sample its middle
 AMMO_ROW = 55 - 13        # ammo bar:   y = H - 55 .. H - 30
 BAR_X0, BAR_X1 = 20, 250
@@ -38,17 +34,6 @@ class Hud:
     hp: int | None = None
     ammo: float | None = None    # clip fraction 0..1; None = no ammo bar (melee, no weapon)
     t: float = 0.0
-
-    def text(self) -> str:
-        """HP and clip for the status line. The role is left out on purpose: a colour sample
-        can't tell a spectated player's box or a dark scene from a role, so the model reads the
-        role box itself."""
-        parts = []
-        if self.hp is not None:
-            parts.append(f"HP {self.hp}")
-        if self.ammo is not None:
-            parts.append("clip EMPTY" if self.ammo <= 0.01 else f"clip {self.ammo:.0%}")
-        return " | ".join(parts)
 
 
 def _close(px: np.ndarray, rgb: tuple[int, int, int], tol: int) -> np.ndarray:
@@ -103,15 +88,10 @@ class Body:
         self.game = game
         self.instincts = instincts
         self.hud = Hud()
-        self._lock = threading.RLock()
-        self._releases: dict[int, float] = {}   # key code -> release time
-        self.last_instinct_turn = 0.0
         self._last_gunshot: tuple[float, float] | None = None  # (time, bearing)
         self._still_since: float | None = None
         self._grey_since: float | None = None
-        self.last_blocked = 0.0                  # when walking last got blocked
         self._prev_small: np.ndarray | None = None
-        self.walking_blocked = False
         self.in_round = False          # a role was shown since the last round boundary
         self.dead = False              # died this round: out until the next one
         self._no_hp_since: float | None = None
@@ -120,7 +100,6 @@ class Body:
         self._last_drop = 0.0               # when confirmed health last went down
         self._ghost_since: float | None = None
         self.last_hit = 0.0
-        self.last_shot_hit = 0.0       # a hit right after a gunshot: someone shooting at us
         self.last_round_boundary = 0.0
         self.last_fire = 0.0           # our own trigger: our gunshots are not someone shooting at us
         self.last_damage = 0
@@ -144,25 +123,7 @@ class Body:
 
     # loop ---------------------------------------------------------------------------
     def start(self) -> None:
-        threading.Thread(target=self._motor_loop, daemon=True, name="body-motor").start()
         threading.Thread(target=self._vision_loop, daemon=True, name="body-vision").start()
-
-    def _motor_loop(self) -> None:
-        while True:
-            time.sleep(0.005)
-            try:
-                self._motor_tick()
-            except Exception:
-                log.exception("motor tick")
-
-    def _motor_tick(self) -> None:
-        now = time.monotonic()
-        inp = self.game.input
-        with self._lock:
-            for code, t in list(self._releases.items()):
-                if now >= t:
-                    del self._releases[code]
-                    inp.release(code)
 
     def _vision_loop(self) -> None:
         while True:
@@ -293,7 +254,6 @@ class Body:
         if now - self._still_since < 0.6:
             return
         self._still_since = None
-        self.last_blocked = now
         brain.finish(legs, "failed: walking but not moving")
         self.game.note_blocked("walking but not moving: something is in the way")
 
@@ -308,9 +268,6 @@ class Body:
             self._last_gunshot = (now, ev.bearing)
         if (any(c in ("knife", "melee") for c in cats) or "silenced" in ev.label.lower()) and not own:
             self._last_quiet_attack = (now, ev.bearing)   # our own swings and silenced shots don't count
-
-    def under_fire(self, within: float = 4.0) -> bool:
-        return time.monotonic() - self.last_shot_hit < within
 
     def _classify_hit(self, now: float) -> tuple[str, float | None]:
         """Why we lost health: ("shot", bearing), ("attacked", bearing or None) for a knife,
@@ -344,6 +301,5 @@ class Body:
         kind, bearing = self._classify_hit(now)
         self.last_hurt_kind = kind
         if kind in ("shot", "attacked"):
-            self.last_shot_hit = now
             if self.instincts and self.game.driving():
                 self.game.reflexes.defend(bearing if bearing is not None else 180.0, kind)

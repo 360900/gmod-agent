@@ -163,20 +163,6 @@ class RouteDriver:
             # out of sight: head for where they were last seen (a player would), and give up only
             # once there without seeing them (see _gone)
             return e.pos
-        if "abs" in t and "point" not in t:
-            # a direction (`move dir 30`): a spot that far that way on the map
-            pose = ctx.pose
-            off = ctx.game.pose.yaw_offset
-            if pose is None or off is None:
-                return None
-            yaw = math.radians(off - t["abs"][0])
-            d = it.args.get("dist", 400.0)
-            nav = ctx.game.maps.nav
-            p = nav.nearest_walkable((pose.feet[0] + math.cos(yaw) * d, pose.feet[1] + math.sin(yaw) * d,
-                                      pose.feet[2]), 256.0)
-            if p is None:
-                return None
-            t["point"] = tuple(float(v) for v in p)
         return t.get("point")
 
     @staticmethod
@@ -186,11 +172,6 @@ class RouteDriver:
 
     # planning ---------------------------------------------------------------------------------
     def _plan(self, brain, it, nav, feet, now) -> bool:
-        if it.args.get("escape"):
-            # out of a hurt zone: the map picked a point reachable in a straight line
-            self.route = [{"p": list(feet), "action": "start"}, {"p": list(self.goal), "action": "walk"}]
-            self.i, self.planned_at, self.replan = 1, now, False
-            return True
         res = nav.path(feet, self.goal)
         self.planned_at, self.replan = now, False
         if not res or not res.get("ok") or len(res["waypoints"]) < 2:
@@ -327,8 +308,6 @@ class RouteDriver:
         reason = pr.get("reason")
         if reason in (None, "wall", "off-mesh"):
             return True
-        if reason == "hazard" and it.args.get("escape"):
-            return True   # walking out of the lava we stand in: through hurt ground is the way out
         if reason == "drop" and not pr.get("lethal") and (act == "drop" or (pr.get("drop") or 0) < 64):
             return True
         if quiet:
@@ -478,7 +457,6 @@ class RouteDriver:
         """Steer toward the target direction with the depth reading. The direction is absolute
         (the daemon's own yaw bookkeeping), so it holds while we turn."""
         g = self.game
-        t = it.target
         goal_yaw_total, near = self._blind_heading(ctx, it)
         if goal_yaw_total is None:
             if ctx.now - self.started > 3.0:
@@ -490,9 +468,6 @@ class RouteDriver:
             brain.finish(it, "done: arrived (by sight)")
             return Out()
         rel = wrap(goal_yaw_total - g.yaw_total)       # + = right of the view
-        if "abs" in t and ctx.now - self.started > it.args.get("blind_s", 8.0):
-            brain.finish(it, "done: walked that way (no map to know exactly where it ends)")
-            return Out()
         heading_rel = rel
         depth = getattr(g, "depth", None)
         cols = depth.columns() if depth else None
@@ -518,11 +493,9 @@ class RouteDriver:
     def _blind_heading(self, ctx, it) -> tuple[float | None, bool]:
         """Without the map: which way the target is, in the daemon's own heading (yaw_total), and
         whether we're already close. A player from their screen box (seen recently) and its size,
-        a point from our exact position, a direction as given."""
+        a point from our exact position."""
         g = self.game
         t = it.target
-        if "abs" in t:
-            return t["abs"][0], False
         if "entity" in t:
             e = ctx.world.get(t["entity"])
             if e is not None and e.box is not None and ctx.now - e.box_t < 3.0:

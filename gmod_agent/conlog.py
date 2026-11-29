@@ -22,7 +22,6 @@ log = logging.getLogger(__name__)
 
 PING_S = 0.2            # keypad 0 presses: 5 positions a second
 BIND = 'bind "KP_INS" "getpos"'
-EYE_STAND, EYE_CROUCH = 64.0, 28.0
 
 SETPOS = re.compile(r"setpos\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*;\s*setang\s+(-?[\d.]+)\s+(-?[\d.]+)")
 CHAT = re.compile(r"^(?P<dead>\*DEAD\*\s+)?(?P<team>\(TEAM\)\s+)?(?P<name>[^:\t]{1,32}?):\s(?P<text>.*\S)\s*$")
@@ -49,7 +48,6 @@ class ConsoleLog:
         self.pos: tuple[float, float, float] | None = None   # eye position
         self.ang: tuple[float, float] | None = None          # pitch, yaw (Source: yaw 0 = +x, left is +)
         self.pos_t = 0.0
-        self.trail: list[tuple[float, float, float, float]] = []   # (t, x, y, z) for speed and progress
         self.lines_t = 0.0                # when the file last grew
         self.pings = 0
         self.answers = 0
@@ -72,50 +70,6 @@ class ConsoleLog:
         if self.pings > 15 and self.answers == 0:
             return "position unknown: keypad 0 doesn't print getpos (type `exec gmod-agent` in the game console)"
         return ""
-
-    def feet(self) -> tuple[float, float, float] | None:
-        """Our position now (feet), extrapolated a little from the last reading."""
-        if self.pos is None:
-            return None
-        x, y, z = self.pos
-        crouched = False
-        try:
-            crouched = self.game.input.code("ctrl") in self.game.input.held
-        except Exception:
-            pass
-        z -= EYE_CROUCH if crouched else EYE_STAND
-        vx, vy = self.velocity()
-        dt = min(0.3, time.monotonic() - self.pos_t)
-        return x + vx * dt, y + vy * dt, z
-
-    def velocity(self) -> tuple[float, float]:
-        tr = self.trail
-        if len(tr) < 2 or tr[-1][0] - tr[-2][0] <= 0 or time.monotonic() - tr[-1][0] > 0.6:
-            return 0.0, 0.0
-        (t0, x0, y0, _), (t1, x1, y1, _) = tr[-2], tr[-1]
-        return (x1 - x0) / (t1 - t0), (y1 - y0) / (t1 - t0)
-
-    def yaw_now(self) -> float | None:
-        """Source yaw now: the last reading plus our own turns since (ours: + right = Source -)."""
-        if self.ang is None:
-            return None
-        turned = sum(y for when, y, _ in list(self.game.turn_log) if when > self.pos_t)
-        return (self.ang[1] - turned + 180) % 360 - 180
-
-    def moved_since(self, seconds: float) -> float | None:
-        """Horizontal distance covered in the last `seconds` (None without readings)."""
-        now = time.monotonic()
-        pts = [p for p in self.trail if now - p[0] <= seconds + 0.25]
-        if len(pts) < 2 or now - pts[-1][0] > 0.6:
-            return None
-        return ((pts[-1][1] - pts[0][1]) ** 2 + (pts[-1][2] - pts[0][2]) ** 2) ** 0.5
-
-    def z_change_since(self, t: float) -> float | None:
-        pts = [p for p in self.trail if p[0] >= t]
-        before = [p for p in self.trail if p[0] < t]
-        if not pts or not before:
-            return None
-        return max(p[3] for p in pts) - before[-1][3]
 
     # loops ------------------------------------------------------------------------------
     def ensure_bind(self) -> None:
@@ -261,8 +215,6 @@ class ConsoleLog:
             now = time.monotonic()
             self.pos, self.ang, self.pos_t = (x, y, z), (pitch, yaw), now
             self.answers += 1
-            self.trail.append((now, x, y, z))
-            del self.trail[:-80]
             # the game took this reading when it handled our keypress, not when we read the line (it
             # gets written and polled 50-100 ms later): turns since then must not be undone
             t = self.ping_t + 0.012 if 0 < now - self.ping_t < 0.5 else now

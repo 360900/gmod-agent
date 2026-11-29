@@ -26,7 +26,7 @@ def answer(**kw):
 class ActorTest(unittest.TestCase):
     def people(self, g, boxes: dict, now):
         for pid, box in boxes.items():
-            e = g.world.entities.setdefault(pid, Entity(pid, "player", None, now))
+            e = g.world.entities.setdefault(pid, Entity(pid, None, now))
             e.box, e.box_t, e.seen = box, now, now
 
     def test_marks_number_people_and_label_bodies_on_the_floor(self):
@@ -65,7 +65,7 @@ class ActorTest(unittest.TestCase):
         g.world.note("p2", "shot at me")
         marks = g.actor._marks(Image.new("RGB", (2560, 1440)), now)
         self.assertIn("MARKED: 1 = Bob (shot at me); 2 = name not read; B3 = body on the floor", g.actor._context(marks))
-        plain = g.actor._image(Image.new("RGB", (2560, 1440)), [(lab, Entity("x", "player", None, now), box)
+        plain = g.actor._image(Image.new("RGB", (2560, 1440)), [(lab, Entity("x", None, now), box)
                                                                 for lab, _, box in marks])
         self.assertNotEqual(g.actor._image(Image.new("RGB", (2560, 1440)), marks).tobytes(), plain.tobytes())
 
@@ -111,7 +111,7 @@ class ActorTest(unittest.TestCase):
         g.body.last_hit, g.body.last_damage, g.body.last_hurt_kind = time.monotonic(), 46, "shot"
         g.events.add("sound", "gunshot: Deagle", label="gunshot: Deagle", bearing=70.0, level_db=-12.0)
         g.note_blocked("walking but not moving: something is in the way")
-        ctx = g.actor._context([("1", g.world.add("player", None), (0, 0, 9, 9))])
+        ctx = g.actor._context([("1", Entity("p1", None, 0.0), (0, 0, 9, 9))])
         self.assertIn("GOAL: Stay with Bob in the red shirt.", ctx)
         self.assertIn("alive, health 54, clip 50%", ctx)
         self.assertTrue(ctx.endswith("YOU ARE BEING HURT by a gunshot: lost 46 health just now."))   # the last word
@@ -306,9 +306,9 @@ class PlannerTest(unittest.TestCase):
         for _ in range(3):
             g.events.add("sound", "gunshot", label="gunshot: Deagle", bearing=-40.0, level_db=-10.0)
         now = time.monotonic()
-        bob = g.world.entities.setdefault("p1", Entity("p1", "player", None, now, "Bob", box=(0, 0, 9, 9), box_t=now))
+        bob = g.world.entities.setdefault("p1", Entity("p1", None, now, "Bob", box=(0, 0, 9, 9), box_t=now))
         bob.notes.append("shot at me")
-        g.world.entities["p2"] = Entity("p2", "player", None, now - 20)
+        g.world.entities["p2"] = Entity("p2", None, now - 20)
         text = g.planner._input(g.events.since(0))
         self.assertIn("VOICE Bob, TO YOU: sonnet where are you", text)
         self.assertIn("chat: Ann: kos bob", text)
@@ -365,7 +365,7 @@ class PlannerTest(unittest.TestCase):
         p = g.planner
         g.actor.image = Image.new("RGB", (64, 36))
         g.actor.set_goal("Shoot Bob.")
-        bob = g.world.add("player", None)
+        bob = g.world.entities.setdefault("p1", Entity("p1", None, 0.0))
         bob.notes.append("shot at me")
         g._on_console("round", 3)
         self.assertEqual((g.actor.goal, bob.notes), ("", []))
