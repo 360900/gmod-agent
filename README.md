@@ -5,8 +5,8 @@ listen, talk in voice chat, walk the map and play by the rules.**
 
 Two models share the work. A **small vision model on your GPU** (the actor) looks at the screen
 several times a second and decides what the body does right now: where to walk, whom to look at,
-whom to shoot, which key to press. **Claude** (the planner, through Claude Code) thinks about the
-round every few seconds, gives the actor its goal in plain words and does all the talking. Code
+whom to shoot, which key to press. **Claude** (the planner, through Claude Code) follows the
+round, gives the actor its goal in plain words and does all the talking. Code
 carries the actor's decisions out 30 times a second: aim that follows a person, routes on the map,
 a trigger that only fires while that very person is under the crosshair. It only uses what a
 player sees and hears. Speech, hearing and vision run on your own machine.
@@ -28,17 +28,17 @@ Runs on **Windows** and **Linux**.
 | **Talk** | It speaks in voice chat through a virtual microphone (Voicemod, VB-CABLE, ...) with [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), optionally in a custom voice ([Applio](https://github.com/IAHispano/Applio) RVC models). It waits for a pause before speaking and stops if someone talks over it. |
 | **Know the map** | Its exact position (from the game's console) and the map's walls, floors, lava, water, doors and ladders, read from the map file the game already has. Hidden things a player can't see (traps that are off, traitor-only doors) are left out. |
 | **Move** | The actor says where; routes go around walls, never into lava or off a deadly drop, through doors, up ladders and onto ledges. Legs that push without moving stop and the actor is told. |
-| **Fight** | The actor picks the target the moment something happens; the aim follows that person like a decent human would, and the trigger fires only while that person, by box and by name, is under the crosshair. Shot at, it turns to the shooter at once and fires back when exactly one player is there. |
+| **Fight** | The actor picks the target the moment something happens; the aim follows that person like a decent human would, and the trigger fires only once a second look agrees and only while that person, by box and by name, is under the crosshair. Shot at, it turns to the shooter at once and fires back when exactly one player is there. |
 | **Follow the round** | Its role, the round state, every chat line, bodies found and their roles, and last words, from the console; the planner keeps its own notes on who did what. |
 | **Stay safe** | Input stops the moment you switch away from the game or open the Steam overlay; frames of the overlay are never sent anywhere. A web page lets you pause it at any time. |
 
 ## How it works
 
 ```
- Claude (planner, via Claude Code)      every few seconds: the round, the GOAL, voice lines
+ Claude (planner, via Claude Code)      when something happens: the round, the GOAL, voice lines
             │ GOAL
             ▼
- small vision model (actor, llama.cpp)  several times a second: go / look / shoot / key
+ small vision model (actor, llama.cpp)  three times a second: go / look / shoot / key
             │ answer
             ▼
  executor + brain (30 Hz)               aim, routes, trigger guard, keys and mouse
@@ -48,15 +48,19 @@ Runs on **Windows** and **Linux**.
  reflex: shot at → turn to the shooter and fire back (no model involved)
 ```
 
-- **Actor:** the newest frame with a number on every person, the GOAL, its state (health, being
-  hurt, sounds, blocked legs) and its last answers. Everything that happens in the moment is its
-  call; it never waits for the planner. Default model: Qwen3.5-4B (Q4, about 3 GB of VRAM),
-  started by the daemon through llama.cpp and downloaded on first use; `--actor-model` picks another.
+- **Actor:** the newest frame with a number on every person (a person keeps theirs) and the
+  name of each one it has looked at, the GOAL, its state (health, being hurt or not, sounds,
+  blocked legs), what was just said in voice and chat, and its last answers. Everything that
+  happens in the moment is its call; it never waits for the planner. Its trigger starts only
+  when two looks in a row name the same person. Default model: Qwen3.5-4B (Q4 with its draft
+  heads, just under 5 GB of VRAM), started by the daemon through llama.cpp and downloaded on first
+  use; `--actor-model` picks another.
 - **Planner:** Claude through Claude Code (`claude -p`), so it runs on your Claude subscription,
-  not per-token API billing. It writes the actor's GOAL in short literal sentences, decides what
-  to say, and keeps notes on the round.
+  not per-token API billing. It takes a turn when something happens (someone talks, a body is
+  found, a hit, a shot of ours) and every 12 seconds otherwise: it writes the actor's GOAL in
+  short literal sentences, decides what to say, and keeps notes on the round.
 - **Watching:** `gmod-agent --watch` sends no input: both models decide while you play, and
-  their answers are logged next to what you did (see Data below).
+  their answers are logged with your position (see Data below).
 
 ---
 
@@ -145,7 +149,7 @@ Start the game and join a server, then start the daemon:
 
 The name lets the planner recognize itself in chat and when people talk to it, and is
 remembered. On Linux you pick the game window once. The first start downloads the actor's model
-(about 3 GB). From then on it plays: the actor drives the body, the planner sets goals and talks.
+(about 4 GB). From then on it plays: the actor drives the body, the planner sets goals and talks.
 Switch to another window or pause it in the web UI to take the controls back.
 
 **Watch first:** `gmod-agent --watch` plays nothing. Both models decide while you play and their
@@ -171,9 +175,11 @@ The view spins twice and the measured correction is saved.
 
 ## Data
 
-Every actor answer (with what it was told and your position) goes to
-`~/.local/share/gmod-agent/actor/` (`%LOCALAPPDATA%\gmod-agent\actor` on Windows), every planner
-turn to `.../planner/`. The planner's guide is [`gmod_agent/knowledge/`](gmod_agent/knowledge/):
+Every actor answer (with what it was told, how long it took and your position) goes to
+`~/.local/share/gmod-agent/actor/` (`%LOCALAPPDATA%\gmod-agent\actor` on Windows), the frame of
+every answer that wanted someone shot to `actor/shots/`, llama.cpp's own output to
+`actor/llama.log`, and every planner turn with its cost to `.../planner/` (on a subscription the
+cost is what the API would have charged; with `--planner-api-key` every $10 spent is reported). The planner's guide is [`gmod_agent/knowledge/`](gmod_agent/knowledge/):
 TTT's rules, roles, weapons and menus, and this server's rules, in plain Markdown, so edit them
 freely.
 
@@ -207,6 +213,8 @@ sound files, which helps on servers with custom weapons.
 - **"The actor (small vision model) is unavailable"**: install llama.cpp so `llama serve` (or
   `llama-server`) is on the PATH, or point `--actor` at a running OpenAI-compatible server.
 - **"planner off"**: install Claude Code and log in (`claude`), so `claude -p` works.
+- **"The planner is failing"**: the message says why (not logged in, the plan's usage limit).
+  The actor plays on; a GOAL the planner hasn't renewed for 45 seconds is dropped.
 - **"no way there on the map"**: that area is only reached by a lift, a button-opened door or a
   traitor door. Pick another target.
 - **"position unknown"** without `-condebug`: type `cl_showpos 1` in the game's console.
