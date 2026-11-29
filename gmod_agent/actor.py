@@ -337,8 +337,7 @@ class Actor:
         kept = [f"go {go}, look {look}" for go, look in self.history if go in people or look in people]
         if kept and not blocked and not stuck and people & set(self.history[-1]):
             lines.append("YOUR LAST ANSWERS: " + " | ".join(kept))
-        if stuck:
-            lines.append(stuck)
+        lines += [x for x in (g.body_text(), stuck) if x]
         if hurt := g.hurt_text():
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)

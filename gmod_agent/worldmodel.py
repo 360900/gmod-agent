@@ -32,6 +32,8 @@ PERSON_H = 72.0          # Source player height, units
 MATCH_SPEED = 400.0      # u/s a player can plausibly have moved between sightings (+ margin)
 RECALL_S = 3.0           # out of sight longer than this, a detection nearby is not taken for them
 FORGET_PLAYER_S = 60.0   # unseen players drop out of the picture after this
+BODY = "Unidentified body"   # what the game prints under the crosshair on a body nobody has searched
+BODY_NOTE = "a dead body nobody has searched"
 NAME_S = 30.0            # a name not read again for this long is dropped: names change, a look reads it anew
 
 
@@ -59,6 +61,13 @@ class Entity:
 
     def label(self) -> str:
         return f"{self.id}" + (f" ({self.name})" if self.name else "")
+
+
+def unsearched(read: str) -> bool:
+    """The text under the crosshair is the game's label for a body nobody has searched."""
+    from .ocr import same_player
+
+    return bool(read) and same_player(read, BODY)
 
 
 class WorldModel:
@@ -161,8 +170,15 @@ class WorldModel:
                         centre_id = e.id
             self.crosshair, self.crosshair_t = centre_id, frame_t
             self.crosshair_name = name_under_crosshair
-            if centre_id and name_under_crosshair:
-                self._name_reading(self.entities[centre_id], name_under_crosshair)
+            if centre_id and unsearched(name_under_crosshair):       # not a name: what they are
+                e = self.entities[centre_id]
+                if BODY_NOTE not in e.notes:
+                    e.notes.append(BODY_NOTE)
+            elif centre_id and name_under_crosshair:
+                e = self.entities[centre_id]
+                if BODY_NOTE in e.notes:                             # searched since: it shows whose it was
+                    e.notes.remove(BODY_NOTE)
+                self._name_reading(e, name_under_crosshair)
             for e in list(self.entities.values()):
                 if now - e.seen > FORGET_PLAYER_S:
                     del self.entities[e.id]

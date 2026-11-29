@@ -606,6 +606,22 @@ class WhoIsWhoTest(unittest.TestCase):
         zed = next(e for e in g.world.players() if e.name == "Zed")
         self.assertEqual((bob.name, bob.notes, zed.notes, g.world.crosshair), ("Bob", ["shot at me"], [], zed.id))
 
+    def test_the_games_label_for_an_unsearched_body_is_not_a_name(self):
+        g = make_game()
+        t = time.monotonic()
+        at = (1230, 500, 1330, 900, 0.9)
+        for k in range(3):
+            self.seen(g, [at], t + 0.1 * k, "Unidentified body")
+        (body,) = g.world.players()
+        self.assertEqual((body.name, body.notes), ("", ["a dead body nobody has searched"]))
+        ctx = g.actor._context([("1", body, at[:4])])
+        self.assertIn("1 = name not read (a dead body nobody has searched)", ctx)
+        self.assertTrue(ctx.split("\n")[-1].startswith("THE CROSSHAIR IS ON A DEAD BODY that nobody has searched."))
+        for k in range(3, 6):
+            self.seen(g, [at], t + 0.1 * k, "Bob")              # searched: now it shows whose it was
+        self.assertEqual((body.name, body.notes), ("Bob", []))
+        self.assertNotIn("THE CROSSHAIR IS ON A DEAD BODY", g.actor._context([("1", body, at[:4])]))
+
     def test_two_players_with_one_name_stay_two(self):
         g = make_game()
         t = time.monotonic()

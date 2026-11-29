@@ -95,6 +95,8 @@ class EventLog:
 TURN_RATE_MIN, TURN_RATE_MAX = 15.0, 200.0   # mouse counts per ms (227 counts/deg: 66 to 880 deg/s)
 STUCK = ('THE LEGS ARE BLOCKED: the player walks against something and does not move. The same "go" does not work now. '
          "Turn the eyes away from it (look = left, right or behind) and go where the way is open.")
+SEARCH = ("THE CROSSHAIR IS ON A DEAD BODY that nobody has searched. Walk up to it (go = point, point = 500,500) "
+          "and search it (key = use).")
 STUCK_DOOR = "THE LEGS ARE BLOCKED BY A CLOSED DOOR right ahead. key = use opens it."
 NOTE_S = 2.0                                 # how long a hit, a sound or a blocked step stays news
 NEWS_S = 10.0                                # and what was said or announced
@@ -573,6 +575,15 @@ class Game:
         h = math.radians(p.yaw)
         door = nav.door_near((p.feet[0] + 48 * math.cos(h), p.feet[1] + 48 * math.sin(h), p.feet[2] + 40), 72.0)
         return door is not None and nav.doors()[door]["usable"] == "use"
+
+    def body_text(self) -> str:
+        """The game prints "Unidentified body" under the crosshair on a body nobody has searched.
+        Said to the actor as plainly as blocked legs are: live, it looked at bodies and pressed E
+        in 6 of 68 looks."""
+        from .worldmodel import unsearched
+
+        w = self.world
+        return SEARCH if unsearched(w.crosshair_name) and time.monotonic() - w.crosshair_t < 0.6 else ""
 
     def note_stuck(self) -> None:
         at = self.pose_tuple()
