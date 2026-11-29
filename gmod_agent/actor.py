@@ -56,6 +56,7 @@ What happens on the screen right now (a fight, a kill, someone shooting, someone
 When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, walk and turn to find it.
 STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
 NEWS is what other players said in voice or chat and what the game announced in the last seconds.
+Everybody in this game carries a gun. A person who only holds or aims a gun is not shooting and is not an enemy.
 
 Fill every field:
 see: what is happening right now. At most 6 words.
@@ -70,7 +71,10 @@ look: where the eyes and the gun point.
   left = turn left. right = turn right. behind = turn around. up, down = look up or down.
 point: a spot on the image as "x,y". x and y go from 0 (left or top edge) to 1000 (right or bottom edge). "-" if go and look are not point.
 shoot: the number of the person to shoot. "-" = shoot nobody.
-  Shoot a person who is shooting at you, a person the GOAL names, or a person you just saw kill or attack someone who did nothing.
+  Read the text first. When it says "Nobody is hurting the player", nobody is shooting at you, whatever the image looks like: do not say that someone shoots at you.
+  Shoot a person the GOAL says to shoot.
+  Shoot a person you see kill or attack someone who did nothing.
+  Shoot back: when the text says YOU ARE BEING HURT by a gunshot or a blade, the person on the screen who aims at you is hurting you. Shoot that person, even when the GOAL says to shoot nobody.
   Stop shooting when someone else is in front of that person.
 key: one key to press now. "-" = no key.
   jump = jump. crouch = crouch. use = press E on what is under the crosshair (a door, a button, a dead body).
@@ -232,7 +236,7 @@ class Actor:
         g = self.game
         goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
         lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
-        lines += [x for x in (g.hurt_text(), g.heard_text(), g.blocked_text()) if x]
+        lines += [x for x in (g.heard_text(), g.blocked_text()) if x]
         on = {e.id: lab for lab, e, _ in marks}
         at = [on.get(i, "a person who is not on the screen") for i in g.firing_at()]
         lines.append("SHOOTING: " + (f"the player is shooting at {' and '.join(at)} now." if at else "nobody."))
@@ -244,6 +248,8 @@ class Actor:
             lines.append(news)
         if self.history:
             lines.append("YOUR LAST ANSWERS: " + " | ".join(self.history))
+        if hurt := g.hurt_text():
+            lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)
 
     def ask(self, im, context: str, labels: list[str]) -> dict | None:

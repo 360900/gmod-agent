@@ -512,10 +512,10 @@ class Game:
         """Being hurt, or not: said either way while the health bar can be read (a small model
         takes "nothing said" for anything)."""
         body = getattr(self, "body", None)
-        if body is None or body.hud.hp is None:
+        if body is None:
             return ""
         if time.monotonic() - body.last_hit > NOTE_S:
-            return "Nobody is hurting the player."
+            return "Nobody is hurting the player." if body.hud.hp is not None else ""
         what = {"shot": "by a gunshot", "attacked": "by a blade or a silenced gun", "fall": "by a fall",
                 "hazard": "by fire, lava or a trap", "water": "by drowning"}.get(body.last_hurt_kind, "by something unheard")
         return f"YOU ARE BEING HURT {what}: lost {body.last_damage} health just now."

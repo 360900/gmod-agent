@@ -86,7 +86,7 @@ class ActorTest(unittest.TestCase):
         ctx = g.actor._context([("1", g.world.add("player", None), (0, 0, 9, 9))])
         self.assertIn("GOAL: Stay with Bob in the red shirt.", ctx)
         self.assertIn("alive, health 54, clip 50%", ctx)
-        self.assertIn("YOU ARE BEING HURT by a gunshot: lost 46 health", ctx)
+        self.assertTrue(ctx.endswith("YOU ARE BEING HURT by a gunshot: lost 46 health just now."))   # the last word
         self.assertIn("HEARD: gunshot: Deagle", ctx)
         self.assertIn("BLOCKED: walking but not moving", ctx)
         self.assertIn("MARKED: 1", ctx)
