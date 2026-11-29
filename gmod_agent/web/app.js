@@ -22,6 +22,25 @@ function mergeEvents(events, items, lastId) {
   if (events.length > 1500) events = events.slice(events.length - 1500);
   return { events, lastId: fresh.length ? fresh[fresh.length - 1].id : lastId };
 }
+// A settings control's text as the value to send: numbers as numbers, empty as null where the
+// option means "automatic" then; undefined when the text is no number at all.
+function settingValue(opt, raw) {
+  if (opt.kind === "bool") return Boolean(raw);
+  const text = String(raw ?? "").trim();
+  if (text === "") return opt.nullable ? null : (opt.kind === "str" ? "" : undefined);
+  if (opt.kind === "int" || opt.kind === "float") {
+    const n = Number(text);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return text;
+}
+// How an option's state reads in the panel.
+function settingNote(opt) {
+  const show = v => v === true ? "on" : v === false ? "off" : v == null || v === "" ? "automatic" : String(v);
+  if (opt.live && opt.live_now) return opt.pending ? `now ${show(opt.value)}; next start ${show(opt.saved)}` : "";
+  const note = opt.note || "applies on next start";
+  return opt.pending ? `${note}: ${show(opt.saved)} (now ${show(opt.value)})` : note;
+}
 // end of pure helpers --------------------------------------------------------------------
 const qsLayout = location.pathname.endsWith("/gmod-agent-overlay") ? "overlay"
   : new URLSearchParams(location.search).get("layout");
@@ -93,6 +112,100 @@ async function togglePause() {
   poll();
 }
 $("#pause").onclick = togglePause;
+
+// settings -------------------------------------------------------------------------
+const settingsPanel = { open: false, options: [], status: {} };
+async function loadSettings() {
+  try {
+    const r = await fetch("/api/settings", { cache: "no-store" });
+    renderSettings(await r.json());
+  } catch { $("#settings-body").replaceChildren(el("div", { class: "empty" }, "The daemon isn't answering.")); }
+}
+async function saveSetting(opt, value, input) {
+  if (value === undefined) {
+    settingsPanel.status[opt.key] = { error: "must be a number" };
+    return renderSettings();
+  }
+  settingsPanel.status[opt.key] = { busy: true };
+  if (input) input.disabled = true;
+  try {
+    const r = await fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ [opt.key]: value }) });
+    const data = await r.json();
+    if (!r.ok) settingsPanel.status[opt.key] = { error: data.errors?.[opt.key] || data.error || `error ${r.status}` };
+    else settingsPanel.status[opt.key] = { done: data.applied.includes(opt.key) ? "applied" : "saved" };
+    renderSettings(r.ok ? data : null);
+  } catch {
+    settingsPanel.status[opt.key] = { error: "the daemon isn't answering" };
+    renderSettings();
+  }
+}
+function settingControl(opt) {
+  const id = `set-${opt.key}`;
+  const value = opt.live && opt.live_now ? opt.value : opt.saved;
+  if (opt.kind === "bool") {
+    const box = el("input", { type: "checkbox", id, role: "switch" });
+    box.checked = Boolean(value);
+    box.onchange = () => saveSetting(opt, box.checked, box);
+    return box;
+  }
+  const attrs = { id, type: opt.kind === "str" ? "text" : "number", autocomplete: "off", spellcheck: "false" };
+  if (opt.kind === "int") attrs.step = 1;
+  if (opt.kind === "float") attrs.step = "any";
+  if (opt.min != null) attrs.min = opt.min;
+  if (opt.max != null) attrs.max = opt.max;
+  if (opt.nullable) attrs.placeholder = "automatic";
+  if (opt.suggestions.length) attrs.list = `${id}-list`;
+  const input = el("input", attrs);
+  input.value = value ?? "";
+  const send = () => {
+    const v = settingValue(opt, input.value);
+    if (v !== (value ?? (opt.nullable ? null : ""))) saveSetting(opt, v, input);
+  };
+  input.onchange = send;
+  input.onkeydown = e => {
+    if (e.key === "Enter") input.blur();
+    if (e.key === "Escape") { input.value = value ?? ""; input.blur(); }
+  };
+  if (!opt.suggestions.length) return input;
+  return el("span", { class: "with-list" }, input, el("datalist", { id: `${id}-list` }, ...opt.suggestions.map(v => el("option", { value: v }))));
+}
+function renderSettings(data) {
+  if (data) {
+    settingsPanel.options = data.options;
+    $("#settings-file").textContent = data.file ? `Saved in ${data.file}` : "";
+  }
+  const focused = document.activeElement?.id;
+  const groups = new Map();
+  for (const opt of settingsPanel.options) {
+    if (!groups.has(opt.group)) groups.set(opt.group, []);
+    const st = settingsPanel.status[opt.key] || {};
+    const note = settingNote(opt);
+    const badge = opt.live && opt.live_now ? el("span", { class: "badge live", title: "Changes the running bot at once" }, "live")
+      : el("span", { class: "badge", title: "Saved now, used from the next start" }, "next start");
+    const status = st.error ? el("span", { class: "set-status bad", role: "alert" }, st.error)
+      : st.busy ? el("span", { class: "set-status" }, "saving…")
+      : st.done ? el("span", { class: "set-status ok" }, st.done === "applied" ? "applied" : "saved, applies on next start") : "";
+    groups.get(opt.group).push(el("div", { class: `set-row kind-${opt.kind}` + (opt.pending ? " pending" : "") },
+      el("label", { for: `set-${opt.key}`, class: "set-label" }, opt.label, " ", badge),
+      settingControl(opt),
+      el("div", { class: "set-help caption" }, opt.help, note ? el("span", { class: "set-note" }, note) : "", status)));
+  }
+  $("#settings-body").replaceChildren(...[...groups].map(([name, rows]) =>
+    el("section", { class: "set-group" }, el("h3", {}, name), ...rows)));
+  if (focused && $(`#${focused}`)) $(`#${focused}`).focus();
+}
+function toggleSettings(open = !settingsPanel.open) {
+  settingsPanel.open = open;
+  $("#settings").hidden = !open;
+  $("#open-settings").setAttribute("aria-expanded", open);
+  if (open) { settingsPanel.status = {}; loadSettings(); $("#close-settings").focus(); }
+  else $("#open-settings").focus();
+}
+$("#open-settings").onclick = () => toggleSettings();
+$("#close-settings").onclick = () => toggleSettings(false);
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && settingsPanel.open && e.target.tagName !== "INPUT") toggleSettings(false);
+});
 
 // radar: front hemisphere is where the bearing points; the mirrored ghost behind shows
 // the other position the same stereo pan could mean.

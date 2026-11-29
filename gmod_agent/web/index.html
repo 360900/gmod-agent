@@ -20,10 +20,21 @@
       <button data-layout="theater" aria-pressed="false">Theater</button>
       <button data-layout="overlay" aria-pressed="false" title="Small window that floats over the game without taking focus">Overlay</button>
     </div>
+    <button id="open-settings" aria-expanded="false" aria-controls="settings" title="Change the bot's settings">Settings</button>
     <button class="danger" id="pause" title="Release all keys and block input">Pause input</button>
   </div>
 </header>
 <div id="app"></div>
+<aside id="settings" class="settings" hidden aria-labelledby="settings-title">
+  <div class="settings-head">
+    <span class="heading" id="settings-title">Settings</span>
+    <button id="close-settings" class="icon" aria-label="Close settings">&times;</button>
+  </div>
+  <p class="caption settings-intro"><span class="badge live">live</span> changes the bot at once.
+    The others are saved and apply the next time gmod-agent starts.</p>
+  <div class="settings-body" id="settings-body"><div class="empty">Loading&hellip;</div></div>
+  <p class="caption settings-file" id="settings-file"></p>
+</aside>
 
 <template id="tpl-console">
   <div class="layout-console">

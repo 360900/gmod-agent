@@ -239,5 +239,33 @@ class ApiTest(unittest.TestCase):
         self.assertFalse(self.game.cfg.shoot)
 
 
+class PanelHelpersTest(unittest.TestCase):
+    def test_values_and_notes(self):
+        import re
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        src = (Path(__file__).resolve().parent.parent / "gmod_agent/web/app.js").read_text(encoding="utf-8")
+        helpers = re.search(r"// pure helpers.*?\n(.*?)// end of pure helpers", src, re.S)[1]
+        script = helpers + """
+const num = {kind: "float", nullable: true}, int = {kind: "int", nullable: false}, str = {kind: "str"};
+console.log(JSON.stringify({
+  values: [settingValue(num, " 90 "), settingValue(num, ""), settingValue(int, ""), settingValue(int, "x"),
+           settingValue(str, " v "), settingValue({kind: "bool"}, 1)],
+  notes: [settingNote({live: true, live_now: true, pending: false}),
+          settingNote({live: false, pending: true, value: 8765, saved: 9000}),
+          settingNote({live: true, live_now: false, note: "applies on next start (speaking was off at start)", pending: false}),
+          settingNote({live: false, pending: true, value: null, saved: 90})],
+}));"""
+        res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(res["values"], [90, None, None, None, "v", True])   # JSON has no undefined: null
+        self.assertEqual(res["notes"], ["", "applies on next start: 9000 (now 8765)",
+                                        "applies on next start (speaking was off at start)",
+                                        "applies on next start: 90 (now automatic)"])
+
+
 if __name__ == "__main__":
     unittest.main()

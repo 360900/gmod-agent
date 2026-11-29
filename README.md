@@ -168,6 +168,11 @@ Ctrl, Alt or Meta (on Linux that needs read access to `/dev/input`).
 the planner's goal, the events and a **pause** button. `--lan` serves it to your phone on the
 local network, protected by a token.
 
+**Settings** opens a panel with every option. The ones marked *live* (watch only, shooting,
+instincts, speaking, listening, the voice, push-to-talk, the planner's model) change the bot at
+once; the others are saved and apply the next time it starts. From another device the panel
+can change settings only behind the access token.
+
 ### Calibrate the aim
 
 If aiming is off by a few degrees (unusual mouse settings), stand still in the game facing a

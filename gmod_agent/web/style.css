@@ -230,6 +230,56 @@ body.mode-overlay #app { height: calc(100% - 40px); }
 .layout-overlay .row { grid-template-columns: 44px 1fr; padding: 5px 10px; font-size: 12.5px; line-height: 17px; }
 .layout-overlay .row .t { font-size: 11px; line-height: 17px; }
 
+/* settings: a panel over the right side, above every layout */
+.settings {
+  position: fixed; top: 58px; right: 8px; bottom: 8px; width: min(440px, calc(100vw - 16px)); z-index: 20;
+  display: flex; flex-direction: column; background: var(--surface); border-radius: var(--r-window);
+  box-shadow: var(--float-shadow), inset 0 0 0 1px var(--stroke); animation: rowin var(--normal) var(--ease-em);
+}
+.settings[hidden] { display: none; }
+.settings-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 10px 4px 18px; }
+button.icon { width: 32px; height: 32px; padding: 0; font-size: 20px; line-height: 32px; background: transparent; color: var(--text2); }
+.settings-intro { margin: 0; padding: 0 18px 10px; border-bottom: 1px solid var(--stroke); }
+.settings-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 4px 0 12px; }
+.settings-file { margin: 0; padding: 8px 18px 12px; border-top: 1px solid var(--stroke); color: var(--text3); overflow-wrap: anywhere; }
+.set-group h3 { margin: 14px 18px 4px; font-size: 13px; font-weight: 700; color: var(--text2); }
+.set-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center;
+  padding: 8px 18px; border-bottom: 1px solid var(--stroke);
+}
+.set-row:last-child { border-bottom: 0; }
+.set-row:not(.kind-bool) { grid-template-columns: minmax(0, 1fr) minmax(0, 200px); }
+.set-label { font-weight: 600; }
+.set-help { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 2px; }
+.set-note { color: var(--warning); }
+.set-status { color: var(--text2); font-weight: 600; }
+.set-status.ok { color: var(--success); } .set-status.bad { color: var(--danger); }
+.badge {
+  display: inline-block; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 6px; margin-left: 4px;
+  border-radius: var(--r-small); vertical-align: 1px; background: var(--surface-alt); color: var(--text3);
+}
+.badge.live { background: color-mix(in oklch, var(--success) 18%, transparent); color: var(--success); }
+.settings-intro .badge { margin-left: 0; }
+.set-row input[type="text"], .set-row input[type="number"] {
+  width: 100%; height: 32px; padding: 0 10px; border-radius: var(--r-control); border: 1px solid var(--stroke-strong);
+  background: var(--surface-alt); color: var(--text); font: 13px/20px var(--mono);
+}
+.set-row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.set-row input:disabled { opacity: .6; }
+.with-list { display: block; min-width: 0; }
+.set-row input[type="checkbox"] {
+  appearance: none; width: 40px; height: 24px; margin: 0; border-radius: 999px; background: var(--stroke-strong);
+  position: relative; cursor: pointer; transition: background var(--fast) var(--ease);
+}
+.set-row input[type="checkbox"]::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
+  background: white; box-shadow: var(--elev-1); transition: transform var(--fast) var(--ease);
+}
+.set-row input[type="checkbox"]:checked { background: var(--accent); }
+.set-row input[type="checkbox"]:checked::after { transform: translateX(16px); }
+.set-row input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+body.mode-overlay #open-settings { display: none; }
+
 /* Phones and tablets: one column, the view on top, everything else below it. */
 @media (max-width: 900px) {
   body { overflow: auto; }
@@ -244,4 +294,6 @@ body.mode-overlay #app { height: calc(100% - 40px); }
   .layout-console .lower .card > :last-child { min-height: 180px; }
   .layout-console .side { display: flex; flex-direction: column; gap: 8px; }
   .layout-console .side .card:first-child { max-height: 70vh; }
+  .settings { top: 0; right: 0; bottom: 0; width: 100vw; border-radius: 0; }
+  .set-row:not(.kind-bool) { grid-template-columns: minmax(0, 1fr); }
 }
