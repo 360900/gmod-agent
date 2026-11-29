@@ -338,6 +338,19 @@ class PlannerTest(unittest.TestCase):
         p.turn([])
         self.assertEqual(g.actor.goal, "Find a gun.")
 
+    def test_same_keeps_the_goal_and_the_notes_and_renews_the_goal(self):
+        g = make_game()
+        p = g.planner
+        g.actor.image = Image.new("RGB", (64, 36))
+        p._call = lambda jpeg, text: {"goal": "Stay with Bob.", "say": "", "notes": "innocent"}
+        p.turn([])
+        g.actor.goal_t -= 30
+        p._call = lambda jpeg, text: {"goal": "same", "say": "hi", "notes": "Same"}
+        p.turn([])
+        self.assertEqual((p.goal, p.notes, p.say, g.actor.goal), ("Stay with Bob.", "innocent", "hi", "Stay with Bob."))
+        self.assertLess(time.monotonic() - g.actor.goal_t, 1)             # the planner is alive: the GOAL stays young
+        self.assertEqual(sum(e.kind == "note" for e in g.events.since(0)), 1)
+
     def test_system_prompt_has_the_guide_and_the_rules(self):
         text = planner_mod.system_text()
         self.assertIn("treat it as an imbecile", text)
