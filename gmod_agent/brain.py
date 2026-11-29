@@ -5,15 +5,15 @@ the shoot-back reflex, the survival stops, a route's door) adds an Intent. An in
 body:
 
     GAZE (where we look), LEGS (where we go), STANCE (crouched or standing), TRIGGER (firing),
-    HANDS (E, R, jump, number keys, clicks), VOICE (talking)
+    HANDS (E, R, jump, number keys)
 
 and carries a target (an entity of the world model, a world point, a direction), a priority,
 an owner, a reason, a lifetime, a guard (may it act right now? re-checked every tick against
 the world model, e.g. "the player under the crosshair is still p3") and a done
-condition. Intents can be chained: one starts when another has finished.
+condition.
 
 Every tick (30 per second) the executive, alone, decides:
-1. which intents act: by priority (survival > reflex > combat > model > interaction > navigation > idle,
+1. which intents act: by priority (survival > reflex > combat > model > navigation,
    newest first within a class), each needing all its tracks free and its guard passing.
    An intent that loses a track or fails its guard waits (and says why) and acts again as soon as
    it can: nothing is lost by being interrupted.
@@ -50,13 +50,10 @@ class T(IntFlag):
     STANCE = 4
     TRIGGER = 8
     HANDS = 16
-    VOICE = 32
 
 
 class P(IntEnum):
-    IDLE = 10
     NAV = 20
-    INTERACT = 30
     MODEL = 35
     COMBAT = 40
     REFLEX = 45       # shooting back: the one thing no model decides, so no model overrides it
@@ -100,11 +97,9 @@ class Intent:
     why: str = ""
     created: float = field(default_factory=time.monotonic)
     until: float = math.inf
-    after: int | None = None          # starts once this intent finished successfully
     guard: Callable[["Ctx", "Intent"], str | None] | None = None
     status: str = "pending"           # pending | waiting: ... | active | done: ... | failed: ... | cancelled: ...
     started: float = 0.0
-    ttl: float = math.inf             # seconds it may run once it starts (chained steps wait first)
     state: dict = field(default_factory=dict)    # the controller's memory
     on_end: Callable[["Intent"], None] | None = None
 
@@ -147,29 +142,21 @@ class Brain:
         self.crouch_jump_until = 0.0
         self.pushing_rel = 0.0          # the way the legs last pushed, degrees right of the view
         self.winners: dict[T, Intent] = {}
-        self.history: list[str] = []          # ended intents, for the models
-        self.manual_until = 0.0               # raw view commands (sweep, level) own the view meanwhile
         self._dither_acc = 0.0
 
     # adding and ending ----------------------------------------------------------------------
     def add(self, kind: str, tracks: int, prio: P, owner: str, target: dict | None = None,
-            args: dict | None = None, why: str = "", ttl: float | None = None, after: int | None = None,
-            guard=None, supersede: bool = True, on_end=None) -> Intent:
+            args: dict | None = None, why: str = "", ttl: float | None = None, guard=None, supersede: bool = True,
+            on_end=None) -> Intent:
         """A new intent. With supersede, the owner's older intents on the same tracks end
-        (a new `look` replaces the last `look`), except the ones it is chained after."""
+        (a new `look` replaces the last `look`)."""
         ttl = ttl if ttl and ttl > 0 else math.inf
         it = Intent(next(self._ids), kind, int(tracks), prio, owner, dict(target or {}), dict(args or {}), why,
-                    until=time.monotonic() + ttl if after is None else math.inf, ttl=ttl, after=after,
-                    guard=guard, on_end=on_end)
+                    until=time.monotonic() + ttl, guard=guard, on_end=on_end)
         with self.lock:
             if supersede:
-                keep = set()
-                a = after
-                while a is not None and a in self.intents:   # don't cancel our own chain
-                    keep.add(a)
-                    a = self.intents[a].after
                 for old in list(self.intents.values()):
-                    if old.live and old.owner == owner and old.tracks & it.tracks and old.id not in keep:
+                    if old.live and old.owner == owner and old.tracks & it.tracks:
                         self._end(old, f"cancelled: replaced by #{it.id}")
             self.intents[it.id] = it
         return it
@@ -187,18 +174,7 @@ class Brain:
                 if hit:
                     self._end(it, f"cancelled: {why}")
                     ended.append(it.id)
-            # chained followers of a cancelled intent can't start any more
-            for it in list(self.intents.values()):
-                if it.live and it.after in ended:
-                    self._end(it, f"cancelled: #{it.after} was cancelled")
         return ended
-
-    def manual(self, seconds: float) -> None:
-        """A raw command turns the view by itself for a moment (sweep, level): no gaze meanwhile."""
-        self.manual_until = max(self.manual_until, time.monotonic() + seconds)
-
-    def get(self, iid: int) -> Intent | None:
-        return self.intents.get(iid)
 
     def _end(self, it: Intent, status: str) -> None:
         if not it.live:
@@ -210,8 +186,6 @@ class Brain:
                 parts.append(f"held {it.state.get('held_n', 0) / RATE:.1f} s, last because {it.state['held']}")
             status = f"{status} ({'; '.join(parts)})"
         it.status = status
-        self.history.append(f"#{it.id} {it.kind}: {status}")
-        del self.history[:-20]
         if it.on_end is not None:
             try:
                 it.on_end(it)
@@ -265,19 +239,9 @@ class Brain:
                 if now >= it.until:
                     self._end(it, "done: time up" if it.args.get("timed") else "failed: time up")
                     continue
-                if it.after is not None:
-                    pre = self.intents.get(it.after)
-                    if pre is not None and pre.live:
-                        it.status = f"waiting: after #{it.after}"
-                        continue
-                    if pre is not None and not pre.ok:
-                        self._end(it, f"cancelled: #{it.after} {pre.status.split(':')[0]}")
-                        continue
-                    it.after = None                  # its turn: its lifetime starts now
-                    it.until = now + it.ttl
                 live.append(it)
             live.sort(key=lambda i: (-i.prio, -i.id))
-            free = int(T.GAZE | T.LEGS | T.STANCE | T.TRIGGER | T.HANDS | T.VOICE)
+            free = int(T.GAZE | T.LEGS | T.STANCE | T.TRIGGER | T.HANDS)
             winners: dict[T, Intent] = {}
             acting: list[Intent] = []
             for it in live:
@@ -351,7 +315,7 @@ class Brain:
             if o.fire is not None and it.tracks & T.TRIGGER:
                 fire = o.fire
             taps.extend(o.taps)
-        if turn is not None and now_ok(self, ctx) and (abs(turn[0]) > 0.05 or abs(turn[1]) > 0.05):
+        if turn is not None and (abs(turn[0]) > 0.05 or abs(turn[1]) > 0.05):
             g.turn(turn[0], turn[1], min(turn_ms, 1000 / RATE * 0.8))   # never longer than a tick
         # legs: keys relative to the view as it is after this tick's turn
         moves: tuple[str, ...] = ()
@@ -470,19 +434,11 @@ class Brain:
                 if it.live:
                     self._end(it, "cancelled: input paused or dead")
 
-    # for the models ---------------------------------------------------------------------------
-    def text(self, owner: str | None = None, limit: int = 6) -> str:
+    # for the web UI ---------------------------------------------------------------------------
+    def text(self, limit: int = 6) -> str:
         with self.lock:
-            live = [i for i in self.intents.values() if i.live and (owner is None or i.owner in (owner, "macro"))
-                    or (i.live and i.owner in ("reflex", "survival"))]
-        live.sort(key=lambda i: i.id)
-        if not live:
-            return ""
-        return "DOING: " + " | ".join(i.text() for i in live[-limit:])
-
-
-def now_ok(brain: Brain, ctx: Ctx) -> bool:
-    return ctx.now >= brain.manual_until
+            live = sorted((i for i in self.intents.values() if i.live), key=lambda i: i.id)
+        return " | ".join(i.text() for i in live[-limit:])
 
 
 PULL_DOWN, PULL_UP = 2, 1     # the trigger finger: ticks pressed, ticks released (10 pulls a second)
@@ -628,16 +584,11 @@ class Stance:
 
 @controller("keys")
 class Keys:
-    """Walk with raw movement keys relative to the view (and jump/crouch with them)."""
+    """Walk with raw movement keys relative to the view, or toward a heading."""
 
     def step(self, brain: Brain, it: Intent, ctx: Ctx) -> Out:
-        o = Out(keys=tuple(k for k in it.args.get("keys", ()) if k in "wasd") if "heading" not in it.args else None,
-                heading=it.args.get("heading"),
-                crouch="ctrl" in it.args.get("keys", ()), hold_jump="space" in it.args.get("keys", ()))
-        if it.args.get("jump") and not it.state.get("jumped"):
-            it.state["jumped"] = True
-            o.jump = "plain" if ctx.game.fighting() else "crouch"
-        return o
+        return Out(keys=tuple(k for k in it.args.get("keys", ()) if k in "wasd") if "heading" not in it.args else None,
+                   heading=it.args.get("heading"))
 
 
 @controller("jump")
@@ -717,70 +668,28 @@ class Move:
 
 @controller("use")
 class Use:
-    """E on a target in reach: look at it, then press (and release) E once. Crouches while
-    aiming when the target lies low (a body on the floor), then stands again by itself."""
+    """E on a point in reach (a route's door): look at it, then press E once."""
 
     def step(self, brain: Brain, it: Intent, ctx: Ctx) -> Out:
-        st = it.state
         p = target_point(ctx, it)
         if p is None or ctx.pose is None:
             brain.finish(it, "failed: can't tell where it is")
             return Out()
-        # a body lies on the floor (aim low, crouch when it's a little far); doors and buttons
-        # are used at hand height
-        low = it.args.get("low", False)
         d = math.dist(ctx.pose.feet[:2], p[:2])
-        reach = it.args.get("reach", 70.0 if not low else 54.0)
-        crouch = low and d > 40
-        if d > reach + (25 if crouch else 0):
+        if d > 70.0:
             brain.finish(it, f"failed: out of reach ({d * 0.0254:.1f} m); move closer first")
             return Out()
-        if "frame_before" not in st and it.args.get("watch"):
-            st["frame_before"] = ctx.game.capture.frame(timeout=0.05)
-        aim = aim_turn(ctx, (p[0], p[1], p[2] + (8 if low else it.target.get("dz", 40.0))))
+        aim = aim_turn(ctx, (p[0], p[1], p[2] + it.target.get("dz", 40.0)))
         if aim is None:
             return Out()
-        if st.get("pressed_at"):
-            if ctx.now - st["pressed_at"] > 0.15:
+        if it.state.get("pressed_at"):
+            if ctx.now - it.state["pressed_at"] > 0.15:
                 brain.finish(it, "done: pressed E on it")
-            return Out(crouch=crouch)
-        if abs(aim[0]) < 2.5 and abs(aim[1]) < 2.5 and ctx.now - it.started > (0.25 if crouch else 0.05):
-            st["pressed_at"] = ctx.now
-            return Out(crouch=crouch, taps=("e",))
-        return Out(turn=(max(-30.0, min(30.0, 0.6 * aim[0])), max(-30.0, min(30.0, 0.6 * aim[1]))), crouch=crouch)
-
-
-@controller("say")
-class Say:
-    """Talk in voice chat through the speech queue; done when the line was spoken, cancelled
-    (stops the line mid-way) or dropped."""
-
-    def step(self, brain: Brain, it: Intent, ctx: Ctx) -> Out:
-        sp = getattr(ctx.game, "speech", None)
-        st = it.state
-        if sp is None or not getattr(sp, "can_speak", False):
-            brain.finish(it, "failed: voice unavailable")
             return Out()
-        if "ticket" not in st:
-            st["ticket"] = sp.say_line(it.args["text"], it.args.get("team", False))
-            return Out()
-        state = sp.state(st["ticket"]) if hasattr(sp, "state") else "spoken"
-        if state in ("spoken", "cut off", "dropped", "failed"):
-            brain.finish(it, f"done: {state}" if state == "spoken" else f"failed: {state}")
-        return Out()
-
-    def end(self, brain: Brain, it: Intent) -> None:
-        sp = getattr(brain.game, "speech", None)
-        if it.status.startswith("cancelled") and sp is not None and hasattr(sp, "cancel") and "ticket" in it.state:
-            sp.cancel(it.state["ticket"])
-
-
-@controller("wait")
-class Wait:
-    """Do nothing for a while (a step in a chain): done when its time is up."""
-
-    def step(self, brain: Brain, it: Intent, ctx: Ctx) -> Out:
-        return Out()
+        if abs(aim[0]) < 2.5 and abs(aim[1]) < 2.5 and ctx.now - it.started > 0.05:
+            it.state["pressed_at"] = ctx.now
+            return Out(taps=("e",))
+        return Out(turn=(max(-30.0, min(30.0, 0.6 * aim[0])), max(-30.0, min(30.0, 0.6 * aim[1]))))
 
 
 # guards -------------------------------------------------------------------------------------------

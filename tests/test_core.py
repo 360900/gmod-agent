@@ -843,7 +843,7 @@ class SpeechQueueTest(unittest.TestCase):
 class JumpTest(unittest.TestCase):
     def test_every_jump_crouches_except_in_a_fight(self):
         g = make_game()
-        space, ctrl, w = (g.input.code(k) for k in ("space", "ctrl", "w"))
+        space, ctrl = (g.input.code(k) for k in ("space", "ctrl"))
         from gmod_agent.brain import P, T
 
         g.brain.add("jump", T.HANDS, P.MODEL, "actor", args={"crouch": True}, ttl=1)
@@ -851,10 +851,6 @@ class JumpTest(unittest.TestCase):
         self.assertIn(space, g.input.taps)
         self.assertIn(ctrl, g.input.held)       # crouch held right after the jump
         run_brain(g, 0.8)
-        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w", "space"], "timed": True}, ttl=1.2)
-        run_brain(g, 0.05)                      # swimming up / out of water
-        self.assertIn(space, g.input.held)
-        self.assertIn(w, g.input.held)
         g.brain.cancel("all", owner="actor")
         g.brain.add("fire", T.TRIGGER, P.MODEL, "actor", args={"every": 0.0, "timed": True}, ttl=1)
         run_brain(g, 0.05)

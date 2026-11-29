@@ -247,7 +247,7 @@ class BrainTest(World):
     def test_an_intent_needs_all_its_tracks(self):
         g = self.game()
         g.brain.add("look", T.GAZE, P.COMBAT, "reflex", {"rel": (90.0, 0.0)})
-        use = g.brain.add("use", T.GAZE | T.HANDS, P.INTERACT, "model", {"point": (40.0, 0.0, 0.0)})
+        use = g.brain.add("use", T.GAZE | T.HANDS, P.MODEL, "model", {"point": (40.0, 0.0, 0.0)})
         self.step(g, 0.05)
         self.assertIn("gaze busy", use.status)
 
