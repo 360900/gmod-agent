@@ -289,33 +289,48 @@ class PlannerTest(unittest.TestCase):
         self.assertIn("PEOPLE THE BODY HAS SEEN (newest first):\nBob: on screen now; shot at me\n"
                       "name not read: last seen 20 s ago", text)
 
-    def test_call_uses_the_claude_code_login_and_returns_the_structured_answer(self):
-        g = make_game()
-        p = g.planner
+    def call(self, lines, key=None):
+        """planner._call against a fake `claude`: the planner, what it started, and the answer."""
+        import os
+
         seen = {}
 
-        def run(cmd, input, env, **kw):
-            seen.update(cmd=cmd, env=env, msg=json.loads(input))
-            out = {"type": "result", "is_error": False, "total_cost_usd": 0.004,
-                   "structured_output": {"goal": "Find people.", "say": "", "notes": "innocent"}}
-            return types.SimpleNamespace(stdout=json.dumps(out) + "\n", stderr="")
+        class Out(list):
+            def read(self):
+                return ""
 
-        saved = planner_mod.subprocess.run
-        planner_mod.subprocess.run = run
+        def popen(cmd, env, **kw):
+            seen.update(cmd=cmd, env=env)
+            stdin = types.SimpleNamespace(write=lambda s: seen.update(msg=json.loads(s)), close=lambda: None)
+            return types.SimpleNamespace(stdin=stdin, stdout=Out(lines), wait=lambda: None, kill=lambda: None)
+
+        saved, planner_mod.subprocess.Popen = planner_mod.subprocess.Popen, popen
+        if key:
+            os.environ["ANTHROPIC_API_KEY"] = key
+        p = make_game().planner
         try:
-            import os
-
-            os.environ["ANTHROPIC_API_KEY"] = "sk-test"
-            d = p._call(b"jpeg", "STATE: alive")
+            return p, seen, p._call(b"jpeg", "STATE: alive")
         finally:
-            planner_mod.subprocess.run = saved
+            planner_mod.subprocess.Popen = saved
             os.environ.pop("ANTHROPIC_API_KEY", None)
-        self.assertEqual(d["goal"], "Find people.")
+
+    def test_call_uses_the_claude_code_login_and_reads_the_answer_off_the_stream(self):
+        out = {"goal": "Find people.", "say": "", "notes": "innocent"}
+        p, seen, d = self.call(['{"type": "system"}\n', "a warning in words\n",
+                                json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.004,
+                                            "structured_output": out}) + "\n"], key="sk-test")
+        self.assertEqual(d, out)
         self.assertNotIn("ANTHROPIC_API_KEY", seen["env"])     # the subscription, not per-token billing
         self.assertIn("--json-schema", seen["cmd"])
         self.assertEqual(seen["cmd"][seen["cmd"].index("--tools") + 1], "")
         self.assertEqual(seen["msg"]["message"]["content"][0]["type"], "image")
         self.assertAlmostEqual(p.spent, 0.004)
+
+    def test_a_refused_or_missing_answer_is_an_error_with_its_words(self):
+        with self.assertRaisesRegex(RuntimeError, "usage limit"):
+            self.call([json.dumps({"type": "result", "is_error": True, "result": "You've hit your usage limit"}) + "\n"])
+        with self.assertRaisesRegex(RuntimeError, "not logged in"):
+            self.call(["Error: not logged in\n"])
 
     def test_a_round_change_voids_the_goal_even_one_being_written(self):
         g = make_game()

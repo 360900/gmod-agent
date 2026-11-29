@@ -38,8 +38,13 @@ MIN_GAP, IDLE_GAP = 1.0, 3.0      # at most one call a second; one every 3 s whe
 EVENT_KINDS = {"chat", "game", "status", "heard", "said", "hit", "instinct", "action"}
 SCHEMA = {"type": "object", "properties": {"notes": {"type": "string"}, "goal": {"type": "string"},
           "say": {"type": "string"}}, "required": ["notes", "goal", "say"], "additionalProperties": False}
+TIMEOUT = 90.0
+# measured: most of a call is the model thinking (it can't be switched off), and this line halves it
+HURRY = "\n\nYou are on a clock: the round moves on while you think. Decide in a few words of thought, then answer."
+# the last one (no telemetry, update or feature-flag requests) takes 0.7 s and the odd 3 s stall off every start
 LEAN_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-            "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1", "ENABLE_TOOL_SEARCH": "false"}
+            "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1", "ENABLE_TOOL_SEARCH": "false",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
 
 SYSTEM = """You are the mind of one player in Garry's Mod, game mode Trouble in Terrorist Town (TTT), on a public server with real people. You never touch the controls yourself.
 
@@ -98,31 +103,42 @@ class Planner:
         self.game.actor.set_goal("")
 
     # one call ----------------------------------------------------------------------------
-    def _call(self, jpeg: bytes, text: str) -> dict | None:
+    def _call(self, jpeg: bytes, text: str) -> dict:
+        """One `claude -p`. The answer is taken from the stream the moment it is there: the process
+        needs most of a second more to exit."""
         env = dict(os.environ) | LEAN_ENV
         if not self.api_key:
             env.pop("ANTHROPIC_API_KEY", None)   # use the Claude Code login, not per-token billing
         msg = {"type": "user", "message": {"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                          "data": base64.b64encode(jpeg).decode()}},
-            {"type": "text", "text": text}]}}
+            {"type": "text", "text": text + HURRY}]}}
         cmd = [shutil.which("claude") or "claude", "-p", "--input-format", "stream-json", "--output-format",
                "stream-json", "--verbose", "--model", self.model, "--effort", self.effort, "--tools", "",
                "--strict-mcp-config", "--system-prompt-file", str(self._file), "--json-schema", json.dumps(SCHEMA),
                "--no-session-persistence", "--disable-slash-commands"]
-        p = subprocess.run(cmd, input=json.dumps(msg) + "\n", capture_output=True, text=True, encoding="utf-8",
-                           env=env, timeout=90)
-        for line in p.stdout.splitlines():
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if r.get("type") == "result":
-                self.spent += r.get("total_cost_usd") or 0.0
-                if r.get("is_error") or not r.get("structured_output"):
-                    raise RuntimeError(str(r.get("result") or "no answer")[:300])
-                return r["structured_output"]
-        raise RuntimeError(p.stderr.strip()[-300:] or "no answer")
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             encoding="utf-8", env=env)
+        killer = threading.Timer(TIMEOUT, p.kill)
+        killer.start()
+        said = ""
+        try:
+            p.stdin.write(json.dumps(msg) + "\n")
+            p.stdin.close()
+            for line in p.stdout:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    said = line.strip() or said      # not the stream: an error in words
+                    continue
+                if isinstance(r, dict) and r.get("type") == "result":
+                    self.spent += r.get("total_cost_usd") or 0.0
+                    if r.get("is_error") or not r.get("structured_output"):
+                        raise RuntimeError(str(r.get("result") or "no answer")[:300])
+                    return r["structured_output"]
+            raise RuntimeError(said[-300:] or "no answer")
+        finally:
+            threading.Thread(target=lambda: (p.stdout.read(), p.wait(), killer.cancel()), daemon=True).start()
 
     def _input(self, events) -> str:
         g = self.game
