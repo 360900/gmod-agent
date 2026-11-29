@@ -56,14 +56,19 @@ ROLE_TOOLS = {
 
 
 
-WAKE_ANY = frozenset({"sound", "heard", "callout", "instinct", "hit", "status", "system", "intent", "note", "chat"})
+WAKE_ANY = frozenset({"sound", "heard", "callout", "instinct", "hit", "status", "system", "intent", "note", "chat",
+                      "scout"})
 
 
-def wait_kinds(what: str) -> tuple[set[str], str | None]:
+def wait_kinds(what: str, role: str = "solo") -> tuple[set[str], str | None]:
     """The events that end a wait_for: 'any' = everything that may call for a new decision (an
-    intent of ours ending, orders, a hit, a voice), 'sound', 'voice', or a sound-label regex."""
+    intent of ours ending, orders, a hit, a voice, the scout's callouts: those only for whoever
+    drives the body), 'sound', 'voice', or a sound-label regex."""
     if what in ("any", "", "*"):
-        return set(WAKE_ANY), None
+        kinds = set(WAKE_ANY)
+        if role not in ("solo", "pilot"):
+            kinds.discard("scout")
+        return kinds, None
     if what == "sound":
         return {"sound"}, None
     if what == "voice":
@@ -112,7 +117,10 @@ def build(game: Game, role: str = "solo") -> MCPServer:
         status = game.status_line()
         evidence = game.evidence.text() if role != "voice" else ""
         doing = game.brain.text() if role != "voice" else ""   # the voice narrated it otherwise
-        mind = "\n".join(x for x in (evidence, doing, game.world.summary()) if x)
+        scout = ""
+        if role in ("solo", "pilot") and game.scout.last and time.monotonic() - game.scout.last_t < 3.0:
+            scout = "SCOUT (now): " + game.scout.text()
+        mind = "\n".join(x for x in (evidence, doing, game.world.summary(), scout) if x)
         orders = game.orders_text() if role == "pilot" else game.voice_brief() if role == "voice" else ""
         parts.append("\n".join(x for x in (orders, text, digest, mind, status) if x))
         if record and game.interact is not None:
@@ -203,7 +211,7 @@ def build(game: Game, role: str = "solo") -> MCPServer:
             if game.paused or game.overlay_open or not game.focus.focused:
                 return [f"BLOCKED: {('paused from the web UI' if game.paused else 'the game is not in front')}; "
                         f"call wait_for_focus.\n{game.status_line()}"]
-        kinds, label = wait_kinds(what)
+        kinds, label = wait_kinds(what, role)
         hits = await anyio.to_thread.run_sync(game.wait_for_event, kinds, label, timeout, role)
         image = None
         if look:
@@ -677,6 +685,9 @@ def main() -> None:
     p.add_argument("--voice", help="TTS voice: pocket (MrHat), pocket:<Greggy|STONE|developer-1|file.wav>, "
                                    "kokoro:am_michael, piper:0 (remembered)")
     p.add_argument("--name", help="your in-game name, so the model recognizes itself (remembered)")
+    p.add_argument("--scout", help="fast vision callouts for the pilot from a small local vision model: auto "
+                                   "(llama.cpp's `llama serve` with Qwen3.5-4B, if installed), off, or an "
+                                   "OpenAI-compatible chat URL (remembered)")
     p.add_argument("--voice-device", help="Windows: playback device for the voice, a virtual cable "
                                           "(default: the first VB-CABLE / Virtual Audio Cable found)")
     p.add_argument("--rvc-model", help="Applio voice model (name under Applio's logs, or a .pth) the "
@@ -719,7 +730,7 @@ def main() -> None:
         if not settings.get("token"):
             settings["token"] = secrets.token_urlsafe(12)
             settings_file.write_text(json.dumps(settings, indent=2))
-    for key in ("name", "voice", "rvc_model", "rvc_pitch", "always_move"):
+    for key in ("name", "voice", "rvc_model", "rvc_pitch", "always_move", "scout"):
         if getattr(args, key) is not None:
             settings[key] = getattr(args, key)
             settings_file.write_text(json.dumps(settings, indent=2))
@@ -728,7 +739,7 @@ def main() -> None:
                  sensitivity=args.sensitivity, image_width=args.image_width, ptt_key=args.ptt_key,
                  keyboard_layout=args.keyboard_layout, voice_device=args.voice_device,
                  rvc_model=None if settings.get("rvc_model") in (None, "", "none") else settings["rvc_model"],
-                 rvc_pitch=int(settings.get("rvc_pitch") or 0),
+                 rvc_pitch=int(settings.get("rvc_pitch") or 0), scout=settings.get("scout", "auto"),
                  always_move=bool(settings.get("always_move", False)), instincts=not args.no_instincts,
                  compact=args.compact, hear_voice=not args.no_hear_voice,
                  focus_guard=not args.no_focus_guard, listen=not args.no_listen, speak=not args.no_speak)

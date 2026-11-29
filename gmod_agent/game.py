@@ -54,6 +54,7 @@ class Config:
     speak: bool = True
     hear_voice: bool = True    # also play the model's voice on the user's default output
     player_name: str = ""      # the in-game name, so the model recognizes itself
+    scout: str = "auto"        # the fast vision callouts: auto (llama.cpp if installed), off, or an endpoint URL
     voice: str = "pocket"      # text-to-speech voice, see speech.Voice (Pocket TTS as MrHat)
     speech_model_dir: Path | None = None
     instincts: bool = True
@@ -126,6 +127,9 @@ class Game:
         self.overlay_open = False   # the Steam overlay covers the game (see steam_overlay.py)
         self.cursors: dict[str, int] = {}   # per agent role: last event each one has seen
         self.orders = {"text": "", "situation": "", "goal": "", "t": 0.0}
+        from .scout import Scout
+
+        self.scout = Scout(self, getattr(self.cfg, "scout", "auto"))
         self.last_call = time.monotonic()
         self.speech = None   # set by speech.attach()
         self.listener = None
@@ -234,6 +238,7 @@ class Game:
         self.perception.start()
         self.roam = Roamer(self, enabled=self.cfg.always_move)
         self.roam.start()
+        self.scout.start()
         from .conlog import ConsoleLog
 
         self.conlog = ConsoleLog(self)
@@ -287,6 +292,10 @@ class Game:
         self.overlay_proc = overlay.launch(url, self.focus)
 
     def stop(self) -> None:
+        try:
+            self.scout.stop()
+        except Exception:
+            log.exception("scout stop")
         if self.conlog is not None:
             self.conlog.stop()
         if getattr(self, "depth", None):

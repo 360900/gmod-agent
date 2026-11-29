@@ -162,6 +162,8 @@ class WaitForAnyTest(unittest.TestCase):
         kinds, label = wait_kinds("any")
         self.assertIsNone(label)                       # not a sound regex matching "any"
         self.assertTrue({"intent", "note", "hit", "heard", "instinct", "sound"} <= kinds)
+        self.assertIn("scout", kinds)                    # the scout prompts whoever drives the body...
+        self.assertNotIn("scout", wait_kinds("any", "strategist")[0])   # ...not the planner
         self.assertEqual(wait_kinds("voice"), ({"heard", "callout"}, None))
         self.assertEqual(wait_kinds("gun|explosion"), ({"sound"}, "gun|explosion"))
 

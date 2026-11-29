@@ -712,3 +712,35 @@ class ReloadTest(unittest.TestCase):
         self.assertIn(r, g.input.taps)
         b._reload_tick(hud(0.0), now + 9)                          # still empty after it: no reserve
         self.assertTrue(any("out of ammo" in e.text for e in g.events.since(0)))
+
+
+class ScoutTest(unittest.TestCase):
+    def test_callouts_wake_the_pilot_on_change_and_at_once_when_urgent(self):
+        import time as _t
+
+        from gmod_agent.scout import Scout
+        from test_core import make_game
+
+        g = make_game()
+        sc = Scout(g, "off")
+        calls = iter([
+            {"threat": "none", "people": "none", "ahead": "fence", "items": "none", "nudge": "fence ahead: turn left",
+             "urgent": False},
+            {"threat": "none", "people": "none", "ahead": "fence", "items": "none", "nudge": "fence ahead: turn left",
+             "urgent": False},
+            {"threat": "player right aiming a shotgun at you", "people": "1 right near, shotgun", "ahead": "open",
+             "items": "none", "nudge": "turn right, take cover", "urgent": True},
+        ])
+        sent = []
+        g.events.add = lambda kind, text, **d: sent.append((kind, text))
+        now = _t.monotonic()
+
+        def step():
+            sc.consider(next(calls), now)
+
+        step()
+        step()                                   # the same picture again: no repeat
+        step()                                   # a threat: at once, despite the 2.5 s gap
+        self.assertEqual([k for k, _ in sent], ["scout", "scout"])
+        self.assertIn("fence", sent[0][1])
+        self.assertTrue(sent[1][1].startswith("URGENT THREAT"))
