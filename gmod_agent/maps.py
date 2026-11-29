@@ -43,6 +43,7 @@ class MapManager:
         self._last_try = 0.0
         self._tried_with = 0
         self._fit_log: list[bool] = []
+        self.named = False        # the console named the current map (not a guess from positions)
 
     # status -------------------------------------------------------------------------------------
     def text(self) -> str:
@@ -82,6 +83,7 @@ class MapManager:
             return
         if self.nav is not None:
             self.forget("the map changed")
+        self.named = True
 
         def run():
             with self._busy:
@@ -112,6 +114,7 @@ class MapManager:
 
     def forget(self, why: str) -> None:
         """Map change or a match that stopped fitting: identify again from fresh samples."""
+        self.named = False
         if self.nav is not None:
             log.info("letting go of map %s: %s", self.name, why)
             self.game.events.add("system", f"Map knowledge dropped ({why}); identifying the map again")
@@ -138,6 +141,8 @@ class MapManager:
             self._rejected.clear()
         else:
             self._misfits += 1
+        if self.named:
+            return     # the console named this map: the floor guess doesn't overrule it
         if self._misfits >= MISFIT_LIMIT or (len(self._fit_log) >= 12 and self._fit_log.count(False) > 0.4 * len(self._fit_log)):
             self._fit_log.clear()
             self.forget("positions don't fit the map")

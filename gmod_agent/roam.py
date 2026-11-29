@@ -86,6 +86,7 @@ class Roamer:
         self.look = self.legs = None    # its two idle intents (without the map)
         self.trip = None                # with the map: the move intent to the next place
         self.linger_until = 0.0
+        self._blocked_seen = 0.0
         self.recent: list[tuple[float, str]] = []   # (when, area) places we headed for
         self.reversals: list[tuple[float, float]] = []   # (when, course) for anti back-and-forth
         self._t = time.monotonic()
@@ -220,7 +221,10 @@ class Roamer:
             # courses roam picked itself)
             self.course, self.course_t, self.course_why = yaw, now - 1.5, "where you looked"
         body = g.body
-        stuck = now - getattr(body, "last_blocked", 0.0) < 0.3
+        blocked_t = getattr(body, "last_blocked", 0.0)
+        stuck = now - blocked_t < 0.3 and blocked_t != self._blocked_seen   # each block once, not every tick
+        if stuck:
+            self._blocked_seen = blocked_t
         pose = g.pose.current(0.5) if getattr(g, "pose", None) is not None else None
         if pose is not None and self.driving and now - self.course_t > 1.2:
             # pressing on without getting anywhere along the course (sliding along a fence the
@@ -252,6 +256,8 @@ class Roamer:
                     self.course, self.course_t, self.course_why = heading, now, why
                     g.events.add("instinct", f"roam: {'stuck' if stuck else 'wall ahead'}, "
                                              f"new course {wrap(heading - yaw):+.0f}° ({why})")
+                else:
+                    self.course_t = now     # same course after all: judge it afresh, not every tick
         course = self.course          # pause() from another thread may clear it meanwhile
         if course is None or self.look is None or self.legs is None:
             return
