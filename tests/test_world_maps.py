@@ -74,8 +74,6 @@ class RealMapTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        for nav in cls.navs.values():
-            nav.close()
         cls.tmp.cleanup()
         Path(CATALOG.cache_file).unlink(missing_ok=True)
 
@@ -119,13 +117,7 @@ class RealMapTest(unittest.TestCase):
             self.assertIsNotNone(nav.locate(sp[0]))
             self.assertEqual(nav.environment_at(sp[0]), "")
             self.assertIn(nav.probe(sp[0], 0.0)["reason"], (None, "wall", "drop", "void", "hazard"))
-            t = time.perf_counter()
-            fut = nav.exposure(sp[0] + (0, 0, 64))
-            self.assertLess(time.perf_counter() - t, 0.01)                  # never blocks the caller
-            self.assertGreater(fut.result(timeout=10), 0)
-            self.assertIsNotNone(nav.cover(sp[0] + (0, 0, 64), sp[len(sp) // 2]))
             self.assertTrue(nav.region_label(sp[0]))
-            nav.clear_exposure()
 
     def test_identify(self):
         with tempfile.TemporaryDirectory() as tmp:

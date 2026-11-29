@@ -11,8 +11,7 @@ A query runs A* over areas (weighted, with each search node's position being whe
 was entered), first over regions (rooms, corridors) to narrow the search, then string-pulls the
 corridor with Mononen's funnel, split at links and closed doors, into waypoints with an action.
 
-Runtime state: per-area cost multipliers with a time-to-live (threat exposure), blocked spots
-(learned obstacles: the tiles around are re-cut) and door states.
+Runtime state: blocked spots (learned obstacles: the tiles around are re-cut) and door states.
 """
 
 from __future__ import annotations
@@ -93,7 +92,6 @@ class NavMesh:
         self.area_of = np.full(G.N, -1, np.int64)
         self.blocked = np.zeros(G.N, bool)              # runtime blocked nodes
         self.blocks: list[tuple] = []                   # (pos, radius, expires, nodes)
-        self.exposure: dict[int, tuple[float, float]] = {}   # area -> (multiplier, expires)
         self.door_state = {ei: d["state"] for ei, d in G.doors.items()}
         self.door_block = {ei: d["usable"] not in NG.PASSABLE_DOORS for ei, d in G.doors.items()}
         self.ntiles_y = (G.ny + TILE - 1) // TILE
@@ -344,22 +342,14 @@ class NavMesh:
             return -1
         return int(cand[np.linalg.norm((self.P[cand] - p) * (1, 1, 0.5), axis=1).argmin()])
 
-    def area_mult(self, aid: int, now: float) -> float:
-        m = self.areas[aid].mult
-        ex = self.exposure.get(aid)
-        if ex and ex[1] > now:
-            m *= ex[0]
-        return m
-
     def start_node(self, start) -> int:
         sn = self.locate(start)
         if sn >= 0 and self.area_of[sn] < 0:     # against a wall: start from the nearest planner node
             sn = self.nearest_walkable(self.P[sn], radius=40.0, z_below=24.0, z_above=24.0)
         return sn
 
-    def path(self, start, goal, max_expand: int = 20000, use_exposure: bool = True) -> dict:
+    def path(self, start, goal, max_expand: int = 20000) -> dict:
         """start, goal: feet positions. dict(ok, waypoints=[{p, action, ...}], cost, expanded)."""
-        now = time.monotonic() if use_exposure else -math.inf
         sn = self.start_node(start)
         gn = self.locate(goal, 64.0)
         if gn < 0 or self.area_of[gn] < 0:
@@ -373,12 +363,12 @@ class NavMesh:
         gp = self.P[gn].copy()
         if self._inside(ga, goal):
             gp[:2] = np.asarray(goal, float)[:2]
-        allowed = self._corridor_regions(sa, ga, now)
+        allowed = self._corridor_regions(sa, ga)
         if allowed == "unreachable":
             return {"ok": False, "reason": "no path", "waypoints": [], "expanded": 0}
-        res = self._astar(sa, sp, ga, gp, now, max_expand, allowed) if allowed is not None else None
+        res = self._astar(sa, sp, ga, gp, max_expand, allowed) if allowed is not None else None
         if res is None or ga not in res[0]:
-            res = self._astar(sa, sp, ga, gp, now, max_expand, None)
+            res = self._astar(sa, sp, ga, gp, max_expand, None)
         came, g, pos, expanded = res
         if ga not in came:
             return {"ok": False, "reason": "no path", "waypoints": [], "expanded": expanded}
@@ -389,7 +379,7 @@ class NavMesh:
             seq.append(conn)
             a = pa
         seq.reverse()
-        total = g[ga] + math.hypot(gp[0] - pos[ga][0], gp[1] - pos[ga][1]) * self.area_mult(ga, now)
+        total = g[ga] + math.hypot(gp[0] - pos[ga][0], gp[1] - pos[ga][1]) * self.areas[ga].mult
         return {"ok": True, "waypoints": self._string_pull(sp, gp, sa, seq), "cost": total, "expanded": expanded}
 
     def _step_cost(self, entry, conn_tuple, ma):
@@ -409,7 +399,7 @@ class NavMesh:
             cost += cadd
         return cost, (qx, qy, z1)
 
-    def _astar(self, sa, sp, ga, gp, now, max_expand, allowed):
+    def _astar(self, sa, sp, ga, gp, max_expand, allowed):
         gx, gy, gz = gp
         openh = [(0.0, 0, sa)]
         g = {sa: 0.0}
@@ -428,7 +418,7 @@ class NavMesh:
             if expanded > max_expand:
                 break
             ga_ = g[a]
-            ma = self.area_mult(a, now)
+            ma = self.areas[a].mult
             for ct in self._adj(a, a != sa):
                 b, door = ct[0], ct[11]
                 if b in closed:
@@ -447,30 +437,6 @@ class NavMesh:
                     h = H_WEIGHT * math.sqrt((nq[0] - gx) ** 2 + (nq[1] - gy) ** 2 + (nq[2] - gz) ** 2)
                     heapq.heappush(openh, (ng_ + h, cnt, b))
         return came, g, pos, expanded
-
-    def distances(self, sn: int, max_cost: float = math.inf, use_exposure: bool = True) -> dict:
-        """Dijkstra over areas from node sn: {area: (cost, entry point)}."""
-        sa = int(self.area_of[sn])
-        now = time.monotonic() if use_exposure else -math.inf
-        dist = {sa: (0.0, tuple(self.P[sn]))}
-        heap = [(0.0, sa)]
-        done: set[int] = set()
-        while heap:
-            c, a = heapq.heappop(heap)
-            if a in done:
-                continue
-            done.add(a)
-            ma = self.area_mult(a, now)
-            for ct in self._adj(a, a != sa):
-                b, door = ct[0], ct[11]
-                if b in done or (door >= 0 and not self._door_ok(door)):
-                    continue
-                cost, q = self._step_cost(dist[a][1], ct, ma)
-                nc = c + cost
-                if nc <= max_cost and nc < dist.get(b, (math.inf,))[0]:
-                    dist[b] = (nc, q)
-                    heapq.heappush(heap, (nc, b))
-        return dist
 
     # -- hierarchy: regions (rooms, corridors, open spaces up to ~768 u) over areas -----------
     def set_regions(self, node_region: np.ndarray, centers) -> None:
@@ -506,11 +472,11 @@ class NavMesh:
             self._areg[aid] = r
         return r
 
-    def _corridor_regions(self, sa, ga, now):
+    def _corridor_regions(self, sa, ga):
         """Regions on the cheapest region route and their neighbours; None for a full search
-        (no hierarchy, same region, or threat costs active); "unreachable" when no region
+        (no hierarchy or same region); "unreachable" when no region
         route exists (regions over-connect, so none means no path at all)."""
-        if self.reg_adj is None or any(v[1] > now for v in self.exposure.values()):
+        if self.reg_adj is None:
             return None
         rs, rg = self._area_region(sa), self._area_region(ga)
         if rs == rg:
@@ -704,8 +670,6 @@ class NavMesh:
             self.blocked[b[3]] = True
         if tiles:
             self._recut(tiles)
-        if any(v[1] <= now for v in self.exposure.values()):
-            self.exposure = {k: v for k, v in self.exposure.items() if v[1] > now}
 
     def _recut(self, tiles) -> None:
         self._adjc = {}

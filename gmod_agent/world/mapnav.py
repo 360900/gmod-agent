@@ -7,11 +7,8 @@
     nav.path(feet, goal)                # {"ok", "waypoints": [{"p", "action", ...}], "cost"}
     nav.probe(feet, yaw_or_velocity)    # hard safety check: {"safe_dist", "reason", "drop", "lethal"}
     nav.environment_at(feet)            # "hazard" | "water" | ""
-    nav.escape(feet)                    # nearest safe walkable point out of a hurt volume
     nav.block(pos, 24, ttl=20)          # learned obstacle; the mesh around it is re-cut
     nav.set_door(door, "open" | "closed" | "locked")
-    nav.exposure(shooter_eye)           # shooter's sight lines cost more (background thread)
-    nav.cover(shooter_eye, feet)        # nearest reachable spot out of its sight
     nav.los(a, b) / nav.visible_from(src, points) / nav.raycast(origin, direction)
     nav.goal_from_pixel(px, py, eye, yaw, pitch, width, height, fov)
     nav.regions() / nav.region_of(feet) / nav.region_label(feet)
@@ -94,8 +91,6 @@ class MapNav:
         self._build_regions()
         self.M.set_regions(self._node_region, [r["center"] for r in self._regions])
         self._prepare_queries()
-        self._exposure_pool: concurrent.futures.ThreadPoolExecutor | None = None
-        self._exposure_job: concurrent.futures.Future | None = None
         self.load_info: dict = {}
 
     # ------------------------------------------------------------------------------------------
@@ -157,10 +152,6 @@ class MapNav:
 
         threading.Thread(target=run, name=f"mapnav-{name}", daemon=True).start()
         return fut
-
-    def close(self) -> None:
-        if self._exposure_pool is not None:
-            self._exposure_pool.shutdown(wait=False, cancel_futures=True)
 
     # ------------------------------------------------------------------------------------------
     # where am I
@@ -259,46 +250,14 @@ class MapNav:
                 return float(NG._surface_z(planes, eye[None])[0])
         return None
 
-    def escape(self, feet, max_dist: float = 256.0, hurting: bool = False) -> tuple | None:
-        """The nearest walkable feet point out of every active hurt volume (traps too with
-        hurting=True) that a straight run reaches (nothing solid in between at waist height):
-        for jumping out of lava. None when there is none within max_dist."""
-        p = np.asarray(feet, np.float64)
-        with self._lock:
-            G, P = self.G, self.M.P
-            cand = G.nodes_in_box(p - (max_dist, max_dist, 96.0), p + (max_dist, max_dist, NG.JUMP_UP))
-            bad = NG.F_HURT | NG.F_PAIN | NG.F_EDGE | (NG.F_TRAP if hurting else 0)
-            cand = cand[((G.flags[cand] & bad) == 0) & ~self.M.blocked[cand]]
-            if not len(cand):
-                return None
-            d = np.hypot(P[cand, 0] - p[0], P[cand, 1] - p[1])
-            keep = d <= max_dist
-            cand, d = cand[keep], d[keep]
-            order = np.argsort(d + np.abs(P[cand, 2] - p[2]) * 0.5)[:64]
-            cand = cand[order]
-        if not len(cand):
-            return None
-        clear = self.V.los(p + (0, 0, 40.0), P[cand] + (0, 0, 40.0), skip=4.0)
-        clear &= self.V.los(p + (0, 0, 60.0), P[cand] + (0, 0, 60.0), skip=4.0)
-        k = np.nonzero(clear)[0]
-        return tuple(float(v) for v in P[cand[k[0]]]) if len(k) else None
-
     # ------------------------------------------------------------------------------------------
     # paths
-    def path(self, start, goal, use_exposure: bool = True) -> dict:
+    def path(self, start, goal) -> dict:
         """Waypoints from feet position `start` to `goal` (snapped to the mesh); see the module
         docs for the actions. {"ok": False, "reason": "off-mesh" | "no path"} when there is none."""
         with self._lock:
             self.M.expire()
-            return self.M.path(start, goal, use_exposure=use_exposure)
-
-    def distances(self, start, max_cost: float = math.inf, use_exposure: bool = True) -> dict:
-        """Path cost from a feet position to every area: {area: (cost, entry point)}."""
-        with self._lock:
-            sn = self.M.start_node(start)
-            if sn < 0 or self.M.area_of[sn] < 0:
-                return {}
-            return self.M.distances(sn, max_cost, use_exposure)
+            return self.M.path(start, goal)
 
     def block(self, pos, radius: float = 24.0, ttl: float = 20.0) -> int:
         """A learned obstacle (stuck there, a prop, a player): avoided for ttl seconds."""
@@ -378,108 +337,6 @@ class MapNav:
                 return {"safe_dist": safe, "reason": "hazard", "drop": None, "lethal": True}
             cur_z = bz
         return {"safe_dist": dist, "reason": None, "drop": None, "lethal": False}
-
-    # ------------------------------------------------------------------------------------------
-    # threats
-    def exposure(self, source_eye, weight: float = 4.0, radius: float = 2500.0, ttl: float = 8.0,
-                 wait: bool = False):
-        """Areas a shooter at source_eye sees (standing eye height at up to 3 points per area)
-        cost (1 + weight * seen fraction) times more for ttl seconds. Runs in a background
-        thread so a 30 Hz loop never waits (10-75 ms on big open maps); a newer call replaces a
-        pending one. Returns a Future of the number of areas exposed, or the number itself with
-        wait=True."""
-        if wait:
-            return self._exposure(np.asarray(source_eye, float), weight, radius, ttl)
-        with self._lock:
-            if self._exposure_pool is None:
-                self._exposure_pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="exposure")
-            if self._exposure_job is not None:
-                self._exposure_job.cancel()
-            self._exposure_job = self._exposure_pool.submit(self._exposure, np.asarray(source_eye, float),
-                                                            weight, radius, ttl)
-            return self._exposure_job
-
-    def _exposure(self, src, weight, radius, ttl) -> int:
-        with self._lock:
-            S = self._area_samples()
-        near = np.hypot(S["c"][:, 0] - src[0], S["c"][:, 1] - src[1]) <= radius
-        sel = near[S["owner"]]
-        if not sel.any():
-            return 0
-        vis = self.V.los(src, S["p"][sel] + (0, 0, B.EYE_STAND), step=8.0)
-        owner = S["owner"][sel]
-        na = len(S["ids"])
-        frac = np.bincount(owner, vis, minlength=na) / np.maximum(np.bincount(owner, minlength=na), 1)
-        now = time.monotonic()
-        with self._lock:
-            ex = {k: v for k, v in self.M.exposure.items() if v[1] > now}
-            seen = np.nonzero(frac > 0)[0]
-            for k in seen.tolist():
-                aid = S["ids"][k]
-                m = 1.0 + weight * float(frac[k])
-                old = ex.get(aid)
-                ex[aid] = (max(m, old[0]) if old else m, now + ttl)
-            self.M.exposure = ex
-        return len(seen)
-
-    def _area_samples(self) -> dict:
-        """Per live area: centre and up to 3 sample nodes, cached until the mesh is re-cut."""
-        M = self.M
-        if getattr(self, "_samples_key", None) is M._adjc and self._samples is not None:
-            return self._samples
-        ids, cs, pts, owner = [], [], [], []
-        for a in M.areas:
-            if not a.alive:
-                continue
-            k = len(ids)
-            ids.append(a.id)
-            cs.append(a.center())
-            nodes = a.nodes
-            pick = nodes[[0, len(nodes) // 2, len(nodes) - 1]] if len(nodes) >= 3 else nodes
-            pts.append(M.P[pick])
-            owner += [k] * len(pick)
-        self._samples = {"ids": ids, "c": np.array(cs).reshape(-1, 3), "p": np.concatenate(pts) if pts else np.zeros((0, 3)),
-                         "owner": np.array(owner, np.int64)}
-        self._samples_key = M._adjc
-        return self._samples
-
-    def clear_exposure(self) -> None:
-        with self._lock:
-            if self._exposure_job is not None:
-                self._exposure_job.cancel()
-            self.M.exposure = {}
-
-    def cover(self, threat_eye, near, max_cost: float = 1200.0, crouch_ok: bool = True) -> dict | None:
-        """Nearest reachable spot (by path cost from feet position `near`) hidden from
-        threat_eye (one point, or several where the shooter may be: hidden from all of them):
-        at standing eye height, or crouched if crouch_ok. {"p", "cost", "crouch", "area"} or None."""
-        dist = self.distances(near, max_cost, use_exposure=False)
-        if not dist:
-            return None
-        with self._lock:
-            ids = list(dist)
-            P = np.array([self.M.P[self.M.areas[a].nodes[len(self.M.areas[a].nodes) // 2]] for a in ids])
-        srcs = np.atleast_2d(np.asarray(threat_eye, float))
-        vis_s = np.zeros(len(P), bool)
-        vis_c = np.zeros(len(P), bool)
-        for src in srcs:
-            s_ = self.V.los(src, P + (0, 0, B.EYE_STAND))
-            vis_s |= s_
-            vis_c |= self.V.los(src, P + (0, 0, B.EYE_DUCK)) if crouch_ok else s_
-        best = None
-        for k, aid in enumerate(ids):
-            c = dist[aid][0]
-            if not vis_s[k]:
-                cand = (c, False)
-            elif crouch_ok and not vis_c[k]:
-                cand = (c * 1.3 + 40, True)
-            else:
-                continue
-            if best is None or cand[0] < best[0]:
-                best = (cand[0], cand[1], k)
-        if best is None:
-            return None
-        return {"p": P[best[2]].tolist(), "cost": best[0], "crouch": best[1], "area": ids[best[2]]}
 
     # ------------------------------------------------------------------------------------------
     # sight and rays

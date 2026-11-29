@@ -93,7 +93,6 @@ class SyntheticWorldTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.nav.close()
         cls.tmp.cleanup()
 
     def ent(self, cls_, **match):
@@ -126,17 +125,14 @@ class SyntheticWorldTest(unittest.TestCase):
             np.testing.assert_array_equal(getattr(nav2.G, k), getattr(self.nav.G, k))
         self.assertEqual(nav2.G.doors.keys(), self.nav.G.doors.keys())
         self.nav.clear_blocks()
-        self.nav.clear_exposure()
         self.assertEqual(len(nav2.regions()), len(self.nav.regions()))
         a, b = self.nav.path((100, 100, 0), (1200, 900, 0)), nav2.path((100, 100, 0), (1200, 900, 0))
         self.assertEqual([w["action"] for w in a["waypoints"]], [w["action"] for w in b["waypoints"]])
-        nav2.close()
 
     def test_load_async(self):
         fut = MapNav.load_async(str(self.bsp), cache=self.dir / "nav")
         nav2 = fut.result(timeout=60)
         self.assertEqual(nav2.G.N, self.nav.G.N)
-        nav2.close()
 
     # -- paths ---------------------------------------------------------------------------------
     def test_path_through_door(self):
@@ -221,15 +217,11 @@ class SyntheticWorldTest(unittest.TestCase):
         v = self.nav.probe((1480, 500, 0), (220.0, 0.0, 0.0))
         self.assertTrue(v["lethal"])
 
-    def test_environment_and_escape(self):
+    def test_environment(self):
         self.assertEqual(self.nav.environment_at((600, 500, 0)), "hazard")
         self.assertEqual(self.nav.environment_at((120, 900, 0)), "water")
         self.assertEqual(self.nav.environment_at((100, 100, 0)), "")
         self.assertIsNotNone(self.nav.water_at((120, 900, 0)))
-        out = self.nav.escape((600, 500, 0))
-        self.assertIsNotNone(out)
-        self.assertLessEqual(math.hypot(out[0] - 600, out[1] - 500), 256)
-        self.assertEqual(self.nav.environment_at(out), "")
 
     def test_fits(self):
         self.assertTrue(self.nav.fits((100, 100, 64)))
@@ -262,26 +254,11 @@ class SyntheticWorldTest(unittest.TestCase):
         np.testing.assert_allclose(eye_to_feet((1, 2, 64)), (1, 2, 0))
         np.testing.assert_allclose(eye_to_feet((1, 2, 28), crouched=True), (1, 2, 0))
 
-    def test_line_of_sight_and_cover(self):
+    def test_line_of_sight(self):
         threat = (300, 150, 64)
         self.assertTrue(self.nav.los(threat, (900, 150, 64)))
         self.assertFalse(self.nav.los(threat, (1300, 150, 64)))           # behind the divider
         self.assertFalse(self.nav.los(threat, (1300, 150, 64), exact=True))
-        c = self.nav.cover(threat, (950, 300, 0))
-        self.assertIsNotNone(c)
-        eye = np.array(c["p"]) + (0, 0, 28 if c["crouch"] else 64)
-        self.assertFalse(self.nav.los(threat, eye))
-
-    def test_exposure(self):
-        a, b = (100, 400, 0), (950, 400, 0)
-        base = self.nav.path(a, b)["cost"]
-        n = self.nav.exposure((300, 150, 64), wait=True)
-        self.assertGreater(n, 0)
-        self.assertGreater(self.nav.path(a, b)["cost"], base)
-        fut = self.nav.exposure((300, 150, 64))
-        self.assertGreater(fut.result(timeout=10), 0)
-        self.nav.clear_exposure()
-        self.assertAlmostEqual(self.nav.path(a, b)["cost"], base, delta=1e-6)
 
     def test_regions_and_labels(self):
         regs = self.nav.regions()

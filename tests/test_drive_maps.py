@@ -56,8 +56,6 @@ class DriveOnRealMapsTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        for nav in cls.navs.values():
-            nav.close()
         cls.tmp.cleanup()
         Path(CATALOG.cache_file).unlink(missing_ok=True)
 

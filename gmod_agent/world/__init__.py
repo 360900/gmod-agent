@@ -4,7 +4,7 @@ planner with actions, line of sight, hazards, and which map we're on.
     gamefs   finds and reads game files in place (GMA addons, VPKs, loose files) and the map catalog
     bsp      MapGeometry: collision triangles, volumes, entities, point contents, ray casts
     navgrid  the exact walkable grid (floors, walk edges, drops, jumps, gap jumps, ladders, doors)
-    navmesh  areas, portals, A* and the funnel; runtime blocks, exposure and door states
+    navmesh  areas, portals, A* and the funnel; runtime blocks and door states
     navvis   bit voxels for batched line of sight
     mapnav   MapNav, the facade the navigator uses (see its docs for the API and conventions)
     mapid    identify(): the map from eye positions
