@@ -11,7 +11,7 @@ license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
 dependencies = [
     "numpy",
-    "pillow",
+    "pillow>=10.1",
     "evdev; sys_platform == 'linux'",
     "PyGObject; sys_platform == 'linux'",
     "dxcam>=0.3; sys_platform == 'win32'",
