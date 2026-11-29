@@ -653,3 +653,21 @@ class MouseFreeTest(unittest.TestCase):
         f.cursor_t -= 5
         self.assertEqual(g.turn(3.0, 0.0), (3.0, 0.0))
         self.assertEqual(moved, [(3.0, 0.0)])
+
+
+class CloseGunfireTest(unittest.TestCase):
+    def test_close_gunfire_from_the_side_turns_us_but_never_fires(self):
+        from gmod_agent.audio import SoundEvent
+        from test_core import make_game
+
+        g = make_game()
+        calls = []
+        g.reflexes.defend = lambda bearing, kind="shot": calls.append((round(bearing), kind))
+        ev = lambda b, db: SoundEvent(1, 0.0, b, db, 20.0, True, 0.3, "gunshot")   # noqa: E731
+        g.body.on_sound(ev(10.0, -15.0))             # in front: we can see it, no turning
+        g.body.on_sound(ev(80.0, -40.0))             # far away: the models hear it in the digest
+        self.assertEqual(calls, [])
+        g.body.on_sound(ev(80.0, -15.0))             # close, to the right: someone may be shooting at us
+        self.assertEqual(calls, [(80, "gunfire")])
+        g.body.on_sound(ev(-80.0, -15.0))            # not again within 3 s
+        self.assertEqual(len(calls), 1)

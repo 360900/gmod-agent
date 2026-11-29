@@ -68,11 +68,12 @@ class Reflexes:
 
         g = self.game
         brain = g.brain
-        what = {"shot": "the shots", "attacked": "the attacker", "unknown": "what hurt me"}.get(kind, "it")
+        what = {"shot": "the shots", "gunfire": "the gunfire", "attacked": "the attacker",
+                "unknown": "what hurt me"}.get(kind, "it")
         try:
             # shot at from somewhere: get out of the line of fire at once, while the eyes look
             # (standing still to look first made us a target for seconds)
-            if kind == "shot":
+            if kind in ("shot", "gunfire"):
                 try:
                     if g.interact is None:
                         raise ValueError("no map")
@@ -108,6 +109,11 @@ class Reflexes:
                                              f"{', '.join(e.label() for e in behind)} behind could be the one: holding fire")
                     self.suspects = (time.monotonic(), [people[0].id] + [e.id for e in behind])
                     return
+                if kind == "gunfire" and people:
+                    g.events.add("instinct", f"gunfire close by ({bearing_text(bearing)}): "
+                                             f"{', '.join(e.label() for e in people)} there. Not hit, so not firing "
+                                             "back on a sound: watch who they shoot at")
+                    return
                 if len(people) == 1 and kind in ("shot", "attacked"):
                     e = people[0]
                     g.world.note(e.id, "shot at me" if kind == "shot" else "attacked me")
@@ -125,7 +131,7 @@ class Reflexes:
                                              "in the line of fire)")
                     return
             g.events.add("instinct", f"turned to {what} ({bearing_text(bearing)}): nobody in sight"
-                         + ("; heading for cover" if kind == "shot" else ""))
+                         + ("; heading for cover" if kind in ("shot", "gunfire") else ""))
         except Exception:
             log.exception("defend")
         finally:

@@ -111,6 +111,7 @@ class Body:
         self._last_gunshot: tuple[float, float] | None = None  # (time, bearing)
         self._still_since: float | None = None
         self._unstuck_t = 0.0
+        self._gunfire_t = 0.0
         self._unstick_log: list[float] = []
         self.last_blocked = 0.0                  # when walking last got blocked (roam reads it)
         self._prev_small: np.ndarray | None = None
@@ -328,7 +329,18 @@ class Body:
         if cat == "C4 beeping" and ev.level_db >= self.THREATS[cat]:
             self.game.events.add("instinct", f"beeping {audio.bearing_text(ev.bearing)}: possible C4")
             return
-        # Sounds never turn the view on their own: the models hear them in the digest.
+        # Gunfire right next to us that isn't in front: someone may be shooting at us and missing.
+        # Turn to it and get out of the line of fire like a player would; never shoot on a sound.
+        if ("gunshot" in cats and not own and ev.level_db >= self.CLOSE_GUNFIRE_DB and abs(ev.bearing) > 30
+                and self.game.model_playing() and now - self._gunfire_t > 3.0):
+            self._gunfire_t = now
+            rf = getattr(self.game, "reflexes", None)
+            if rf is not None:
+                rf.defend(ev.bearing, "gunfire")
+            return
+        # Other sounds never turn the view on their own: the models hear them in the digest.
+
+    CLOSE_GUNFIRE_DB = -22.0     # louder than this: a gun going off within a few metres
 
     def under_fire(self, within: float = 4.0) -> bool:
         return time.monotonic() - self.last_shot_hit < within
