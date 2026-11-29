@@ -229,6 +229,8 @@ class Actor:
             (self._shots / f"{time.time():.2f}.jpg").write_bytes(jpeg)
         self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), **self.timings, "frame": name,
                                     "context": ctx, "answer": a, "ids": ids, "seen": seen, "ways": list(ways),
+                                    # whom the crosshair is on and the name the game prints there: what never shows one?
+                                    "aim": [self.numbers.get(self.game.world.crosshair), self.game.world.crosshair_name],
                                     "pose": self.game.pose_tuple()}) + "\n")
         self._log.flush()
 
