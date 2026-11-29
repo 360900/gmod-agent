@@ -95,6 +95,7 @@ class EventLog:
 TURN_RATE_MIN, TURN_RATE_MAX = 15.0, 200.0   # mouse counts per ms (227 counts/deg: 66 to 880 deg/s)
 STUCK = ('THE LEGS ARE BLOCKED: the player walks against something and does not move. The same "go" does not work now. '
          "Turn the eyes away from it (look = left, right or behind) and go where the way is open.")
+STUCK_DOOR = "THE LEGS ARE BLOCKED BY A CLOSED DOOR right ahead. key = use opens it."
 NOTE_S = 2.0                                 # how long a hit, a sound or a blocked step stays news
 NEWS_S = 10.0                                # and what was said or announced
 
@@ -551,7 +552,17 @@ class Game:
         if at is not None and self.stuck[1] is not None and math.dist(at[0], self.stuck[1]) > 16:
             self.stuck = None
             return ""
-        return STUCK
+        return STUCK_DOOR if self._door_ahead() else STUCK
+
+    def _door_ahead(self) -> bool:
+        """A door a player opens with E, within reach in front of the body (the map has them)."""
+        nav = self.maps.nav if getattr(self, "maps", None) else None
+        p = self.pose.current(1.0) if self.pose is not None else None
+        if nav is None or p is None:
+            return False
+        h = math.radians(p.yaw)
+        door = nav.door_near((p.feet[0] + 48 * math.cos(h), p.feet[1] + 48 * math.sin(h), p.feet[2] + 40), 72.0)
+        return door is not None and nav.doors()[door]["usable"] == "use"
 
     def note_stuck(self) -> None:
         at = self.pose_tuple()

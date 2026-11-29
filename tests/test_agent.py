@@ -625,6 +625,20 @@ class LastAnswersTest(unittest.TestCase):
         self.assertNotIn("THE LEGS ARE BLOCKED", g.actor._context([]))
         self.assertTrue(self.shown(g))
 
+    def test_legs_blocked_by_a_door_are_told_to_open_it(self):
+        g = make_game()
+        g.pose_tuple = lambda: ((0.0, 0.0, 64.0), (0.0, 90.0))
+        g.pose = types.SimpleNamespace(current=lambda age: types.SimpleNamespace(feet=(0.0, 0.0, 0.0), yaw=90.0))
+        asked = []
+        doors = {7: {"usable": "use"}, 8: {"usable": "locked"}}
+        g.maps = types.SimpleNamespace(nav=types.SimpleNamespace(
+            door_near=lambda at, radius: (asked.append([round(v) for v in at]), 7)[1], doors=lambda: doors))
+        g.note_stuck()
+        self.assertIn("BLOCKED BY A CLOSED DOOR right ahead. key = use opens it.", g.actor._context([]))
+        self.assertEqual(asked[-1], [0, 48, 40])                    # looked for just in front of the body
+        g.maps.nav.door_near = lambda at, radius: 8                 # a door E does not open
+        self.assertIn("Turn the eyes away from it", g.actor._context([]))
+
 
 class RememberedTest(unittest.TestCase):
     def test_a_place_walked_to_and_found_empty_is_not_offered_again(self):
