@@ -198,6 +198,10 @@ class ConsoleLog:
                     self._catchup = False
                     if self.map_name:
                         self._emit("map", self.map_name)
+                    else:
+                        # the map loaded longer ago than the recent part we read: its name further
+                        # back is only a hint for identifying it (it may be from an older session)
+                        self.map_name = self._last_map_line()
                     if self.role:
                         ev = getattr(self.game, "evidence", None)
                         if ev is not None:
@@ -205,6 +209,26 @@ class ConsoleLog:
                         self._emit("role", self.role)
             except OSError:
                 time.sleep(0.5)
+
+    def _last_map_line(self, limit: int = 64 << 20) -> str | None:
+        """The last "Map: name" line in the log, searching back up to `limit` bytes."""
+        try:
+            with open(self.path, "rb") as fh:
+                end = fh.seek(0, 2)
+                pos, tail = end, b""
+                while pos > 0 and end - pos < limit:
+                    start = max(0, pos - (1 << 20))
+                    fh.seek(start)
+                    block = fh.read(pos - start) + tail
+                    i = block.rfind(b"\nMap: ")
+                    if i >= 0 or start == 0 and block.startswith(b"Map: "):
+                        line = block[i + 1 if i >= 0 else 0:].split(b"\n", 1)[0]
+                        return line[5:].decode("utf-8", "replace").strip() or None
+                    tail = block[:16]   # a match split across blocks
+                    pos = start
+        except OSError:
+            pass
+        return None
 
     # parsing ----------------------------------------------------------------------------
     def _emit(self, kind: str, data) -> None:

@@ -186,3 +186,20 @@ class BareTapTest(unittest.TestCase):
         vi.held.clear()
         self.assertTrue(vi.tap_alone(e.KEY_F9, 0))
         self.assertEqual(pressed, [e.KEY_F9])
+
+
+class LastMapLineTest(unittest.TestCase):
+    def test_finds_the_map_line_far_back(self):
+        import tempfile
+        from pathlib import Path
+
+        from gmod_agent import conlog
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "console.log"
+            p.write_bytes(b"Map: ttt_old\nstuff\nMap: ttt_traitor_town\n" + b"setpos 1 2 3;setang 0 0 0\n" * 120000)
+            c = conlog.ConsoleLog.__new__(conlog.ConsoleLog)
+            c.path = p
+            self.assertEqual(c._last_map_line(), "ttt_traitor_town")
+            p.write_bytes(b"nothing here\n" * 10)
+            self.assertIsNone(c._last_map_line())

@@ -146,6 +146,7 @@ class Game:
         self.last_turn_t = 0.0
         self.turn_rate = 60.0        # mouse counts per ms at most; tuned from where the cursor drifts
         self._overshoot_t = 0.0
+        self._far_t = 0.0
         from .brain import Brain
         from .commands import Commands
         from .evidence import Evidence
@@ -507,8 +508,13 @@ class Game:
     def _on_drift(self, frac: float) -> None:
         """The cursor got `frac` of the way from the window's middle to its edge."""
         now = time.monotonic()
-        # one cut per overshoot (it comes as a burst of cursor reports), not one per report
-        if frac > 0.4 and now - self.last_turn_t < 0.3 and now - self._overshoot_t > 0.3:
+        if frac > 0.4 and now - self.last_turn_t < 0.3:
+            self._far_t = now          # far out during a turn: a menu freed it, or a game that recenters
+            return
+        # back in the middle right after: the game recenters the cursor every frame and our turn
+        # outran it. Not when it stays out: that's a menu, and turning just stops (mouse_free).
+        # One cut per overshoot (it comes as a burst of reports).
+        if frac < 0.15 and now - self._far_t < 0.25 and now - self._overshoot_t > 0.3:
             self._overshoot_t = now
             new = max(TURN_RATE_MIN, self.turn_rate * 0.7)
             if new < self.turn_rate - 1:
