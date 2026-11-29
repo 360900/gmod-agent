@@ -624,7 +624,7 @@ class MouseFreeTest(unittest.TestCase):
         g._overshoot_t -= 5
         g.turn(1.0, 0.0)
         f._on_cursor(300.0, 200.0)                               # a menu: out and staying out
-        self.assertEqual(g.turn_rate, cut)
+        self.assertGreaterEqual(g.turn_rate, cut)               # no cut (only the slow recovery)
         y, _ = g.turn(45.0, 0.0, 26)                             # capped: the rest comes next ticks
         self.assertLess(y, 45.0)
         self.assertGreater(y, 0.0)
