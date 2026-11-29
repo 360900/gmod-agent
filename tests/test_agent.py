@@ -435,9 +435,14 @@ class PlannerTest(unittest.TestCase):
     def test_a_turn_follows_what_happens_and_idles_slowly(self):
         g = make_game()
         due = g.planner.due
+        g.cfg.player_name = "Sonnet Bot"
         self.assertFalse(due([], 5))                                        # nothing new: the slow beat
         self.assertTrue(due([], planner_mod.IDLE_GAP))
-        self.assertTrue(due([g.events.add("chat", "Ann: kos bob")], 1.5))   # someone spoke: at once
+        talk = [g.events.add("chat", "Ann: kos bob"), g.events.add("game", "Ann found the body of Cid.")]
+        self.assertFalse(due(talk, 1.5))                                    # talk around us: batched
+        self.assertTrue(due(talk, planner_mod.TALK_GAP))
+        self.assertTrue(due([g.events.add("heard", "sonnet, where are you")], 1.5))   # spoken to: at once
+        self.assertTrue(due([g.events.add("hit", "took 30 damage")], 1.5))
         self.assertFalse(due([g.events.add("said", "hello"), g.events.add("sound", "shot", label="gunshot")], 5))
 
     def test_same_keeps_the_goal_and_the_notes_and_renews_the_goal(self):
