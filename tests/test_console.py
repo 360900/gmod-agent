@@ -52,7 +52,7 @@ class ConsoleLinesTest(unittest.TestCase):
 
 
 class BindTest(unittest.TestCase):
-    def test_getpos_goes_on_keypad_0_and_replaces_the_old_f9_bind(self):
+    def test_getpos_goes_on_scroll_lock_and_replaces_the_old_binds(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = Path(d) / "cfg"
             cfg.mkdir()
@@ -61,8 +61,8 @@ class BindTest(unittest.TestCase):
             g, _ = fake_game(game_dir=Path(d))
             conlog.ConsoleLog(g).ensure_bind()
             own = (cfg / "gmod-agent.cfg").read_text()
-            self.assertIn('bind "KP_INS" "getpos"', own)
-            self.assertIn('unbind "F9"', own)
+            self.assertIn('bind "SCROLLLOCK" "getpos"', own)
+            self.assertIn('unbind "F9"\nunbind "KP_INS"', own)
             self.assertTrue((cfg / "autoexec.cfg").read_text().endswith("exec gmod-agent\n"))
             conlog.ConsoleLog(g).ensure_bind()        # again: nothing doubled
             self.assertEqual((cfg / "autoexec.cfg").read_text().count("exec gmod-agent"), 1)
@@ -90,6 +90,10 @@ class BareTapTest(unittest.TestCase):
         user[0] = False
         self.assertTrue(vi.tap_alone(e.KEY_KP0, 0))
         self.assertEqual(pressed, [e.KEY_KP0])
+        vi.held.add(e.KEY_LEFTCTRL)                     # our own crouch doesn't stop a key nothing combines with
+        self.assertTrue(vi.tap_alone(e.KEY_SCROLLLOCK, 0, ours=False))
+        user[0] = True
+        self.assertFalse(vi.tap_alone(e.KEY_SCROLLLOCK, 0, ours=False))
 
     def test_a_modifier_on_a_real_keyboard_is_seen(self):
         from evdev import ecodes as e

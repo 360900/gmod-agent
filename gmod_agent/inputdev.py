@@ -152,12 +152,13 @@ class VirtualInput:
                 pass
         return False
 
-    def tap_alone(self, code: int, hold: float = 0.015) -> bool:
-        """Tap a key only while no modifier is down, ours or the user's, and keep every other key
-        change out until it's up: a bare key is the game's bind, with Ctrl or Shift it is the
-        desktop's (Ctrl+F9: KDE's overview; Shift+keypad 0: paste). False when skipped."""
+    def tap_alone(self, code: int, hold: float = 0.015, ours: bool = True) -> bool:
+        """Tap a key only while no modifier is down, ours (unless `ours` is off: a key no desktop
+        combines with one) or the user's, and keep every other key change out until it's up: a
+        bare key is the game's bind, with Ctrl or Shift it is the desktop's (Ctrl+F9: KDE's
+        overview; Shift+keypad 0: paste). False when skipped."""
         with self._lock:
-            if (self.held | self.protected) & self.MODIFIERS or self._user_modifier():
+            if ours and (self.held | self.protected) & self.MODIFIERS or self._user_modifier():
                 return False
             self.press(code)
             time.sleep(hold)

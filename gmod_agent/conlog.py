@@ -1,7 +1,7 @@
 """Reading the game's console as it is written (garrysmod/console.log, `-condebug` launch option).
 
 The console says exactly what the screen only hints at:
-- where we are: keypad 0 is bound to `getpos` (cfg/gmod-agent.cfg), and a ping loop presses it a few
+- where we are: Scroll Lock is bound to `getpos` (cfg/gmod-agent.cfg), and a ping loop presses it a few
   times a second; each press prints "setpos x y z;setang pitch yaw roll" (the eye position);
 - the map ("Map: ttt_lidl" when joining), our role ("You are: TRAITOR"), the round state;
 - chat, word for word, with "(TEAM)" and "*DEAD*" marks, and "(LAST WORDS) name: ...";
@@ -20,8 +20,8 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-PING_S = 0.2            # keypad 0 presses: 5 positions a second
-BIND = 'bind "KP_INS" "getpos"'
+PING_S = 0.2            # Scroll Lock presses: 5 positions a second
+BIND = 'bind "SCROLLLOCK" "getpos"'
 
 SETPOS = re.compile(r"setpos\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*;\s*setang\s+(-?[\d.]+)\s+(-?[\d.]+)")
 CHAT = re.compile(r"^(?P<dead>\*DEAD\*\s+)?(?P<team>\(TEAM\)\s+)?(?P<name>[^:\t]{1,32}?):\s(?P<text>.*\S)\s*$")
@@ -68,31 +68,31 @@ class ConsoleLog:
             return ("position unknown: no live console.log. Add -condebug to Garry's Mod's launch options "
                     "and restart the game")
         if self.pings > 15 and self.answers == 0:
-            return "position unknown: keypad 0 doesn't print getpos (type `exec gmod-agent` in the game console)"
+            return "position unknown: Scroll Lock doesn't print getpos (type `exec gmod-agent` in the game console)"
         return ""
 
     # loops ------------------------------------------------------------------------------
     def ensure_bind(self) -> None:
-        """Keypad 0 = getpos, in a cfg of our own that autoexec.cfg runs at game start (the game
-        has to restart once, or `exec gmod-agent` in its console). Not an F key: a tap combined
-        with a modifier the player holds (Ctrl to crouch) would be a desktop shortcut (Ctrl+F9
-        opens KDE's overview); the keypad has none."""
+        """Scroll Lock = getpos, in a cfg of our own that autoexec.cfg runs at game start (the game
+        has to restart once, or `exec gmod-agent` in its console). The one key that means nothing
+        anywhere: it types nothing into a chat line, and no desktop uses it with a modifier the
+        player may hold (Ctrl+F9 opened KDE's overview, Shift+keypad 0 pasted)."""
         cfg = self.game.cfg.game_dir / "cfg" if self.game.cfg.game_dir else None
         if cfg is None or not cfg.is_dir():
             return
         try:
             own = cfg / "gmod-agent.cfg"
             if not own.exists() or BIND not in own.read_text(encoding="utf-8", errors="replace"):
-                own.write_text('// Written by gmod-agent: keypad 0 prints the position (getpos) for the bot to read from\n'
+                own.write_text('// Written by gmod-agent: Scroll Lock prints the position (getpos) for the bot to read from\n'
                                '// console.log (-condebug). Remove "exec gmod-agent" from autoexec.cfg to turn it off.\n'
-                               'unbind "F9"\n' + BIND + '\n', encoding="utf-8")
-                log.info("Keypad 0 now prints the position: type `exec gmod-agent` in the game console once")
+                               'unbind "F9"\nunbind "KP_INS"\n' + BIND + '\n', encoding="utf-8")
+                log.info("Scroll Lock now prints the position: type `exec gmod-agent` in the game console once")
             auto = cfg / "autoexec.cfg"
             text = auto.read_text(encoding="utf-8", errors="replace") if auto.exists() else ""
             if "exec gmod-agent" not in text:
                 auto.write_text(text + ("" if text.endswith("\n") or not text else "\n") + "exec gmod-agent\n",
                                 encoding="utf-8")
-                log.info("Added 'exec gmod-agent' to %s (keypad 0 = getpos); restart the game once", auto)
+                log.info("Added 'exec gmod-agent' to %s (Scroll Lock = getpos); restart the game once", auto)
         except OSError as exc:
             log.warning("could not set up the getpos bind: %s", exc)
 
@@ -116,7 +116,7 @@ class ConsoleLog:
                 if slow and self.answers == 0 and self.pings > 40:
                     continue   # never answered: stop pressing keys for nothing
                 t = time.monotonic()
-                if g.input.tap_alone(g.input.code("kp0"), 0.015):
+                if g.input.tap_alone(g.input.code("scrolllock"), 0.015, ours=False):   # crouching: still where?
                     self.pings += 1
                     self.ping_t = t
             except Exception:

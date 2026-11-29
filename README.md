@@ -107,10 +107,10 @@ The first start downloads about 700 MB of speech, sound and text models.
 2. **Add `-condebug` to the launch options** (Steam → Garry's Mod → Properties → Launch Options).
    The game then writes its console to `garrysmod/console.log`. That gives the bot its exact
    position, the map, its role, the round state and every chat line. On first start the
-   daemon binds **keypad 0** to `getpos` (in `cfg/gmod-agent.cfg`, run from `autoexec.cfg`) and
+   daemon binds **Scroll Lock** to `getpos` (in `cfg/gmod-agent.cfg`, run from `autoexec.cfg`) and
    presses it a few times a second while it plays, so **restart the game once** afterwards (or
-   type `exec gmod-agent` in its console). Not an F key: one pressed while you hold Ctrl would be a
-   desktop shortcut. Also type `cl_showpos 1` in the console once (it's saved): without
+   type `exec gmod-agent` in its console). Scroll Lock because it types nothing and no desktop
+   combines it with a key you may be holding. Also type `cl_showpos 1` in the console once (it's saved): without
    `-condebug` the bot reads its position from those numbers and recognizes the map by where it
    walks. Without either it still plays, steering by sight alone.
 3. **Push-to-talk on X** (TTT's default, `+voicerecord`); `--ptt-key` if yours differs.
@@ -154,8 +154,8 @@ Switch to another window or pause it in the web UI to take the controls back.
 
 **Watch first:** `gmod-agent --watch` plays nothing. Both models decide while you play and their
 answers are logged, so you can see what it would have done before letting it play. It still
-presses keypad 0 for your position while the game is focused, never while you hold Shift, Ctrl,
-Alt or Meta (with Shift it would paste; on Linux this needs read access to `/dev/input`).
+presses Scroll Lock for your position while the game is focused, never while you hold Shift,
+Ctrl, Alt or Meta (on Linux that needs read access to `/dev/input`).
 
 ### Web UI
 
@@ -215,7 +215,7 @@ sound files, which helps on servers with custom weapons.
 
 - **"position unknown: no live console.log"**: add `-condebug` to the launch options and
   restart the game.
-- **"keypad 0 doesn't print getpos"**: restart the game once, so `autoexec.cfg` runs
+- **"Scroll Lock doesn't print getpos"**: restart the game once, so `autoexec.cfg` runs
   `exec gmod-agent`, or type `exec gmod-agent` in its console.
 - **"The actor (small vision model) is unavailable"**: install llama.cpp so `llama serve` (or
   `llama-server`) is on the PATH, or point `--actor` at a running OpenAI-compatible server.
