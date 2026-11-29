@@ -1,7 +1,7 @@
 """The actor: a small local vision model that plays the body several times a second.
 
 Every look it gets the newest frame with a number on every person the world model tracks (a
-person keeps their number; B in front for a body on the floor) and the name of each one the eyes
+person keeps their number) and the name of each one the eyes
 have been on (the game prints it under the crosshair), the planner's GOAL, the player's state
 (alive, health, being hurt, sounds, blocked legs), what was just said and announced, and its own
 last answers, and answers one fixed JSON: where to walk, where to look, whom to shoot, which key to
@@ -42,7 +42,7 @@ DEFAULT_MODEL = "ggml-org/Qwen3.5-4B-GGUF:Q4_K_M"
 DRAFT = ["--spec-type", "draft-mtp"]    # speculative decoding with the model's own draft heads
 GIVE_UP = 5              # failed looks in a row before it is reported
 IMAGE_W = 768
-FRESH_S = 0.3            # a tracked box older than this isn't on the screen any more
+FRESH_S = 0.05           # a box is of this frame, or it is not drawn (a moment ago the view was another)
 GOAL_S = 45.0            # a GOAL the planner hasn't renewed for this long is dropped: the planner is gone
 NO_GOAL = "Find the other players and stay near them. Shoot nobody."
 SHOTS_KEPT = 3000        # frames of "shoot" answers kept on disk (about 200 MB)
@@ -52,7 +52,7 @@ RUNS_KEPT = 3            # runs
 SYSTEM = """You control one player in the video game Garry's Mod, game mode Trouble in Terrorist Town.
 The image is the player's screen right now. The crosshair is the exact centre of the image.
 Every person on the screen has a yellow box and a yellow number. A person keeps the same number.
-A number with B in front (B1) is a dead body lying on the floor, not a person.
+A marked person who lies on the floor and does not move is a dead body.
 MARKED lists the numbers on the screen now, each with the name of that person. "name not read" means the eyes have not been on that person yet: look at that person (look = their number) and the game shows their name.
 You answer several times every second. Each answer is what the player does now.
 
@@ -226,8 +226,7 @@ class Actor:
     def _marks(self, frame, frame_t: float) -> list[tuple[str, object, tuple]]:
         """(label, entity, box) for the people the world model tracks in this frame. A person keeps
         their number for as long as the world model knows them, so the "2" of the last answer is
-        the same person now; B in front marks a body on the floor."""
-        H = frame.height
+        the same person now."""
         world = self.game.world
         seen = [e for e in world.players() if e.box is not None and abs(e.box_t - frame_t) <= FRESH_S]
         seen.sort(key=lambda e: e.box[0] + e.box[2])           # new people are numbered left to right
@@ -244,9 +243,7 @@ class Actor:
                 # all nine in use: take the one of whoever has been out of sight the longest
                 n = min(free) if free else self.numbers.pop(min(away, key=lambda i: known[i].seen if i in known else 0))
                 self.numbers[e.id] = n
-            x1, y1, x2, y2 = e.box
-            body = (x2 - x1) > 1.2 * (y2 - y1) and y2 > 0.5 * H
-            marks.append((n, f"B{n}" if body else str(n), e, e.box))
+            marks.append((n, str(n), e, e.box))
         return [m[1:] for m in sorted(marks, key=lambda m: m[0])]
 
     def _image(self, frame, marks):
@@ -254,19 +251,17 @@ class Actor:
         s = IMAGE_W / frame.width
         d = ImageDraw.Draw(im)
         font = ImageFont.load_default(size=22)
-        for lab, e, (x1, y1, x2, y2) in marks:
+        for lab, _, (x1, y1, x2, y2) in marks:      # the number only: the names are in MARKED
             d.rectangle((x1 * s, y1 * s, x2 * s, y2 * s), outline=(255, 230, 0), width=2)
-            d.text((x1 * s + 2, max(0, y1 * s - 24)), f"{lab} {e.name[:14]}".rstrip(), fill=(255, 230, 0), font=font,
-                   stroke_width=2, stroke_fill=(0, 0, 0))
+            d.text((x1 * s + 2, max(0, y1 * s - 24)), lab, fill=(255, 230, 0), font=font, stroke_width=2,
+                   stroke_fill=(0, 0, 0))
         return im
 
     @staticmethod
     def _who(lab: str, e) -> str:
         """One person of the MARKED line: the name the game showed under the crosshair, if the
         eyes have been on them, and what the body noted about them ("shot at me")."""
-        what = (f"body on the floor ({e.name})" if e.name else "body on the floor") if lab[0] == "B" \
-            else e.name or "name not read"
-        return f"{lab} = {what}" + (f" ({'; '.join(e.notes[-2:])})" if e.notes else "")
+        return f"{lab} = {e.name or 'name not read'}" + (f" ({'; '.join(e.notes[-2:])})" if e.notes else "")
 
     def _context(self, marks) -> str:
         g = self.game
@@ -322,6 +317,8 @@ class Actor:
                 frame = g.capture.frame(after=newest, timeout=1.0)
                 newest = time.monotonic()
                 frame_t = newest - min(0.25, getattr(g.capture, "frame_age", 0.0))
+                if g.perception is not None and g.perception.detector.available:
+                    g.perception.look(frame, frame_t, full=True)     # the marks are of this very frame
                 marks = self._marks(frame, frame_t)
                 ids = {lab: e.id for lab, e, _ in marks}
                 im = self._image(frame, marks)

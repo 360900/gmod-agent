@@ -590,10 +590,17 @@ class Game:
                 self.body.on_sound(ev)
 
     def _ignorable(self, ev: audio.SoundEvent) -> bool:
-        """Sounds not worth logging: very quiet, or speech (voice arrives as transcripts)."""
+        """Sounds not worth logging: very quiet, or speech (voice arrives as transcripts). The model
+        trained on the game's sound files has no label for voices and calls them screams: while
+        someone talks in voice chat, a scream is that."""
         if ev.level_db < -45 or ev.label in ("silence", "noise", "ambience", "unknown") and ev.level_db < -30:
             return True
-        return ev.label in ("speech", "speech synthesizer") and self.speech is not None and self.speech.can_listen
+        if self.speech is None or not self.speech.can_listen:
+            return False
+        tr = getattr(self.speech, "transcriber", None)
+        talking = tr is not None and (tr.active or time.monotonic() - tr.last_active < 0.5)
+        what = {x.split(":")[0].strip() for x in ev.label.split(" + ")} - {"ambience", "noise", "silence", "unknown"}
+        return ev.label in ("speech", "speech synthesizer") or talking and what <= {"scream"}
 
 
 def find_game_dir() -> Path | None:

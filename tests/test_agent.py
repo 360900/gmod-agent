@@ -29,15 +29,15 @@ class ActorTest(unittest.TestCase):
             e = g.world.entities.setdefault(pid, Entity(pid, None, now))
             e.box, e.box_t, e.seen = box, now, now
 
-    def test_marks_number_people_and_label_bodies_on_the_floor(self):
+    def test_marks_number_the_people_of_this_frame(self):
         g = make_game()
         now = time.monotonic()
         self.people(g, {"p7": (1400, 300, 1500, 700), "p2": (200, 300, 300, 700), "p9": (900, 1100, 1300, 1250),
                         "p4": (600, 300, 700, 700)}, now)
         self.people(g, {"p1": (10, 10, 50, 90)}, now - 5)             # not on this frame
         marks = g.actor._marks(Image.new("RGB", (2560, 1440)), now)
-        self.assertEqual([(lab, e.id) for lab, e, _ in marks],          # left to right; the wide low box is a body
-                         [("1", "p2"), ("2", "p4"), ("B3", "p9"), ("4", "p7")])
+        self.assertEqual([(lab, e.id) for lab, e, _ in marks],          # left to right
+                         [("1", "p2"), ("2", "p4"), ("3", "p9"), ("4", "p7")])
 
     def test_a_person_keeps_their_number(self):
         g = make_game()
@@ -64,10 +64,7 @@ class ActorTest(unittest.TestCase):
         g.world.entities["p2"].name = "Bob"
         g.world.note("p2", "shot at me")
         marks = g.actor._marks(Image.new("RGB", (2560, 1440)), now)
-        self.assertIn("MARKED: 1 = Bob (shot at me); 2 = name not read; B3 = body on the floor", g.actor._context(marks))
-        plain = g.actor._image(Image.new("RGB", (2560, 1440)), [(lab, Entity("x", None, now), box)
-                                                                for lab, _, box in marks])
-        self.assertNotEqual(g.actor._image(Image.new("RGB", (2560, 1440)), marks).tobytes(), plain.tobytes())
+        self.assertIn("MARKED: 1 = Bob (shot at me); 2 = name not read; 3 = name not read", g.actor._context(marks))
 
     def test_server_starts_with_draft_heads_and_without_them_if_the_model_has_none(self):
         import tempfile
@@ -122,8 +119,8 @@ class ActorTest(unittest.TestCase):
             self.assertEqual([(r["frame"], r["answer"]["shoot"], r["context"]) for r in rows][-1], ("000003.jpg", "1", "GOAL: x"))
 
     def test_schema_offers_only_marks_on_the_screen(self):
-        s = actor_mod.schema(["1", "B1"])["properties"]
-        self.assertEqual(s["shoot"]["enum"], ["-", "1", "B1"])
+        s = actor_mod.schema(["1", "3"])["properties"]
+        self.assertEqual(s["shoot"]["enum"], ["-", "1", "3"])
         self.assertIn("1", s["go"]["enum"])
         self.assertIn("behind", s["look"]["enum"])
         self.assertNotIn("2", s["look"]["enum"])
@@ -460,6 +457,20 @@ class PlannerTest(unittest.TestCase):
         text = planner_mod.system_text()
         self.assertIn("treat it as an imbecile", text)
         self.assertIn("Server rules", text)
+
+
+class SoundsTest(unittest.TestCase):
+    def test_a_voice_is_not_a_scream(self):
+        from gmod_agent.audio import SoundEvent
+
+        g = make_game()
+        tr = types.SimpleNamespace(active=True, last_active=0.0)
+        g.speech = types.SimpleNamespace(can_listen=True, transcriber=tr)
+        ev = lambda label: SoundEvent(id=1, t_start=0, bearing=0, level_db=-15, onset_db=20, impulsive=False, label=label)  # noqa: E731
+        self.assertTrue(g._ignorable(ev("scream + ambience")))      # someone is talking: that is what it hears
+        self.assertFalse(g._ignorable(ev("scream + gunshot")))
+        tr.active = False
+        self.assertFalse(g._ignorable(ev("scream")))                # nobody talks: a scream is a scream
 
 
 class StateTextTest(unittest.TestCase):

@@ -2,8 +2,9 @@
 
 One loop runs the person detector (D-FINE-N, in its own process; see track.Detector) on the
 newest frames and hands the boxes to the world model, which places them in the world and keeps
-their identities. It looks at the whole view a few times a second and, while an intent aims at or
-fires on a player, at the area around that player in every frame, so aiming keeps up with them.
+their identities. It looks at the whole view a few times a second (always at the frame the actor
+is about to see) and, while an intent aims at or fires on a player, at the area around that player
+in every frame, so aiming keeps up with them.
 
 Who is under the crosshair: TTT prints the name of the player you aim at under the crosshair.
 Each player's printed name is remembered the first time they're alone under the crosshair;
@@ -23,7 +24,7 @@ from . import track
 
 log = logging.getLogger(__name__)
 
-FULL_PERIOD = 0.2        # a look at the whole view this often
+FULL_PERIOD = 0.3        # a look at the whole view at least this often (the actor's own looks count)
 CROWD = 0.6              # another person this close (in box widths) to the target: ambiguous
 
 
@@ -36,6 +37,7 @@ class Perception:
         self.reader = None                       # ocr.NameReader when available
         self.talking: list[tuple[float, list[str]]] = []   # (time, names on the voice panels)
         self._last_voice = 0.0
+        self._busy = threading.Lock()            # the loop here and the actor both look
 
     def _load_reader(self) -> None:
         try:
@@ -87,12 +89,18 @@ class Perception:
                     log.exception("perception")
                 time.sleep(0.2)
 
-    def look(self, frame, frame_t: float) -> None:
+    def look(self, frame, frame_t: float, full: bool = False) -> None:
+        """Find the people in a frame. `full`: the whole view whatever else is going on (the actor
+        asks this for the very frame it is about to mark, so every box is where the person is)."""
+        with self._busy:
+            self._look(frame, frame_t, full)
+
+    def _look(self, frame, frame_t: float, full: bool) -> None:
         W, H = frame.size
         now = time.monotonic()
         focus = self._focus()
         regions = []
-        if now - self.last_full >= FULL_PERIOD or not focus:
+        if full or now - self.last_full >= FULL_PERIOD or not focus:
             self.last_full = now
             regions.append(((0, 0, W, H), track.FULL))
         else:
