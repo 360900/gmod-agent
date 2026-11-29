@@ -757,6 +757,8 @@ class SpeechSystem:
 
     def _heard(self, text: str, seconds: float) -> None:
         """A transcribed line, with who said it when the voice panels showed it."""
+        if not self._on("listen"):   # deafened from the web UI's settings
+            return
         per = getattr(self.game, "perception", None)
         names = per.speakers(time.monotonic() - seconds - 0.5) if per is not None else []
         self.game.events.add("heard", text, seconds=round(seconds, 1), speakers=names)
@@ -782,6 +784,9 @@ class SpeechSystem:
                 break
         self._tickets += 1
         t = self._tickets
+        if not self._on("speak"):   # muted from the web UI's settings
+            self.states[t] = "dropped"
+            return t
         self.states[t] = "queued"
         if len(self.states) > 200:
             for k in sorted(self.states)[:100]:
@@ -799,6 +804,16 @@ class SpeechSystem:
             self.states[ticket] = "dropped"
         elif st == "speaking":
             self._cancelled = ticket
+
+    def _on(self, part: str) -> bool:
+        """Whether speaking or listening is on in the settings (the web UI turns them off live)."""
+        return getattr(getattr(getattr(self, "game", None), "cfg", None), part, True)
+
+    def hush(self) -> None:
+        """Speaking was turned off: every waiting line is dropped and the one playing stops."""
+        for t, st in list(self.states.items()):
+            if st in ("queued", "speaking"):
+                self.cancel(t)
 
     BARGE_IN_AFTER = 0.4  # seconds into a line before someone talking stops it
 

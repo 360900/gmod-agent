@@ -20,7 +20,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import audio, view
+from . import audio, settings as opts, view
 from .game import Config, Game, InputBlocked
 
 log = logging.getLogger("gmod_agent")
@@ -28,8 +28,53 @@ WEB_DIR = Path(__file__).parent / "web"
 SHUTDOWN = threading.Event()
 
 
-def build_app(game: Game) -> Starlette:
-    """The web UI: live view, what the actor saw, state, events, pause."""
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+def settings_payload(game: Game, store: opts.Store | None, running: dict) -> dict:
+    """Every option with the value the running bot uses and the one settings.json keeps for the
+    next start (they differ after a change that waits for a restart)."""
+    saved = opts.effective(store.read() if store else {}, {})
+    items = []
+    for o in opts.OPTIONS:
+        why = opts.live_now(game, o.key)
+        now = opts.current(game, o.key) if o.live and not why else running.get(o.key, o.default)
+        items.append({"key": o.key, "group": o.group, "label": o.label, "help": o.help, "kind": o.kind,
+                      "live": o.live, "nullable": o.nullable, "min": o.lo, "max": o.hi,
+                      "suggestions": list(o.suggestions), "value": now, "saved": saved[o.key],
+                      "live_now": not why, "note": why, "pending": saved[o.key] != now})
+    return {"options": items, "file": str(store.path) if store else None}
+
+
+def write_allowed(request: Request, remote_writes: bool) -> str:
+    """"" when this request may change settings, else why not. The browser itself must have
+    sent it (a JSON body, which a page from another site can't send without asking first;
+    an Origin, when given, of this very address), and from another machine only behind the
+    access token."""
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        return "send the settings as application/json"
+    origin = request.headers.get("origin")
+    if origin and origin.split("://", 1)[-1] != request.headers.get("host", ""):
+        return "a page from another site may not change settings"
+    client = request.client.host if request.client else ""
+    if client in LOOPBACK:
+        host = request.url.hostname or ""
+        if host not in LOOPBACK and host != "[::1]":
+            return "open the web UI at 127.0.0.1 to change settings"
+        return ""
+    if not remote_writes:
+        return "settings can be changed from other devices only with the access token on (--auth)"
+    return ""
+
+
+def build_app(game: Game, store: opts.Store | None = None, running: dict | None = None,
+              remote_writes: bool = False) -> Starlette:
+    """The web UI: live view, what the actor saw, state, events, pause, settings.
+    `running`: every option's value at start; `remote_writes`: other machines pass the access
+    token (TokenGate), so they may change settings."""
+    running = dict(running or {})
+    for o in opts.OPTIONS:
+        running.setdefault(o.key, o.default)
 
     async def index(_: Request) -> Response:
         return FileResponse(WEB_DIR / "index.html")
@@ -80,7 +125,7 @@ def build_app(game: Game) -> Starlette:
             "active_window": game.focus.active_caption or game.focus.active_class,
             "paused": game.paused, "watch": game.cfg.watch, "pitch": round(game.input.pitch, 1),
             "held": game.held_names(), "speaking": bool(game.speech and game.speech.speaking),
-            "listening": bool(game.speech and game.speech.can_listen),
+            "listening": bool(game.speech and game.speech.can_listen and game.cfg.listen),
             "hfov": round(view.Projection(game.fov, game.capture.width or 16, game.capture.height or 9).hfov, 1),
             "actor_on": actor.enabled, "acting": now - actor.last_t < 1.5, "actor_looks": actor.looks,
             "actor_age": round(now - actor.last_t, 1) if actor.last_t else None,
@@ -149,7 +194,44 @@ def build_app(game: Game) -> Starlette:
         game.set_paused(bool(body.get("paused", not game.paused)))
         return JSONResponse({"paused": game.paused})
 
+    async def get_settings(_: Request) -> Response:
+        return JSONResponse(settings_payload(game, store, running), headers={"Cache-Control": "no-store"})
+
+    async def post_settings(request: Request) -> Response:
+        why = write_allowed(request, remote_writes)
+        if why:
+            return JSONResponse({"error": why}, status_code=403)
+        if store is None:
+            return JSONResponse({"error": "no settings file"}, status_code=409)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "not JSON"}, status_code=400)
+        if not isinstance(body, dict) or not body:
+            return JSONResponse({"error": "send an object of settings to change"}, status_code=400)
+        values, errors = {}, {}
+        for key, value in body.items():
+            ok, problem = opts.check(key, value)
+            if problem:
+                errors[key] = problem
+            else:
+                values[key] = ok
+        if errors:   # nothing changes unless every value is fine
+            return JSONResponse({"errors": errors}, status_code=400)
+        store.update(values)
+        applied, next_start = [], []
+        for key, value in values.items():
+            if opts.live_now(game, key):
+                next_start.append(key)
+                continue
+            if opts.current(game, key) != value:
+                opts.apply(game, key, value)
+            applied.append(key)
+        return JSONResponse({"applied": applied, "next_start": next_start,
+                             **settings_payload(game, store, running)})
+
     return Starlette(routes=[
+        Route("/api/settings", get_settings), Route("/api/settings", post_settings, methods=["POST"]),
         Route("/", index), Route("/gmod-agent-overlay", index), Route("/assets/{name}", asset),
         Route("/stream.mjpg", stream), Route("/api/actor.jpg", actor_jpg), Route("/api/state", state),
         Route("/api/events", events), Route("/api/calibrate", calibrate_route, methods=["POST"]),
@@ -226,7 +308,10 @@ def calibrate_cli(argv: list[str]) -> None:
 
     p = argparse.ArgumentParser(prog="gmod-agent calibrate",
                                 description="Measure aim accuracy in the running game (the daemon must be running).")
-    p.add_argument("--port", type=int, default=8765)
+    from .winutil import state_dir
+
+    saved = opts.effective(opts.Store(state_dir() / "settings.json").read(), {})
+    p.add_argument("--port", type=int, default=saved["port"])
     args = p.parse_args(argv)
     print("Switch to Garry's Mod now and stand still facing a detailed wall or scene (no menus open).")
     print("Your view will spin twice and nudge a few degrees. Waiting up to 30 s for the game to be focused...")
@@ -291,12 +376,13 @@ def main() -> None:
     p.add_argument("--lan", action=argparse.BooleanOptionalAction, default=None,
                    help="serve on all interfaces (0.0.0.0) so phones and tablets can open the web UI, "
                         "behind an access token; remembered (--no-lan to stop)")
-    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--port", type=int, help="web UI port (default 8765; saved from the Settings panel)")
+    p.add_argument("--open", action="store_true", help="open the web UI in the browser once it is up")
     p.add_argument("--game-dir", type=Path, help="garrysmod/ folder (auto-detected from Steam)")
-    p.add_argument("--window-class", default=Config.window_class, help="regex for the game window class")
+    p.add_argument("--window-class", help="regex for the game window class")
     p.add_argument("--fov", type=float, help="fov_desired (default: from the game config)")
     p.add_argument("--sensitivity", type=float, help="mouse sensitivity (default: from the game config)")
-    p.add_argument("--ptt-key", default=Config.ptt_key, help="push-to-talk key bound to +voicerecord")
+    p.add_argument("--ptt-key", help="push-to-talk key bound to +voicerecord")
     p.add_argument("--gpu-voice", action="store_true",
                    help="speak with the GPU (faster; off by default, see README)")
     p.add_argument("--voice", help="TTS voice: pocket (MrHat), pocket:<Greggy|STONE|developer-1|file.wav>, "
@@ -329,54 +415,62 @@ def main() -> None:
                    help="don't play the bot's voice on your own speakers or headphones")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
-    if args.gpu_voice:
-        os.environ["GMOD_AGENT_GPU_VOICE"] = "1"
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     from .winutil import state_dir
 
-    settings_file = state_dir() / "settings.json"
-    try:
-        settings = json.loads(settings_file.read_text())
-    except (OSError, ValueError):
-        settings = {}
-    if args.auth is not None:
-        settings["auth"] = args.auth
-    if args.lan is not None:
-        settings["lan"] = args.lan
-    if settings.get("lan"):
+    # What the command line says wins for this run; the rest comes from settings.json (the web
+    # UI's Settings panel writes it), else the defaults. The remembered flags are saved too.
+    given = {k: getattr(args, k) for k in opts.BY_KEY if getattr(args, k, None) is not None}
+    for flag, key in (("no_shoot", "shoot"), ("no_instincts", "instincts"), ("no_listen", "listen"),
+                      ("no_speak", "speak"), ("no_hear_voice", "hear_voice"), ("no_focus_guard", "focus_guard")):
+        if getattr(args, flag):
+            given[key] = False
+    for key in ("watch", "gpu_voice", "planner_api_key", "verbose"):
+        if not getattr(args, key):
+            given.pop(key, None)    # store_true flags not given say nothing
+    if "game_dir" in given:
+        given["game_dir"] = str(given["game_dir"])
+    store = opts.Store(state_dir() / "settings.json")
+    settings = store.read()
+    for key in opts.REMEMBERED_FLAGS:
+        if key in given:
+            settings[key] = given[key]
+    st = opts.effective(settings, given)
+    if st["lan"]:
         args.host = "0.0.0.0" if args.host == "127.0.0.1" else args.host
         settings.setdefault("token", secrets.token_urlsafe(12))
-    for key in ("name", "voice", "rvc_model", "rvc_pitch", "actor", "actor_model", "planner_model"):
-        if getattr(args, key) is not None:
-            settings[key] = getattr(args, key)
-    settings_file.write_text(json.dumps(settings, indent=2))
-    cfg = Config(game_dir=args.game_dir, player_name=settings.get("name", ""),
-                 voice=settings.get("voice", Config.voice), window_class=args.window_class, fov=args.fov,
-                 sensitivity=args.sensitivity, ptt_key=args.ptt_key,
-                 keyboard_layout=args.keyboard_layout, voice_device=args.voice_device,
-                 rvc_model=None if settings.get("rvc_model") in (None, "", "none") else settings["rvc_model"],
-                 rvc_pitch=int(settings.get("rvc_pitch") or 0), actor=settings.get("actor", Config.actor),
-                 actor_model=settings.get("actor_model", Config.actor_model),
-                 planner_model=settings.get("planner_model", Config.planner_model),
-                 planner_api_key=args.planner_api_key, watch=args.watch, shoot=not args.no_shoot, instincts=not args.no_instincts,
-                 hear_voice=not args.no_hear_voice, focus_guard=not args.no_focus_guard,
-                 listen=not args.no_listen, speak=not args.no_speak)
+    store.write(settings)
+    if st["gpu_voice"]:
+        os.environ["GMOD_AGENT_GPU_VOICE"] = "1"
+    logging.basicConfig(level=logging.DEBUG if st["verbose"] else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    port = st["port"]
+    cfg = Config(game_dir=Path(st["game_dir"]).expanduser() if st["game_dir"] else None,
+                 player_name=st["name"], voice=st["voice"], window_class=st["window_class"], fov=st["fov"],
+                 sensitivity=st["sensitivity"], ptt_key=st["ptt_key"],
+                 keyboard_layout=st["keyboard_layout"], voice_device=st["voice_device"],
+                 rvc_model=None if st["rvc_model"] in (None, "", "none") else st["rvc_model"],
+                 rvc_pitch=int(st["rvc_pitch"] or 0), actor=st["actor"], actor_model=st["actor_model"],
+                 planner_model=st["planner_model"], planner_api_key=st["planner_api_key"], watch=st["watch"],
+                 shoot=st["shoot"], instincts=st["instincts"], hear_voice=st["hear_voice"],
+                 focus_guard=st["focus_guard"], listen=st["listen"], speak=st["speak"])
     game = Game(cfg)
     game.start()
-    log.info("Web UI: http://%s:%d/", args.host, args.port)
+    log.info("Web UI: http://%s:%d/", args.host, port)
     import uvicorn
 
-    app = build_app(game)
-    if args.host not in ("127.0.0.1", "localhost", "::1"):
+    remote = args.host not in LOOPBACK
+    gated = remote and st["auth"]
+    app = build_app(game, store, st, remote_writes=gated)
+    if remote:
         token = settings.get("token") or secrets.token_urlsafe(12)
-        if settings.get("auth", True):
+        if gated:
             app = TokenGate(app, token)
         else:
             token = ""
-            log.warning("No access token: anyone who can reach port %d can watch and pause the bot", args.port)
+            log.warning("No access token: anyone who can reach port %d can watch and pause the bot "
+                        "(settings change only on this machine)", port)
         for iface, ip in lan_addresses():
-            url = f"http://{ip}:{args.port}/" + (f"?token={token}" if token else "")
+            url = f"http://{ip}:{port}/" + (f"?token={token}" if token else "")
             log.info("Web UI on %s: %s", iface, url)
         lan = next((ip for iface, ip in lan_addresses() if not iface.startswith("tailscale")), None)
         if lan:
@@ -385,7 +479,7 @@ def main() -> None:
 
             if shutil.which("qrencode"):
                 qr = subprocess.run(["qrencode", "-t", "UTF8",
-                                     f"http://{lan}:{args.port}/" + (f"?token={token}" if token else "")],
+                                     f"http://{lan}:{port}/" + (f"?token={token}" if token else "")],
                                     capture_output=True, text=True).stdout
                 print("Scan with your phone:\n" + qr, flush=True)
 
@@ -395,8 +489,17 @@ def main() -> None:
             SHUTDOWN.set()
             super().handle_exit(sig, frame)
 
-    server = Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="warning",
+    server = Server(uvicorn.Config(app, host=args.host, port=port, log_level="warning",
                                    timeout_graceful_shutdown=2))
+    if args.open:
+        def open_when_up():
+            import webbrowser
+
+            while not server.started and not SHUTDOWN.is_set():
+                time.sleep(0.2)
+            if server.started:
+                webbrowser.open(f"http://127.0.0.1:{port}/")
+        threading.Thread(target=open_when_up, daemon=True, name="open-browser").start()
 
     def interrupt(*_):
         raise KeyboardInterrupt

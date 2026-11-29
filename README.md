@@ -213,6 +213,11 @@ freely.
 | `--keyboard-layout` | Linux: your keyboard's layout, e.g. `de` (default: detected). |
 | `--no-listen`, `--no-speak`, `--no-instincts`, `--no-focus-guard` | Turn parts off (`--no-instincts`: no shoot-back reflex). |
 | `--lan`, `--auth`, `--host`, `--port` | Web UI access. |
+| `--open` | Open the web UI in the browser once it is up. |
+
+Every option is also kept in `settings.json` (`%LOCALAPPDATA%\gmod-agent\` on Windows,
+`~/.local/state/gmod-agent/` on Linux), which the web UI's Settings panel writes; a flag given on
+the command line wins for that run.
 
 `gmod-agent train-sounds` retrains the sound recognizer on the game's and the server's own
 sound files, which helps on servers with custom weapons.
@@ -242,6 +247,7 @@ sound files, which helps on servers with custom weapons.
 | | |
 |---|---|
 | `gmod_agent/server.py` | the daemon: command line, web UI |
+| `gmod_agent/settings.py` | every option: which change while playing, checking values, `settings.json` |
 | `gmod_agent/game.py` | the game session: senses, guards, events, the state lines the models read |
 | `gmod_agent/actor.py` | the actor: the small vision model's loop, its marks and its prompt |
 | `gmod_agent/planner.py` | the planner: Claude through Claude Code, goals and voice lines |

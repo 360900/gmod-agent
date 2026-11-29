@@ -712,6 +712,8 @@ class Game:
 
     # sounds ------------------------------------------------------------------------
     def _on_sound(self, ev: audio.SoundEvent, kind: str) -> None:
+        if not self.cfg.listen:   # deafened from the web UI's settings
+            return
         classified = self.analyzer.classify is not None
         if (kind == "classified") or (kind == "end" and not classified):
             if self._ignorable(ev):
