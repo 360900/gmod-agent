@@ -20,6 +20,7 @@ import base64
 import io
 import json
 import logging
+import re
 import shutil
 import socket
 import subprocess
@@ -45,6 +46,8 @@ FRESH_S = 0.3            # a tracked box older than this isn't on the screen any
 GOAL_S = 45.0            # a GOAL the planner hasn't renewed for this long is dropped: the planner is gone
 NO_GOAL = "Find the other players and stay near them. Shoot nobody."
 SHOTS_KEPT = 3000        # frames of "shoot" answers kept on disk (about 200 MB)
+FRAMES_KEPT = 12000      # frames of a run kept (an hour of looks, about 700 MB), of the last
+RUNS_KEPT = 3            # runs
 
 SYSTEM = """You control one player in the video game Garry's Mod, game mode Trouble in Terrorist Town.
 The image is the player's screen right now. The crosshair is the exact centre of the image.
@@ -130,7 +133,6 @@ class Actor:
         self.timings: dict = {}                  # llama.cpp's own split of the last look
         self.looks = 0
         self._stop = False
-        self._log = None
 
     # the server --------------------------------------------------------------------------
     def _ready(self) -> bool:
@@ -193,13 +195,31 @@ class Actor:
             self.game.events.add("system", "The actor (small vision model) is unavailable: nothing plays the body")
             return
         log.info("actor: playing (%s)", self.url)
-        d = data_dir() / "actor"
-        self._shots = d / "shots"
-        self._shots.mkdir(parents=True, exist_ok=True)
+        self._open(data_dir() / "actor")
+        self._loop()
+
+    def _open(self, d: Path) -> None:
+        """This run's record: a line per look in <run>.jsonl, the frame it saw in <run>/ (what
+        tools/replay.py replays), and the frames of "shoot" answers in shots/, kept longer."""
+        run = time.strftime("%Y%m%d-%H%M%S")
+        self._frames, self._shots = d / run, d / "shots"
+        for x in (self._frames, self._shots):
+            x.mkdir(parents=True, exist_ok=True)
+        for old in sorted(x for x in d.iterdir() if x.is_dir() and re.fullmatch(r"\d{8}-\d{6}", x.name))[:-RUNS_KEPT]:
+            shutil.rmtree(old, ignore_errors=True)
         for old in sorted(self._shots.glob("*.jpg"))[:-SHOTS_KEPT]:
             old.unlink(missing_ok=True)
-        self._log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a")
-        self._loop()
+        self._log = open(d / f"{run}.jsonl", "a")
+
+    def _record(self, jpeg: bytes, ctx: str, a: dict, ids: dict) -> None:
+        name = f"{self.looks:06d}.jpg"
+        (self._frames / name).write_bytes(jpeg)
+        (self._frames / f"{self.looks - FRAMES_KEPT:06d}.jpg").unlink(missing_ok=True)
+        if a["shoot"] != "-":     # what it saw whenever it wants someone shot: the proof, or the mistake
+            (self._shots / f"{time.time():.2f}.jpg").write_bytes(jpeg)
+        self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), **self.timings, "frame": name,
+                                    "context": ctx, "answer": a, "ids": ids, "pose": self.game.pose_tuple()}) + "\n")
+        self._log.flush()
 
     # one look ----------------------------------------------------------------------------
     def _marks(self, frame, frame_t: float) -> list[tuple[str, object, tuple]]:
@@ -267,14 +287,11 @@ class Actor:
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)
 
-    def ask(self, im, context: str, labels: list[str]) -> dict | None:
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=85)
+    def ask(self, jpeg: bytes, context: str, labels: list[str], system: str = "") -> dict | None:
         body = {"messages": [
-            {"role": "system", "content": SYSTEM},
+            {"role": "system", "content": system or SYSTEM},
             {"role": "user", "content": [
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,"
-                                                    + base64.b64encode(buf.getvalue()).decode()}},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
                 {"type": "text", "text": context}]}],
             "max_tokens": 80, "temperature": 0.2,
             "response_format": {"type": "json_schema", "json_schema": {"name": "act", "schema": schema(labels)}}}
@@ -307,8 +324,10 @@ class Actor:
                 marks = self._marks(frame, frame_t)
                 ids = {lab: e.id for lab, e, _ in marks}
                 im = self._image(frame, marks)
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=85)
                 ctx = self._context(marks)
-                a = self.ask(im, ctx, list(ids))
+                a = self.ask(buf.getvalue(), ctx, list(ids))
                 if errors >= GIVE_UP:
                     g.events.add("system", "The actor answers again")
                 errors = 0
@@ -323,15 +342,7 @@ class Actor:
                 self.reports.append(f"{a['see']} (go {who.get(a['go'], a['go'])}, look {who.get(a['look'], a['look'])}, "
                                     f"shoot {who.get(a['shoot'], a['shoot'])})")
                 g.executor.apply(a, ids, frame, frame_t)
-                shot = None
-                if a["shoot"] != "-":     # what it saw whenever it wants someone shot: the proof, or the mistake
-                    shot = f"{time.time():.2f}.jpg"
-                    im.save(self._shots / shot, quality=80)
-                if self._log is not None:
-                    self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), **self.timings,
-                                                "context": ctx, "answer": a, "ids": ids, "pose": g.pose_tuple(),
-                                                "shot": shot}) + "\n")
-                    self._log.flush()
+                self._record(buf.getvalue(), ctx, a, ids)
             except Exception as exc:
                 if type(exc).__name__ == "PortalError":    # no frame (the game isn't in front): nothing to look at
                     time.sleep(0.4)

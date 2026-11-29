@@ -97,6 +97,30 @@ class ActorTest(unittest.TestCase):
         self.assertEqual(started[1], started[0][:-2])
         self.assertEqual(started[1][started[1].index("-np") + 1], "1")
 
+    def test_every_look_is_recorded_with_its_frame_and_old_runs_go(self):
+        import tempfile
+
+        a = make_game().actor
+        saved = actor_mod.FRAMES_KEPT
+        actor_mod.FRAMES_KEPT = 2
+        with tempfile.TemporaryDirectory() as tmp:
+            d = actor_mod.Path(tmp)
+            for run in ("20260101-000000", "20260102-000000", "20260103-000000", "20260104-000000"):
+                (d / run).mkdir()
+            try:
+                a._open(d)
+                for a.looks in (1, 2, 3):
+                    a._record(b"jpeg", "GOAL: x", answer(shoot="1" if a.looks == 3 else "-"), {"1": "p3"})
+            finally:
+                actor_mod.FRAMES_KEPT = saved
+                a._log.close()
+            self.assertEqual(sorted(x.name for x in a._frames.iterdir()), ["000002.jpg", "000003.jpg"])   # a ring
+            self.assertEqual(len(list((d / "shots").iterdir())), 1)
+            runs = sorted(x.name for x in d.iterdir() if x.is_dir() and x.name != "shots")
+            self.assertEqual(runs[:2], ["20260103-000000", "20260104-000000"])                              # two older runs kept
+            rows = [json.loads(line) for line in open(d / (a._frames.name + ".jsonl"))]
+            self.assertEqual([(r["frame"], r["answer"]["shoot"], r["context"]) for r in rows][-1], ("000003.jpg", "1", "GOAL: x"))
+
     def test_schema_offers_only_marks_on_the_screen(self):
         s = actor_mod.schema(["1", "B1"])["properties"]
         self.assertEqual(s["shoot"]["enum"], ["-", "1", "B1"])
