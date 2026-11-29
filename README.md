@@ -23,7 +23,7 @@ Runs on **Windows** and **Linux**.
 
 | | |
 |---|---|
-| **See** | The game window, live. A person detector marks everyone on screen (bodies on the floor apart), and the actor reads the scene itself: names, weapons, fights, doors, menus. HP and ammo come from the HUD. |
+| **See** | The game window, live. A person detector marks everyone on the very frame the actor gets, each with a number they keep, and the actor reads the scene itself: weapons, fights, bodies, doors, menus. HP and ammo come from the HUD. |
 | **Hear** | Game sounds with direction, named from the game's own sound files ("gunshot: Deagle, 30° left"), and voice chat as text, transcribed locally, with who said it. |
 | **Talk** | It speaks in voice chat through a virtual microphone (Voicemod, VB-CABLE, ...) with [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), optionally in a custom voice ([Applio](https://github.com/IAHispano/Applio) RVC models). It waits for a pause before speaking and stops if someone talks over it. |
 | **Know the map** | Its exact position (from the game's console) and the map's walls, floors, lava, water, doors and ladders, read from the map file the game already has. Hidden things a player can't see (traps that are off, traitor-only doors) are left out. |
@@ -154,7 +154,8 @@ Switch to another window or pause it in the web UI to take the controls back.
 
 **Watch first:** `gmod-agent --watch` plays nothing. Both models decide while you play and their
 answers are logged, so you can see what it would have done before letting it play. It still
-presses keypad 0 for your position while the game is focused.
+presses keypad 0 for your position while the game is focused, never while you hold Shift, Ctrl,
+Alt or Meta (with Shift it would paste; on Linux this needs read access to `/dev/input`).
 
 ### Web UI
 
@@ -184,8 +185,8 @@ API would have charged; with `--planner-api-key` every $10 spent is reported).
 
 `python tools/replay.py actor <run>.jsonl` asks the model again about every recorded frame and
 prints what it decides and how fast, so a changed prompt (`--system`) or server setting
-(`--flags`) is tried on what really happened first; `tools/replay.py planner` does the same for
-the planner's turns. The planner's guide is [`gmod_agent/knowledge/`](gmod_agent/knowledge/):
+(`--flags`) is tried on what really happened first (`--port 9932` borrows the running daemon's
+model); `tools/replay.py planner` does the same for the planner's turns. The planner's guide is [`gmod_agent/knowledge/`](gmod_agent/knowledge/):
 TTT's rules, roles, weapons and menus, and this server's rules, in plain Markdown, so edit them
 freely.
 
@@ -240,10 +241,11 @@ sound files, which helps on servers with custom weapons.
 | `gmod_agent/planner.py` | the planner: Claude through Claude Code, goals and voice lines |
 | `gmod_agent/executor.py`, `brain.py` | the actor's answers as intents; the 30 Hz executive (aim, trigger guard, keys) |
 | `gmod_agent/navigator.py`, `reflex.py` | routes on the map; the shoot-back reflex and the safety stops |
-| `gmod_agent/worldmodel.py`, `perceive.py`, `track.py`, `ocr.py` | players and bodies; the person detector and name reading |
+| `gmod_agent/worldmodel.py`, `perceive.py`, `track.py`, `ocr.py` | the players around us; the person detector (D-FINE-N) and name reading |
 | `gmod_agent/world/` | map files: geometry, walkable grid, route planner, map identification |
 | `gmod_agent/pose.py`, `showpos.py`, `maps.py`, `conlog.py` | exact position, the current map, the console log (role, round, chat) |
-| `gmod_agent/body.py`, `depth.py`, `view.py` | HUD, hits and deaths, blocked legs; depth in metres; projection |
+| `gmod_agent/body.py`, `depth.py`, `view.py` | HUD, hits and deaths, blocked legs; depth in metres for walks without the map; projection |
+| `tools/replay.py` | recorded looks and planner turns again through the models: prompts and settings tried on real play |
 | `gmod_agent/audio*.py`, `speech.py`, `rvc*.py` | hearing, speech in and out, voice conversion |
 | `gmod_agent/capture*`, `inputdev*`, `focus*` | screen capture, virtual input, focus guard per platform |
 | `gmod_agent/knowledge/` | what the planner knows: TTT and the server's rules |
