@@ -592,6 +592,7 @@ class Look:
             brain.finish(it, "failed: no idea where that is")
             return Out()
         ey, ep = err
+        st["off"] = max(abs(ey), abs(ep))     # how far the eyes still are from it
         if abs(ey) < 1.0 and abs(ep) < 1.0 and it.args.get("once"):
             brain.finish(it, "done: looking at it")
             return Out()

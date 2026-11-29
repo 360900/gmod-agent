@@ -15,8 +15,8 @@ and drops, a trigger that fires only while that very person is under the crossha
   the legs stop if the actor stops answering).
 - shoot a person: aim at them and pull the trigger for a moment; renewed by every answer that says
   so, and held back by the guard whenever someone else is under the crosshair.
-- keys: tapped, the same key at most once a second; a click only while a menu has the mouse (in
-  play it would fire the gun).
+- keys: tapped, the same key at most once a second; `use` that comes with a look target waits
+  until the eyes are on it; a click only while a menu has the mouse (in play it would fire the gun).
 """
 
 from __future__ import annotations
@@ -33,9 +33,16 @@ OWNER = "actor"
 KEYS_TTL = 1.2       # walking keys outlive one answer by a little
 SHOOT_TTL = 1.0      # the trigger keeps going this long after the last answer that said shoot
 TAP_GAP = 1.0
+AIMED = 2.5          # degrees off at most for "the eyes are on it"
 GO_KEYS = {"forward": "w", "back": "s", "left": "a", "right": "d"}
 TURNS = {"left": (-90.0, 0.0), "right": (90.0, 0.0), "behind": (180.0, 0.0), "up": (0.0, 30.0), "down": (0.0, -30.0)}
 TAPS = {"use": "e", "reload": "r", "zoom": "mouse2", "drop": "q", **{f"slot{i}": str(i) for i in range(1, 7)}}
+
+
+def eyes_on(ctx, it) -> str | None:
+    """The guard of a press that came with a look target: not before the eyes are on it."""
+    look = it.args["look"]
+    return None if look.ok or look.live and look.state.get("off", 99.0) <= AIMED else "the eyes are not on it yet"
 
 
 class Executor:
@@ -99,9 +106,9 @@ class Executor:
             return
         brain = g.brain
         self._legs(a, ids, frame, frame_t, brain)
-        self._eyes(a, ids, frame, frame_t, brain)
+        look = self._eyes(a, ids, frame, frame_t, brain)
         self._trigger(a, ids, brain)
-        self._key(a, frame, brain)
+        self._key(a, frame, brain, look)
 
     def _legs(self, a, ids, frame, frame_t, brain) -> None:
         go = a["go"]
@@ -142,13 +149,14 @@ class Executor:
                        ttl=KEYS_TTL, why="walk toward a spot")
         self.legs = (("heading",), it)
 
-    def _eyes(self, a, ids, frame, frame_t, brain) -> None:
+    def _eyes(self, a, ids, frame, frame_t, brain):
+        """Returns the look this answer asked for (None: keep)."""
         look = a["look"]
         shooting = a["shoot"] in ids
         if shooting:
             look = a["shoot"]                 # the eyes follow whoever is being shot
         if look == "keep":
-            return
+            return None
         if look in TURNS:
             # from the view of the frame it saw: answers decided on the same view ask for one turn, not one each
             _, pitch, _, yaw_total = self._frame_view(frame, frame_t)
@@ -156,7 +164,7 @@ class Executor:
             target = {"abs": (yaw_total + dyaw, max(-89.0, min(89.0, pitch + dpitch))), "label": look}
             it = brain.add("look", T.GAZE, P.MODEL, OWNER, target, {"once": True}, ttl=2, why=f"turn {look}")
             self.gaze = (("turn", look), it)
-            return
+            return it
         if look in ids:
             what = ("entity", ids[look], shooting)
             if not self._keep(self.gaze, what, 10):
@@ -164,10 +172,10 @@ class Executor:
                                {"entity": ids[look], "ref": ids[look]}, {"combat": shooting}, ttl=10,
                                why=f"look at {look}")
                 self.gaze = (what, it)
-            return
+            return self.gaze[1]
         px = self._pixel(a, frame) if look == "point" else None
         if px is None:
-            return
+            return None
         hit = self._world_hit(*px, frame, frame_t, walkable=False)
         if hit is not None:
             target = {"point": hit, "label": "a spot"}
@@ -177,6 +185,7 @@ class Executor:
             target = {"abs": (yaw_total + dyaw, max(-89.0, min(89.0, pitch + dpitch))), "label": "a spot"}
         it = brain.add("look", T.GAZE, P.MODEL, OWNER, target, {}, ttl=10, why="look at a spot")
         self.gaze = (("spot",), it)
+        return it
 
     def _trigger(self, a, ids, brain) -> None:
         who = a["shoot"]
@@ -189,7 +198,7 @@ class Executor:
             self.fire = (what, it)
             self.game.events.add("action", f"shooting {who} ({ids[who]})")
 
-    def _key(self, a, frame, brain) -> None:
+    def _key(self, a, frame, brain, look) -> None:
         k = a["key"]
         g = self.game
         if k == "crouch":
@@ -203,7 +212,9 @@ class Executor:
         if k == "jump":
             brain.add("jump", T.HANDS, P.MODEL, OWNER, args={"crouch": True}, ttl=1, supersede=False, why="jump")
         elif k in TAPS:
-            brain.add("tap", T.HANDS, P.MODEL, OWNER, args={"keys": [TAPS[k]]}, ttl=1, supersede=False, why=k)
+            wait = k == "use" and look is not None    # E is for what the eyes were just sent to
+            brain.add("tap", T.HANDS, P.MODEL, OWNER, args={"keys": [TAPS[k]], "look": look}, ttl=2 if wait else 1,
+                      guard=eyes_on if wait else None, supersede=False, why=k)
         elif k == "click":
             px = self._pixel(a, frame)
             if px is not None and g.menu_open():   # while the game holds the mouse a click is a shot

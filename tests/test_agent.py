@@ -164,6 +164,19 @@ class ExecutorTest(World):
         self.step(g, 1.0)
         self.assertAlmostEqual(sum(t[0] for t in g.input.turns), -180, delta=2)
 
+    def test_use_waits_until_the_eyes_are_on_what_it_is_for(self):
+        g = self.game()
+        e = g.input.code("e")
+        self.apply(g, answer(look="right", key="use"))
+        self.step(g, 0.1)
+        self.assertNotIn(e, g.input.taps)                  # still turning: E would hit something else
+        self.step(g, 0.8)
+        self.assertEqual(g.input.taps.count(e), 1)
+        self.clock.t += 2
+        self.apply(g, answer(key="use"))                   # nothing new to look at: at once
+        self.step(g, 0.05)
+        self.assertEqual(g.input.taps.count(e), 2)
+
     def test_a_click_only_goes_to_a_menu(self):
         g = self.game()
         clicks = []
