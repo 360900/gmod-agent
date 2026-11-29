@@ -600,17 +600,29 @@ class LastAnswersTest(unittest.TestCase):
     def test_its_last_answers_are_shown_only_while_they_lead_somewhere(self):
         g = make_game()
         bob = Entity("p1", None, 0.0)
-        g.actor.history.extend([("stay", "keep", "-"), ("1", "1", "-")])
-        self.assertIn("YOUR LAST ANSWERS: go stay, look keep, key - | go 1, look 1, key -",
-                      g.actor._context([("1", bob, (0, 0, 9, 9))]))
+        g.actor.history.extend([("stay", "keep"), ("1", "1")])
+        self.assertIn("YOUR LAST ANSWERS: go stay, look keep | go 1, look 1", g.actor._context([("1", bob, (0, 0, 9, 9))]))
         self.assertTrue(self.shown(g, away=[("1", bob)]))
         self.assertFalse(self.shown(g))                             # 1 is no longer on offer
         g.note_blocked("no way there on the map; pick another target")
         self.assertFalse(self.shown(g, [("1", bob, (0, 0, 9, 9))]))   # it just failed
         g.blocked = None
-        g.actor.history.append(("stay", "keep", "-"))
+        g.actor.history.append(("stay", "keep"))
         self.assertFalse(self.shown(g, [("1", bob, (0, 0, 9, 9))]))   # standing still is not copied
-        g.actor.history.append(("forward", "keep", "-"))
+        g.actor.history.append(("forward", "keep"))
+        self.assertTrue(self.shown(g))
+
+    def test_legs_that_push_against_something_are_said_so_until_the_body_moves(self):
+        g = make_game()
+        at = [(0.0, 0.0, 64.0)]
+        g.pose_tuple = lambda: (at[0], (0.0, 0.0))
+        g.actor.history.append(("forward", "keep"))
+        g.note_stuck()
+        lines = g.actor._context([]).split("\n")
+        self.assertTrue(lines[-2].startswith("THE LEGS ARE BLOCKED") or lines[-1].startswith("THE LEGS ARE BLOCKED"))
+        self.assertFalse(self.shown(g))                             # what it did last does not work: not shown
+        at[0] = (40.0, 0.0, 64.0)                                   # it got away
+        self.assertNotIn("THE LEGS ARE BLOCKED", g.actor._context([]))
         self.assertTrue(self.shown(g))
 
 

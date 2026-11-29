@@ -259,7 +259,7 @@ class Body:
             return
         self._still_since = None
         brain.finish(legs, "failed: walking but not moving")
-        self.game.note_blocked("walking but not moving: something is in the way")
+        self.game.note_stuck()
 
     # sounds -------------------------------------------------------------------------
     def on_sound(self, ev: audio.SoundEvent) -> None:

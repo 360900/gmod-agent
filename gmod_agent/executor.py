@@ -157,10 +157,10 @@ class Executor:
         """A walk that could not be finished is the actor's to know (no way there, they are gone),
         and where it led is no place to go back to."""
         g = self.game
-        if not it.status.startswith("failed"):
+        if not it.status.startswith("failed") or "not moving" in it.status:     # legs that push: the body says so
             return
         e = g.world.get(it.target.get("entity", ""))
-        if e is not None:
+        if e is not None and ("gone from there" in it.status or "no way there" in it.status):
             e.missed = e.seen
         if g.blocked is None or time.monotonic() - g.blocked[0] > 0.5:
             g.note_blocked(it.status.split(": ", 1)[1])

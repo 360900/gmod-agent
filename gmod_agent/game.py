@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 import time
@@ -92,6 +93,8 @@ class EventLog:
             return [e for e in self.items if e.id > after_id]
 
 TURN_RATE_MIN, TURN_RATE_MAX = 15.0, 200.0   # mouse counts per ms (227 counts/deg: 66 to 880 deg/s)
+STUCK = ('THE LEGS ARE BLOCKED: the player walks against something and does not move. The same "go" does not work now. '
+         "Turn the eyes away from it (look = left, right or behind) and go where the way is open.")
 NOTE_S = 2.0                                 # how long a hit, a sound or a blocked step stays news
 NEWS_S = 10.0                                # and what was said or announced
 
@@ -120,7 +123,8 @@ class Game:
         self.turn_rate = 60.0        # mouse counts per ms at most; tuned from where the cursor drifts
         self._overshoot_t = 0.0
         self._far_t = 0.0
-        self.blocked: tuple[float, str] | None = None   # (time, what) the legs ran into
+        self.blocked: tuple[float, str] | None = None   # (time, what) a walk failed on
+        self.stuck: tuple[float, tuple | None] | None = None   # (time, where) the legs pushed without moving
         from .actor import Actor
         from .brain import Brain
         from .executor import Executor
@@ -536,6 +540,23 @@ class Game:
         if self.blocked is None or time.monotonic() - self.blocked[0] > NOTE_S:
             return ""
         return f"BLOCKED: {self.blocked[1]}"
+
+    def stuck_text(self) -> str:
+        """Said while the legs push against something, until the body moves again. Measured on a
+        body with its face to a wall: this wording, late in the text, turned its eyes away in 96%
+        of looks; "BLOCKED: walking but not moving" among the other lines in 4%."""
+        if self.stuck is None or time.monotonic() - self.stuck[0] > NOTE_S:
+            return ""
+        at = self.pose_tuple()
+        if at is not None and self.stuck[1] is not None and math.dist(at[0], self.stuck[1]) > 16:
+            self.stuck = None
+            return ""
+        return STUCK
+
+    def note_stuck(self) -> None:
+        at = self.pose_tuple()
+        self.stuck = (time.monotonic(), at and at[0])
+        self.events.add("intent", "walking but not moving: something is in the way")
 
     def note_blocked(self, what: str) -> None:
         self.blocked = (time.monotonic(), what)

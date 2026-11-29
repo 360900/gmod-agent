@@ -134,7 +134,7 @@ class Actor:
         self.last_t = 0.0
         self.image = None                      # the newest marked image (the planner sees it too)
         self.reports: deque = deque(maxlen=40)   # what it saw in the last ~12 s, for the planner
-        self.history: deque = deque(maxlen=2)    # its last answers (go, look, key)
+        self.history: deque = deque(maxlen=2)    # its last answers (go, look); a turn of the eyes is over: keep
         self.place: tuple | None = None          # (where, since when) the body has stayed within PLACE
         self.numbers: dict[str, int] = {}        # entity id -> the number that person keeps on the screen
         self.latency = 0.0
@@ -302,7 +302,7 @@ class Actor:
         g = self.game
         goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
         lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
-        blocked = g.blocked_text()
+        blocked, stuck = g.blocked_text(), g.stuck_text()
         lines += [x for x in (g.heard_text(), blocked) if x]
         on = {e.id: lab for lab, e, _ in marks}
         at = [on.get(i, "a person who is not on the screen") for i in g.firing_at()]
@@ -319,11 +319,14 @@ class Actor:
         # It copies what it is shown of itself (measured). That carries a walk to someone over many
         # looks; a "stand still" it locks in (82% of looks with nobody on the screen, 15% without it).
         # So its last answers are shown only while they lead somewhere: not one that did nothing,
-        # that failed, or that names someone no longer on offer.
+        # that failed, or that names someone no longer on offer; and only what goes on (where the
+        # legs go, whom the eyes are on), not what is done once (a turn, a key).
         offered = {lab for lab, *_ in marks} | {lab for lab, _ in away}
-        last = self.history[-1] if self.history else ("stay", "keep", "-")
-        if last[:2] != ("stay", "keep") and not blocked and all(v in offered for v in last[:2] if v.isdigit()):
-            lines.append("YOUR LAST ANSWERS: " + " | ".join(f"go {go}, look {look}, key {key}" for go, look, key in self.history))
+        last = self.history[-1] if self.history else ("stay", "keep")
+        if last != ("stay", "keep") and not blocked and not stuck and all(v in offered for v in last if v.isdigit()):
+            lines.append("YOUR LAST ANSWERS: " + " | ".join(f"go {go}, look {look}" for go, look in self.history))
+        if stuck:
+            lines.append(stuck)
         if hurt := g.hurt_text():
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)
@@ -382,7 +385,7 @@ class Actor:
                 self.last, self.last_t, self.image = a, time.monotonic(), im
                 # without "shoot": whom the trigger is on is in SHOOTING, and a look that wanted someone
                 # shot must not talk the next one into it
-                self.history.append((a["go"], a["look"], a["key"]))
+                self.history.append((a["go"], "keep" if a["look"] in LOOKS else a["look"]))
                 pose = g.pose_tuple()
                 if pose is not None and (self.place is None or math.dist(pose[0], self.place[0]) > PLACE):
                     self.place = (pose[0], time.monotonic())
