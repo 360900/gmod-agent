@@ -37,7 +37,7 @@ Runs on **Windows** and **Linux**.
 
 ```
  you / runner ──► MCP client(s) ──HTTP──► gmod-agent daemon ──► Garry's Mod
- (Claude Code,     one model, or a        ├ vision: capture, HUD, depth, person detector
+ (Claude Code,     one model, or a        ├ vision: capture, HUD, depth, person detector, scout
   opencode)        team of three:         ├ hearing: sound recognizer, speech-to-text
                    strategist + pilot     ├ voice: text-to-speech (+ RVC) into a virtual mic
                    + voice                ├ brain: intents on body tracks, routes, reflexes
@@ -51,6 +51,10 @@ Runs on **Windows** and **Linux**.
   a fast **pilot** (Sonnet) carries them out moment to moment, and a **voice** agent (Sonnet)
   holds the conversations. The pilot may only shoot whom the strategist names, or someone
   who is shooting at it right now.
+- **Scout** (optional): a small local vision model looks at the screen about once a second
+  and calls out threats, people and what's ahead, which wakes the pilot right away. It needs
+  [llama.cpp](https://github.com/ggml-org/llama.cpp) with a GPU; the daemon starts
+  `llama serve` with Qwen3.5-4B (about 3 GB of VRAM, downloaded on first use) by itself.
 
 ---
 
@@ -201,6 +205,7 @@ so edit them freely.
 | `--name` | Your in-game name (remembered). |
 | `--always-move` / `--no-always-move` | Keep walking between model turns (remembered). |
 | `--voice`, `--voice-device`, `--rvc-model`, `--rvc-pitch`, `--gpu-voice` | Voice, see above. |
+| `--scout` | `auto` (llama.cpp if installed), `off`, or an OpenAI-compatible chat URL (remembered). |
 | `--ptt-key` | Push-to-talk key (default `x`). |
 | `--image-width` | Width of frames sent to the model (smaller = faster turns). |
 | `--fov`, `--sensitivity` | Override what's read from the game's config. |
@@ -240,6 +245,7 @@ sound files, which helps on servers with custom weapons.
 | `gmod_agent/conlog.py`, `evidence.py` | console log (position, map, chat, role) and round evidence |
 | `gmod_agent/body.py`, `track.py`, `nav.py` | HUD, hits and deaths; the person detector; depth steering |
 | `gmod_agent/depth.py`, `view.py` | depth in metres, frames for the model |
+| `gmod_agent/scout.py` | the scout: fast callouts from a small local vision model |
 | `gmod_agent/audio*.py`, `speech.py`, `rvc*.py` | hearing, speech in and out, voice conversion |
 | `gmod_agent/capture*`, `inputdev*`, `focus*` | screen capture, virtual input, focus guard per platform |
 | `gmod_agent/runner.py` | `gmod-agent play`: runs the agents round after round |
