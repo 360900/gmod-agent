@@ -301,5 +301,5 @@ class Body:
         kind, bearing = self._classify_hit(now)
         self.last_hurt_kind = kind
         if kind in ("shot", "attacked"):
-            if self.instincts and self.game.driving():
+            if self.instincts and self.game.cfg.shoot and self.game.driving():
                 self.game.reflexes.defend(bearing if bearing is not None else 180.0, kind)

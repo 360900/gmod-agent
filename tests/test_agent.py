@@ -308,6 +308,22 @@ class ExecutorTest(World):
         self.apply(g, answer(key="click", point="500,250"))
         self.assertEqual(clicks, [(0.5, 0.25)])
 
+    def test_no_shoot_never_pulls_the_trigger(self):
+        from gmod_agent.brain import P
+
+        g = self.game()
+        g.cfg.shoot = False
+        self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
+        for _ in range(3):
+            self.apply(g, answer(shoot="1"), {"1": "p3"})
+        self.assertIsNone(g.executor.fire)                      # the actor's shooting is off...
+        self.assertEqual(g.executor.gaze[1].target["entity"], "p3")   # ...its eyes are not
+        g.brain.add("fire", T.TRIGGER, P.REFLEX, "reflex", args={"every": 0.0, "timed": True}, ttl=1)
+        for _ in range(6):
+            self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
+            self.step(g, 1 / 30)
+            self.assertFalse(self.held(g, "mouse1"))            # and nobody else's gets through either
+
     def test_nothing_reaches_the_game_while_only_watching(self):
         g = self.game()
         g.cfg.watch = True

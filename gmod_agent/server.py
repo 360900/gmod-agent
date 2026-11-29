@@ -312,6 +312,8 @@ def main() -> None:
                    help="let the planner's Claude Code use ANTHROPIC_API_KEY (per-token billing) instead of its login")
     p.add_argument("--watch", action="store_true",
                    help="send no input: the models decide and log what they would do while you play (testing)")
+    p.add_argument("--no-shoot", action="store_true",
+                   help="never pull the trigger: no shooting by the actor, no shooting back (to try walking and looking)")
     p.add_argument("--voice-device", help="Windows: playback device for the voice, a virtual cable "
                                           "(default: the first VB-CABLE / Virtual Audio Cable found)")
     p.add_argument("--rvc-model", help="Applio voice model (name under Applio's logs, or a .pth) the "
@@ -357,7 +359,7 @@ def main() -> None:
                  rvc_pitch=int(settings.get("rvc_pitch") or 0), actor=settings.get("actor", Config.actor),
                  actor_model=settings.get("actor_model", Config.actor_model),
                  planner_model=settings.get("planner_model", Config.planner_model),
-                 planner_api_key=args.planner_api_key, watch=args.watch, instincts=not args.no_instincts,
+                 planner_api_key=args.planner_api_key, watch=args.watch, shoot=not args.no_shoot, instincts=not args.no_instincts,
                  hear_voice=not args.no_hear_voice, focus_guard=not args.no_focus_guard,
                  listen=not args.no_listen, speak=not args.no_speak)
     game = Game(cfg)

@@ -191,7 +191,7 @@ class Executor:
         return it
 
     def _trigger(self, a, ids, brain) -> None:
-        who = ids.get(a["shoot"])
+        who = ids.get(a["shoot"]) if self.game.cfg.shoot else None
         asked, self.asked = self.asked, who
         if who is None:
             return                            # the last one runs out by itself (one flickering answer won't stop it)

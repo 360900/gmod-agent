@@ -337,6 +337,8 @@ class Brain:
             want.add("ctrl")
         if hold_jump:
             want.add("space")
+        if not g.cfg.shoot:
+            fire = None      # the last word: whoever asked
         if fire is not None:
             if fire == 0:
                 # pulled again and again, not held: a pistol, deagle or rifle fires once per

@@ -202,6 +202,7 @@ freely.
 | `--planner-model` | The planner's Claude model, e.g. `sonnet` (default) or `opus` (remembered). |
 | `--planner-api-key` | Let the planner use `ANTHROPIC_API_KEY` (per-token billing) instead of the Claude Code login. |
 | `--watch` | Send no input: the models only decide and log. |
+| `--no-shoot` | Never pull the trigger (the actor's shooting and shooting back are off): it only walks and looks. |
 | `--ptt-key` | Push-to-talk key (default `x`). |
 | `--fov`, `--sensitivity` | Override what's read from the game's config. |
 | `--keyboard-layout` | Linux: your keyboard's layout, e.g. `de` (default: detected). |

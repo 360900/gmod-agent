@@ -56,6 +56,7 @@ class Config:
     planner_model: str = "sonnet"
     planner_api_key: bool = False   # let Claude Code use ANTHROPIC_API_KEY instead of its login
     watch: bool = False        # play nothing: the models decide and log, no input reaches the game
+    shoot: bool = True         # off: the trigger is never pulled, by the actor or the reflex (a walk-only run)
 
 @dataclass
 class Event:
