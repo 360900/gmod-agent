@@ -329,14 +329,14 @@ class Actor:
         if news := g.news_text():
             lines.append(news)
         # It copies what it is shown of itself (measured). That carries a walk to someone over many
-        # looks; a "stand still" it locks in (82% of looks with nobody on the screen, 15% without it).
-        # So its last answers are shown only while they lead somewhere: not one that did nothing,
-        # that failed, or that names someone no longer on offer; and only what goes on (where the
-        # legs go, whom the eyes are on), not what is done once (a turn, a key).
-        offered = {lab for lab, *_ in marks} | {lab for lab, _ in away} | {w.label for w in ways} | set(GOS + LOOKS)
-        last = self.history[-1] if self.history else ("stay", "keep")
-        if last != ("stay", "keep") and not blocked and not stuck and set(last) <= offered:
-            lines.append("YOUR LAST ANSWERS: " + " | ".join(f"go {go}, look {look}" for go, look in self.history))
+        # looks. A "stand still" it locks in (82% of looks with nobody on the screen, 15% without
+        # it), and once on a lettered way it passed people by (walked to one in 10% of looks, 68%
+        # without it). So of its last answers only those about a person still on offer are shown,
+        # and none after a failure.
+        people = {lab for lab, *_ in marks} | {lab for lab, _ in away}
+        kept = [f"go {go}, look {look}" for go, look in self.history if go in people or look in people]
+        if kept and not blocked and not stuck and people & set(self.history[-1]):
+            lines.append("YOUR LAST ANSWERS: " + " | ".join(kept))
         if stuck:
             lines.append(stuck)
         if hurt := g.hurt_text():

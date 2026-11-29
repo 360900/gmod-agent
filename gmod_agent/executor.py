@@ -56,6 +56,7 @@ class Executor:
         self.fire: tuple | None = None
         self.stance = None
         self.asked: str | None = None        # whom the answer before this one wanted shot
+        self.way_asked = None      # the way the last look asked for (see _legs)
         self.tapped: dict[str, float] = {}
 
     # helpers -----------------------------------------------------------------------------
@@ -119,7 +120,7 @@ class Executor:
         if go == "stay":
             if self._live(self.legs):
                 brain.finish(self.legs[1], "cancelled: stay")
-            self.legs = None
+            self.legs = self.way_asked = None
             return
         # a way by its letter; "forward" is the way ahead when there is one (the route driver steers
         # it around things and through doors, where the bare key walks into them)
@@ -128,11 +129,21 @@ class Executor:
             way = min((w for w in ways if abs(w.bearing) <= 45), key=lambda w: abs(w.bearing), default=None)
         if way is not None:
             what = ("way", way.region)
+            on = self.legs[0] if self._live(self.legs) else None
+            # It picks among the ways anew at every look, and not steadily (measured: the same one
+            # again 41% of the time; live it swung between two, turning round each time). As with the
+            # trigger: another way than the one being walked is taken when two looks in a row ask for it.
+            if on is not None and on[0] == "way" and on != what and self.way_asked != what:
+                self.way_asked = what
+                self._keep(self.legs, on, 20)
+                return
+            self.way_asked = what
             if not self._keep(self.legs, what, 20):
                 it = brain.add("move", T.LEGS, P.MODEL, OWNER, {"point": way.point, "label": f"way {way.label}", "way": way.region},
                                {"near": 40.0}, ttl=20, why=f"walk way {way.label}", on_end=self._walked)
                 self.legs = (what, it)
             return
+        self.way_asked = None
         if go in GO_KEYS:
             what = ("keys", go)
             if not self._keep(self.legs, what, KEYS_TTL):
@@ -259,7 +270,8 @@ class Executor:
                       guard=eyes_on if wait else None, supersede=False, why=k)
         elif k == "click":
             px = self._pixel(a, frame)
-            if px is not None and g.menu_open():   # while the game holds the mouse a click is a shot
+            # while the game holds the mouse a click is a shot; the game's own menu is the user's
+            if px is not None and g.menu_open() and not g.game_menu():
                 try:
                     g.click_at(px[0] / frame.width, px[1] / frame.height)
                 except Exception as exc:

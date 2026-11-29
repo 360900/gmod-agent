@@ -333,6 +333,15 @@ class ExecutorTest(World):
         self.clock.t += 2
         self.apply(g, answer(key="click", point="500,250"))
         self.assertEqual(clicks, [(0.5, 0.25)])
+        # the game's own menu or console (the position key answered before, and is silent now): the user's
+        self.clock.t += 2
+        g.conlog = types.SimpleNamespace(pos_t=self.clock.t - 5)
+        self.apply(g, answer(key="click", point="900,10"))
+        self.assertEqual(len(clicks), 1)
+        self.clock.t += 2
+        g.conlog.pos_t = self.clock.t                           # a window of the round: the key still answers
+        self.apply(g, answer(key="click", point="900,10"))
+        self.assertEqual(len(clicks), 2)
 
     def test_no_shoot_never_pulls_the_trigger(self):
         g = self.game()
@@ -665,7 +674,12 @@ class WaysTest(World):
         g.executor.apply(answer(go="B"), {}, frame, self.clock.t, ways)
         self.assertIs(g.executor.legs[1], it)        # the same way again: the same walk
         g.executor.apply(answer(go="forward"), {}, frame, self.clock.t, ways)
-        self.assertEqual(g.executor.legs[1].target["way"], 2)
+        self.assertIs(g.executor.legs[1], it)        # another way, asked once: it keeps walking this one
+        g.executor.apply(answer(go="B"), {}, frame, self.clock.t, ways)
+        g.executor.apply(answer(go="forward"), {}, frame, self.clock.t, ways)
+        self.assertIs(g.executor.legs[1], it)        # back and forth between two is not twice in a row
+        g.executor.apply(answer(go="forward"), {}, frame, self.clock.t, ways)
+        self.assertEqual(g.executor.legs[1].target["way"], 2)      # asked twice in a row: taken
         g.executor.apply(answer(go="forward"), {}, frame, self.clock.t, ways[1:])   # no way ahead: the bare key
         self.assertEqual(g.executor.legs[1].kind, "keys")
 
@@ -690,8 +704,9 @@ class LastAnswersTest(unittest.TestCase):
     def test_its_last_answers_are_shown_only_while_they_lead_somewhere(self):
         g = make_game()
         bob = Entity("p1", None, 0.0)
-        g.actor.history.extend([("stay", "keep"), ("1", "1")])
-        self.assertIn("YOUR LAST ANSWERS: go stay, look keep | go 1, look 1", g.actor._context([("1", bob, (0, 0, 9, 9))]))
+        g.actor.history.extend([("A", "keep"), ("1", "1")])
+        ctx = g.actor._context([("1", bob, (0, 0, 9, 9))])
+        self.assertIn("YOUR LAST ANSWERS: go 1, look 1\n", ctx + "\n")      # only what was about a person
         self.assertTrue(self.shown(g, away=[("1", bob)]))
         self.assertFalse(self.shown(g))                             # 1 is no longer on offer
         g.note_blocked("no way there on the map; pick another target")
@@ -699,21 +714,24 @@ class LastAnswersTest(unittest.TestCase):
         g.blocked = None
         g.actor.history.append(("stay", "keep"))
         self.assertFalse(self.shown(g, [("1", bob, (0, 0, 9, 9))]))   # standing still is not copied
-        g.actor.history.append(("forward", "keep"))
-        self.assertTrue(self.shown(g))
+        g.actor.history.append(("A", "keep"))                       # nor a way: on one, it passed people by
+        self.assertFalse(self.shown(g, [("1", bob, (0, 0, 9, 9))]))
+        g.actor.history.append(("stay", "1"))                       # standing and watching someone goes on
+        self.assertTrue(self.shown(g, [("1", bob, (0, 0, 9, 9))]))
 
     def test_legs_that_push_against_something_are_said_so_until_the_body_moves(self):
         g = make_game()
         at = [(0.0, 0.0, 64.0)]
         g.pose_tuple = lambda: (at[0], (0.0, 0.0))
-        g.actor.history.append(("forward", "keep"))
+        bob = [("1", Entity("p1", None, 0.0), (0, 0, 9, 9))]
+        g.actor.history.append(("1", "1"))
         g.note_stuck()
-        lines = g.actor._context([]).split("\n")
+        lines = g.actor._context(bob).split("\n")
         self.assertTrue(lines[-2].startswith("THE LEGS ARE BLOCKED") or lines[-1].startswith("THE LEGS ARE BLOCKED"))
-        self.assertFalse(self.shown(g))                             # what it did last does not work: not shown
+        self.assertFalse(self.shown(g, bob))                        # what it did last does not work: not shown
         at[0] = (40.0, 0.0, 64.0)                                   # it got away
-        self.assertNotIn("THE LEGS ARE BLOCKED", g.actor._context([]))
-        self.assertTrue(self.shown(g))
+        self.assertNotIn("THE LEGS ARE BLOCKED", g.actor._context(bob))
+        self.assertTrue(self.shown(g, bob))
 
     def test_legs_blocked_by_a_door_are_told_to_open_it(self):
         g = make_game()

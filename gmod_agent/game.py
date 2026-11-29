@@ -469,6 +469,13 @@ class Game:
         shown = getattr(self.focus, "cursor_shown", None)   # Windows: asked directly
         return bool(shown()) if shown else self.mouse_free()
 
+    def game_menu(self) -> bool:
+        """The game's own menu or its console is up: a menu has the mouse and the position key,
+        which answered before, is silent (a window of the round lets it through). That menu is
+        the user's: nothing is clicked in it."""
+        con = getattr(self, "conlog", None)
+        return bool(con is not None and con.pos_t and self.menu_open() and time.monotonic() - con.pos_t > 1.5)
+
     def turned_since(self, t: float) -> tuple[float, float]:
         """Yaw and pitch turned since time t (to place what a frame of that moment showed)."""
         log_ = list(self.turn_log)
