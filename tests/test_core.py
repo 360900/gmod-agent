@@ -1493,7 +1493,7 @@ class WebHelpersTest(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")
-        src = (Path(__file__).resolve().parent.parent / "gmod_agent/web/app.js").read_text()
+        src = (Path(__file__).resolve().parent.parent / "gmod_agent/web/app.js").read_text(encoding="utf-8")
         helpers = re.search(r"// pure helpers.*?\n(.*?)// end of pure helpers", src, re.S)[1]
         script = helpers + """
 const ev = (a, b) => Array.from({length: b - a + 1}, (_, i) => ({id: a + i}));

@@ -1,5 +1,6 @@
 """The console log (-condebug): lines it understands, the getpos bind, and how it feeds the game."""
 
+import sys
 import tempfile
 import threading
 import types
@@ -77,6 +78,7 @@ class BindTest(unittest.TestCase):
             self.assertEqual((cfg / "autoexec.cfg").read_text().count("exec gmod-agent"), 1)
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "the evdev input backend is Linux-only")
 class BareTapTest(unittest.TestCase):
     def test_getpos_key_is_never_tapped_with_a_modifier_down(self):
         from evdev import ecodes as e

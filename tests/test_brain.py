@@ -9,6 +9,7 @@ reflexes and the hit rules.
 """
 
 import math
+import sys
 import time
 import types
 import unittest
@@ -461,6 +462,7 @@ class ShowposTextTest(unittest.TestCase):
         self.assertIsNone(r.read(Image.new("RGB", (2560, 1440), (70, 60, 50))).pos)
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "the KWin cursor and overview tracking is Linux-only")
 class MouseFreeTest(unittest.TestCase):
     def guard(self):
         from gmod_agent.focus import FocusGuard
