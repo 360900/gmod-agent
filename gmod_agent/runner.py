@@ -255,7 +255,9 @@ def main(argv: list[str]) -> None:
     p.add_argument("--effort", choices=EFFORTS, help="Claude Code effort level (solo)")
     p.add_argument("--strategist-model", default="opus")
     p.add_argument("--strategist-effort", choices=EFFORTS, default="high")
-    p.add_argument("--pilot-model", default="sonnet")
+    p.add_argument("--pilot-model", default="sonnet",
+                   help="the pilot's model; 'local' lets the daemon's small vision model drive (the scout, "
+                        "several decisions a second) and starts no pilot session")
     p.add_argument("--pilot-thinking", action="store_true", help="let the pilot think before acting (slower)")
     p.add_argument("--voice-model", default="sonnet", help="the agent that does the talking (duo)")
     p.add_argument("--pilot-effort", choices=EFFORTS, default="low", help="low keeps the pilot quick")
@@ -270,10 +272,10 @@ def main(argv: list[str]) -> None:
         _get(args.port, "/api/briefing")
     except (urllib.error.URLError, OSError) as exc:
         raise SystemExit(f"The daemon isn't running on port {args.port} ({exc}). Start `gmod-agent` first.")
-    runners = ([Runner("claude", args.port, args.strategist_model, "strategist", args.strategist_effort),
-                Runner("claude", args.port, args.pilot_model, "pilot", args.pilot_effort,
-                       think=args.pilot_thinking),
-                Runner("claude", args.port, args.voice_model, "voice", "low", think=False)] if args.duo
+    runners = ([Runner("claude", args.port, args.strategist_model, "strategist", args.strategist_effort)]
+               + ([] if args.pilot_model == "local" else      # the daemon's local pilot drives
+                  [Runner("claude", args.port, args.pilot_model, "pilot", args.pilot_effort, think=args.pilot_thinking)])
+               + [Runner("claude", args.port, args.voice_model, "voice", "low", think=False)] if args.duo
                else [Runner(args.client, args.port, args.model, effort=args.effort)])
     threads = [threading.Thread(target=r.run, daemon=True, name=f"runner-{r.role}") for r in runners]
     for t in threads:

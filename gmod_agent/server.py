@@ -111,6 +111,8 @@ def build(game: Game, role: str = "solo") -> MCPServer:
     def result(lines: list[str], image: bytes | None, snaps: list[bytes] | None = None):
         game.last_call = time.monotonic()
         game.calls += 1
+        if role in ("solo", "pilot"):
+            game.driver_seen = game.last_call    # a model drives: the local pilot stands down
         parts: list = []
         text = "\n".join(lines)
         digest = game.digest(who=role)
@@ -133,6 +135,8 @@ def build(game: Game, role: str = "solo") -> MCPServer:
 
     def blocked(exc: Exception):
         game.last_call = time.monotonic()
+        if role in ("solo", "pilot"):
+            game.driver_seen = game.last_call
         return [f"BLOCKED: {exc}\n{game.status_line()}"]
 
     def note_event(kind: str, text: str, **data):

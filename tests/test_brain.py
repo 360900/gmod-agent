@@ -753,3 +753,53 @@ class ScoutTest(unittest.TestCase):
         for k in range(5):
             sc.consider(self.look(ahead="wall"), 0.9 + k * 0.15)
         self.assertEqual(len(sent), n0 + 1)               # the same picture isn't repeated at once
+
+
+class LocalPilotTest(unittest.TestCase):
+    def pilot(self):
+        import time as _t
+
+        from gmod_agent.localpilot import LocalPilot
+        from gmod_agent.scout import Scout
+        from test_core import make_game
+
+        g = make_game()
+        ran = []
+        g.run_commands = lambda cmd, owner="model": (ran.append(cmd), ([f"#{len(ran) + 50} {cmd}"], []))[1]
+        lp = LocalPilot(g, Scout(g, "off"))
+        g.driver_seen = _t.monotonic() - 100
+        return g, lp, ran
+
+    @staticmethod
+    def d(legs="keep", legs_id="-", look="keep", look_id="-", hands="none", hands_id="-"):
+        return {"t": "none", "side": "-", "ahead": "open", "legs": legs, "legs_id": legs_id, "look": look,
+                "look_id": look_id, "hands": hands, "hands_id": hands_id}
+
+    def test_acts_on_what_two_looks_agree_on(self):
+        g, lp, ran = self.pilot()
+        lp.decide(self.d(legs="follow", legs_id="p3"))
+        self.assertEqual(ran, [])                                   # one look: could be a slip
+        lp.decide(self.d(legs="follow", legs_id="p3", look="at", look_id="p3"))
+        self.assertEqual(ran, ["follow p3"])
+        lp.decide(self.d(legs="follow", legs_id="p3", look="at", look_id="p3"))
+        self.assertEqual(ran, ["follow p3", "look p3"])             # the look confirmed now too
+
+    def test_never_without_a_target_and_never_a_running_intent_again(self):
+        g, lp, ran = self.pilot()
+        for _ in range(3):
+            lp.decide(self.d(hands="attack"))                       # attack whom? nothing happens
+        self.assertEqual(ran, [])
+        it = g.brain.add("move", T.LEGS, P.MODEL, "model", {"point": (0.0, 0.0, 0.0)}, ttl=30)
+        lp.current["legs"] = ("explore", it.id)
+        for _ in range(3):
+            lp.decide(self.d(legs="explore"))
+        self.assertEqual(ran, [])                                   # already exploring
+
+    def test_stands_down_while_a_model_pilot_drives(self):
+        import time as _t
+
+        g, lp, ran = self.pilot()
+        g.model_playing = lambda: True
+        self.assertTrue(lp.active())
+        g.driver_seen = _t.monotonic()
+        self.assertFalse(lp.active())

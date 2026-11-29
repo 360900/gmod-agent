@@ -99,6 +99,9 @@ class Scout:
         self.looks = 0
         self._lock = threading.Lock()
         self._stop = False
+        from .localpilot import LocalPilot
+
+        self.pilot = LocalPilot(game, self)     # drives the body when no model pilot does
 
     # the server ----------------------------------------------------------------------------
     def _ensure_server(self) -> bool:
@@ -249,7 +252,7 @@ class Scout:
                     continue
                 frame = g.capture.frame(after=last_frame, timeout=1.0)
                 last_frame = time.monotonic()
-                c = self.look(frame)
+                c = self.pilot.step(frame) if self.pilot.active() else self.look(frame)
                 errors = 0
                 if c is not None:
                     self.looks += 1

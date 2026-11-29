@@ -147,6 +147,7 @@ class Game:
         self.turn_log: deque = deque(maxlen=400)   # (time, yaw, pitch) of every turn, for the tracker
         self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
         self._mouse_was_free = False
+        self.driver_seen = -1e9                   # when a model pilot (or solo) last called
         self.last_turn_t = 0.0
         self.turn_rate = 60.0        # mouse counts per ms at most; tuned from where the cursor drifts
         self._overshoot_t = 0.0
