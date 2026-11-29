@@ -159,8 +159,8 @@ class PoseTracker:
         last = 0.0
         while True:
             try:
-                if not self.game.playing() or not self.game.input_allowed():
-                    time.sleep(0.25)
+                if not self.game.playing() or not self.game.input_allowed() or self.console_live():
+                    time.sleep(0.25)   # the console gives exact numbers already: no frames to read (a core's worth)
                     continue
                 if not self._ensure_reader():
                     return
@@ -194,8 +194,6 @@ class PoseTracker:
         return self._apply(sp.Showpos(pos=tuple(eye), ang=(pitch, yaw, 0.0)), t)
 
     def update(self, frame, t: float) -> Pose | None:
-        if self.console_live():
-            return None   # the console gives exact numbers already: no need to read the screen
         return self._apply(self.reader.update(frame, t), t)
 
     def _apply(self, r, t: float) -> Pose | None:

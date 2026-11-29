@@ -133,13 +133,14 @@ class ActorTest(unittest.TestCase):
         g.actor.set_goal("Stay with Bob in the red shirt.")
         g.body.hud.hp, g.body.hud.ammo = 54, 0.5
         g.body.last_hit, g.body.last_damage, g.body.last_hurt_kind = time.monotonic(), 46, "shot"
-        g.events.add("sound", "gunshot: Deagle", label="gunshot: Deagle", bearing=70.0, level_db=-12.0)
+        g.events.add("sound", "gunshot: Deagle", label="gunshot: Deagle + ambience", bearing=70.0, level_db=-12.0)
+        g.events.add("sound", "hum", label="ambience", bearing=0.0, level_db=-12.0)      # loud, and says nothing
         g.note_blocked("walking but not moving: something is in the way")
         ctx = g.actor._context([("1", Entity("p1", None, 0.0), (0, 0, 9, 9))])
         self.assertIn("GOAL: Stay with Bob in the red shirt.", ctx)
         self.assertIn("alive, health 54, clip 50%", ctx)
         self.assertTrue(ctx.endswith("YOU ARE BEING HURT by a gunshot: lost 46 health just now."))   # the last word
-        self.assertIn("HEARD: gunshot: Deagle", ctx)
+        self.assertIn("HEARD: gunshot: Deagle 70° right (or behind)\n", ctx)
         self.assertIn("BLOCKED: walking but not moving", ctx)
         self.assertIn("MARKED: 1", ctx)
         self.assertIn("SHOOTING: nobody.", ctx)

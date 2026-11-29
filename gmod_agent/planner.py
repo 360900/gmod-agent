@@ -155,7 +155,7 @@ class Planner:
         sounds: dict[str, list] = {}     # label -> [how often, the last one]
         for e in events:
             if e.kind == "sound":
-                sounds[e.data["label"]] = [sounds.get(e.data["label"], [0])[0] + 1, e]
+                sounds[g.loud(e)] = [sounds.get(g.loud(e), [0])[0] + 1, e]
             elif e.kind == "heard":
                 who = e.data.get("speakers") or []
                 name = " or ".join(who[:2]) if who else "someone"

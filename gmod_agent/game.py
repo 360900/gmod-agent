@@ -501,9 +501,12 @@ class Game:
         return f"YOU ARE BEING HURT {what}: lost {body.last_damage} health just now."
 
     @staticmethod
-    def loud(e: Event) -> bool:
-        """A sound worth telling a model: loud, and the sound model knows what it is."""
-        return e.kind == "sound" and e.data.get("level_db", -99) > -34 and e.data.get("label") not in (None, "unknown")
+    def loud(e: Event) -> str:
+        """What a loud sound was, for a model; "" when it wasn't loud or says nothing (ambience)."""
+        if e.kind != "sound" or e.data.get("level_db", -99) <= -34:
+            return ""
+        return " + ".join(x for x in (e.data.get("label") or "").split(" + ")
+                          if x.split(":")[0].strip() not in ("silence", "noise", "ambience", "unknown"))
 
     def heard_text(self) -> str:
         """Loud sounds of the last moments, with their direction (stereo: front and back sound alike)."""
@@ -513,7 +516,7 @@ class Game:
             return "HEARD: nothing loud." if self.analyzer is not None else ""
         seen = {}
         for e in items:
-            seen[e.data["label"]] = audio.bearing_text(e.data.get("bearing", 0.0))
+            seen[self.loud(e)] = audio.bearing_text(e.data.get("bearing", 0.0))
         return "HEARD: " + "; ".join(f"{k} {v} (or behind)" for k, v in list(seen.items())[-3:])
 
     def news_text(self) -> str:

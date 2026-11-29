@@ -243,7 +243,8 @@ def label(closeness: float) -> str:
 
 
 class DepthSense:
-    """Keeps a fresh reading of free space while a model plays."""
+    """A reading of free space ahead, kept fresh only while somebody asks for it (a walk without the
+    map): the model costs more than a core, which the game needs."""
 
     def __init__(self, game, rate_hz: float = 8.0):  # inference (~140 ms on a CPU) caps it near 7/s
         self.game = game
@@ -257,6 +258,7 @@ class DepthSense:
         self.cal_ok = False                     # whether the newest frame gave its own fit
         self.dists: np.ndarray | None = None    # metres per column across the view
         self.memory = Surroundings()
+        self.wanted = 0.0                       # when columns() was last asked for
 
     def start(self) -> None:
         threading.Thread(target=self._loop, daemon=True, name="depth").start()
@@ -281,8 +283,8 @@ class DepthSense:
 
         n_out = (H // OUT_DS + H % OUT_DS) * (W // OUT_DS + W % OUT_DS)
         while self.available:
-            if not self.game.playing():
-                time.sleep(0.5)
+            if not self.game.playing() or time.monotonic() - self.wanted > 2.0:
+                time.sleep(0.2)
                 continue
             if self.proc is None or self.proc.poll() is not None:
                 if not self._spawn():
@@ -335,6 +337,7 @@ class DepthSense:
     def columns(self) -> tuple[np.ndarray, np.ndarray, float] | None:
         """For the navigator: closeness (CLOSENESS_M / metres, so NEAR and WALL hold) in the
         columns across the view, each column's yaw, and when the frame was taken."""
+        self.wanted = time.monotonic()
         if getattr(self, "dists", None) is None or time.monotonic() - self.t > 1.0:
             return None
         return CLOSENESS_M / np.maximum(self.dists, 0.05), np.asarray(self.bearings, float), self.frame_t
