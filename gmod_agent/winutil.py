@@ -35,6 +35,11 @@ if IS_WINDOWS:
     kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
     kernel32.CloseHandle.argtypes = [wt.HANDLE]
 
+    class CURSORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hCursor", wt.HANDLE), ("ptScreenPos", wt.POINT)]
+
+    user32.GetCursorInfo.argtypes = [ctypes.POINTER(CURSORINFO)]
+
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _dpi_done = False
 
@@ -114,6 +119,12 @@ def identity(hwnd) -> str:
 
 def foreground():
     return user32.GetForegroundWindow()
+
+
+def cursor_showing() -> bool:
+    """A game that holds the mouse hides the cursor; its menus show it."""
+    ci = CURSORINFO(cbSize=ctypes.sizeof(CURSORINFO))
+    return bool(user32.GetCursorInfo(ctypes.byref(ci)) and ci.flags & 1 and ci.hCursor)   # CURSOR_SHOWING, not blank
 
 
 def client_rect(hwnd) -> tuple[int, int, int, int] | None:

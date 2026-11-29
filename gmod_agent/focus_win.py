@@ -85,6 +85,11 @@ class FocusGuard:
                 log.exception("focus poll failed")
             self._stop.wait(0.05)
 
+    def cursor_shown(self) -> bool:
+        """A menu or the round report is open: the game shows the cursor (it hides it while it
+        holds the mouse)."""
+        return self.focused and winutil.cursor_showing()
+
     def to_desktop(self, fx: float, fy: float) -> tuple[float, float]:
         """Fraction (0..1) of the game window -> fraction of the desktop, for the pointer."""
         if not self.window_rect or not self.desktop_rect:

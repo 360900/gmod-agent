@@ -469,6 +469,11 @@ class Game:
                             if free else "The game holds the mouse again: turning")
         return free
 
+    def menu_open(self) -> bool:
+        """A menu has the mouse, so a click goes to it and not to the gun."""
+        shown = getattr(self.focus, "cursor_shown", None)   # Windows: asked directly
+        return bool(shown()) if shown else self.mouse_free()
+
     def turned_since(self, t: float) -> tuple[float, float]:
         """Yaw and pitch turned since time t (to place what a frame of that moment showed)."""
         log_ = list(self.turn_log)

@@ -149,6 +149,17 @@ class ExecutorTest(World):
         self.step(g, 1.0)
         self.assertFalse(self.held(g, "ctrl"))         # crouching lasts while answers ask for it
 
+    def test_a_click_only_goes_to_a_menu(self):
+        g = self.game()
+        clicks = []
+        g.click_at = lambda fx, fy: clicks.append((fx, fy))
+        self.apply(g, answer(key="click", point="500,250"))    # the game holds the mouse: it would be a shot
+        self.assertEqual(clicks, [])
+        g.focus.cursor_free = lambda: True                      # a menu has it
+        self.clock.t += 2
+        self.apply(g, answer(key="click", point="500,250"))
+        self.assertEqual(clicks, [(0.5, 0.25)])
+
     def test_nothing_reaches_the_game_while_only_watching(self):
         g = self.game()
         g.cfg.watch = True

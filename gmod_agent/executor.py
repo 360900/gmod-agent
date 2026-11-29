@@ -14,7 +14,8 @@ and drops, a trigger that fires only while that very person is under the crossha
   the legs stop if the actor stops answering).
 - shoot a person: aim at them and pull the trigger for a moment; renewed by every answer that says
   so, and held back by the guard whenever someone else is under the crosshair.
-- keys: tapped, the same key at most once a second.
+- keys: tapped, the same key at most once a second; a click only while a menu has the mouse (in
+  play it would fire the gun).
 """
 
 from __future__ import annotations
@@ -201,7 +202,7 @@ class Executor:
             brain.add("tap", T.HANDS, P.MODEL, OWNER, args={"keys": [TAPS[k]]}, ttl=1, supersede=False, why=k)
         elif k == "click":
             px = self._pixel(a, frame)
-            if px is not None:
+            if px is not None and g.menu_open():   # while the game holds the mouse a click is a shot
                 try:
                     g.click_at(px[0] / frame.width, px[1] / frame.height)
                 except Exception as exc:
