@@ -242,14 +242,6 @@ class VirtualInput:
             self.pointer.write(e.EV_KEY, button, 0)
             self.pointer.syn()
 
-    def scroll(self, clicks: int) -> None:
-        with self._lock:
-            step = 1 if clicks > 0 else -1
-            for _ in range(abs(clicks)):
-                self.mouse.write(e.EV_REL, e.REL_WHEEL, step)
-                self.mouse.syn()
-                time.sleep(0.02)
-
     # mouse look ---------------------------------------------------------------------
     def move_counts(self, dx: float, dy: float, duration: float = 0.0) -> None:
         """Relative mouse motion in counts. With a duration, spread at ~1 kHz."""

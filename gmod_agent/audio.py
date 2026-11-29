@@ -35,7 +35,6 @@ log = logging.getLogger(__name__)
 RATE = 48000
 HOP = 480            # 10 ms analysis hop
 NFFT = 1920          # 40 ms window, Hann at 1/4 overlap reconstructs exactly
-RATE16 = 16000
 BINS16 = NFFT * 8000 // RATE  # spectrum bins below 8 kHz -> 16 kHz signal
 DIR_EDGES = np.linspace(-90, 90, 19)  # 10 degree direction bins
 DIR_CENTERS = (DIR_EDGES[:-1] + DIR_EDGES[1:]) / 2

@@ -25,8 +25,6 @@ if IS_WINDOWS:
     user32.IsWindowVisible.argtypes = [wt.HWND]
     user32.IsIconic.argtypes = [wt.HWND]
     user32.IsWindow.argtypes = [wt.HWND]
-    user32.SetForegroundWindow.argtypes = [wt.HWND]
-    user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
     user32.GetSystemMetrics.argtypes = [ctypes.c_int]
     WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
@@ -160,11 +158,3 @@ def find_window(pattern) -> int | None:
     return max(found)[1] if found else None
 
 
-def activate(hwnd) -> None:
-    """Bring a window to the front. Windows only allows that to the foreground process, so
-    tap Alt first (the documented workaround: the last input event then counts as ours)."""
-    if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-    user32.keybd_event(0x12, 0, 0, 0)       # VK_MENU down
-    user32.keybd_event(0x12, 0, 2, 0)       # VK_MENU up
-    user32.SetForegroundWindow(hwnd)

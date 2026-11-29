@@ -122,9 +122,6 @@ class FakeInput:
         if protected:
             self.protected.clear()
 
-    def scroll(self, n):
-        pass
-
     def code(self, name):
         from gmod_agent.winutil import IS_WINDOWS
         if IS_WINDOWS:

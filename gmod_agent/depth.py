@@ -23,7 +23,6 @@ log = logging.getLogger(__name__)
 W, H = 350, 196                       # model input (multiples of 14)
 OUT_DS = 2                            # the worker sends depth at half resolution
 URL = "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx"
-SECTOR_NAMES = ("far left", "left", "ahead", "right", "far right")
 # Closeness, bigger = closer. Depth Anything gives relative inverse depth (roughly 0..4 on game
 # scenes) whose scale drifts from frame to frame; DepthSense calibrates it against the floor so
 # that closeness = CLOSENESS_M / distance in metres, which puts NEAR at 2.0 m and WALL at 1.33 m.

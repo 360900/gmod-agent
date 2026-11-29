@@ -26,7 +26,6 @@ class FocusGuard:
         self.desktop_rect: tuple[float, float, float, float] | None = None
         self._event = threading.Condition()
         self._stop = threading.Event()
-        self._hwnd = None
         self._last_fg = None
 
     @property
@@ -68,7 +67,6 @@ class FocusGuard:
         fg = winutil.foreground()
         ident = winutil.identity(fg) if fg else ""
         if self.pattern.search(ident):
-            self._hwnd = fg
             rect = winutil.client_rect(fg)
             if rect:
                 self.window_rect = tuple(map(float, rect))
@@ -98,15 +96,6 @@ class FocusGuard:
         wx, wy, ww, wh = self.window_rect
         dx, dy, dw, dh = self.desktop_rect
         return (wx + fx * ww - dx) / dw, (wy + fy * wh - dy) / dh
-
-    def activate(self, timeout: float = 2.0) -> bool:
-        if self.backend == "none":
-            return True
-        hwnd = self._hwnd if self._hwnd and winutil.user32.IsWindow(self._hwnd) else winutil.find_window(self.pattern)
-        if not hwnd:
-            return False
-        winutil.activate(hwnd)
-        return self.wait_focused(timeout)
 
     def stop(self) -> None:
         self._stop.set()

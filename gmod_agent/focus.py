@@ -335,24 +335,6 @@ onActivated(workspace.activeWindow);
         dx, dy, dw, dh = self.desktop_rect
         return (wx + fx * ww - dx) / dw, (wy + fy * wh - dy) / dh
 
-    # actions ------------------------------------------------------------------------
-    def activate(self, timeout: float = 2.0) -> bool:
-        """Bring the game window to the front. Only KWin and X11 can do this."""
-        if self.backend == "kwin":
-            pat = self.pattern.pattern.replace("\\", "\\\\").replace('"', '\\"')
-            self._run_kwin_script(self.script_name + "-activate", f"""
-const re = new RegExp("{pat}", "i");
-for (const w of workspace.windowList()) {{
-    if (w.normalWindow && re.test(String(w.resourceClass))) {{ workspace.activeWindow = w; break; }}
-}}
-""")
-        elif self.backend == "x11":
-            subprocess.run(["xdotool", "search", "--class", self.pattern.pattern, "windowactivate"],
-                           capture_output=True, timeout=2)
-        else:
-            return True
-        return self.wait_focused(timeout)
-
     def stop(self) -> None:
         if self.backend == "kwin":
             for name in (self.script_name, self.script_name + "-activate"):

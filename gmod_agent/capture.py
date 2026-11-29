@@ -26,7 +26,6 @@ PORTAL_PATH = "/org/freedesktop/portal/desktop"
 SCREENCAST_IFACE = "org.freedesktop.portal.ScreenCast"
 REQUEST_IFACE = "org.freedesktop.portal.Request"
 
-SOURCE_MONITOR = 1
 SOURCE_WINDOW = 2
 CURSOR_HIDDEN = 1
 CURSOR_EMBEDDED = 2

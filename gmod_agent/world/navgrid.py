@@ -53,7 +53,6 @@ JUMP_TOP = 92.0          # head room needed above the take-off floor for a crouc
 GAP_PLAIN = 100.0        # planned horizontal jump, centre travel (airtime 0.53 s at 220 u/s: 117)
 GAP_CROUCH = 140.0       # crouched in the air the feet rise 36 u, so the flight lasts longer
 GAP_DOWN = 64.0          # a gap jump may land this much lower
-DROP_FREE = 168.0        # TTT: no fall damage below this
 DROP_MAX = 300.0         # planned dry drops (47 HP); the cost grows with the damage
 DROP_WATER_MAX = 1000.0  # into deep water (TTT: no fall damage in water)
 LETHAL_DPS = 20.0        # trigger_hurt at or above this damage/s is a no-go zone

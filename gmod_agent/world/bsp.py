@@ -67,7 +67,6 @@ SRC_NAMES = ("world", "disp", "static_prop", "brush_entity", "dynamic_prop")
 
 # the player (GMod defaults): hull 32x32x72, ducked 36; eyes 64 / 28 above the feet
 HULL_STAND = (np.array([-16.0, -16.0, 0.0]), np.array([16.0, 16.0, 72.0]))
-HULL_DUCK = (np.array([-16.0, -16.0, 0.0]), np.array([16.0, 16.0, 36.0]))
 EYE_STAND, EYE_DUCK = 64.0, 28.0
 
 L_ENTITIES, L_PLANES, L_TEXDATA, L_VERTEXES, L_NODES, L_TEXINFO, L_FACES = 0, 1, 2, 3, 5, 6, 7
@@ -910,22 +909,6 @@ class MapGeometry:
             return out
         return None
 
-    def entity_triangles(self, ei: int, open_frac: float = 0.0, sign: float = 1.0) -> np.ndarray:
-        """(m, 3, 3) world triangles of a brush entity or dynamic prop, moved along its door
-        motion by `open_frac` (0 closed .. 1 open; sign -1 swings the other way)."""
-        sel = ((self.src == SRC_BRUSHENT) | (self.src == SRC_DYNPROP)) & (self.owner == ei)
-        T = self.V[self.F[sel]].astype(np.float64)
-        mo = self.door_motion(ei) if open_frac else None
-        if mo is None:
-            return T
-        if mo["kind"] == "slide":
-            return T + mo["translation"] * open_frac
-        k = mo["axis"] / np.linalg.norm(mo["axis"])
-        th = math.radians(mo["angle"] * open_frac * sign)
-        K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
-        Rm = np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * (K @ K)
-        return (T - mo["hinge"]) @ Rm.T + mo["hinge"]
-
     def leaf_of(self, pts: np.ndarray, model: int = 0) -> np.ndarray:
         return self.bsp.leaf_of(pts, int(self.bsp.models["headnode"][model]))
 
@@ -1000,9 +983,6 @@ class MapGeometry:
         hidden = brushy & (((self.surf & hidden_flags) != 0) | tool[t])
         hidden |= (self.src == SRC_DISP) & ((self.extra & DISP_NORAY) != 0)
         return ~hidden
-
-    def sky_mask(self) -> np.ndarray:
-        return (self.surf & (SURF_SKY | SURF_SKY2D)) != 0
 
     def shot_mask(self) -> np.ndarray:
         """Triangles that stop bullets (MASK_SHOT): not clips or ladder-only brushes;

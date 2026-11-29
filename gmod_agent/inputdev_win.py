@@ -305,13 +305,6 @@ class VirtualInput:
         with self._lock:
             _send(self._event(button, True))
 
-    def scroll(self, clicks: int) -> None:
-        step = 120 if clicks > 0 else -120
-        for _ in range(abs(clicks)):
-            with self._lock:
-                _send(_mouse_input(data=step, flags=MOUSEEVENTF_WHEEL))
-            time.sleep(0.02)
-
     # mouse look ---------------------------------------------------------------------
     def move_counts(self, dx: float, dy: float, duration: float = 0.0) -> None:
         """Relative mouse motion in counts. With a duration, spread at ~1 kHz."""

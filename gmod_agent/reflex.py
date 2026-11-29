@@ -44,7 +44,6 @@ class Reflexes:
         self.fight = None              # the fire intent of a running defence
         self.fight_look = None         # and its aim
         self._last_stop = 0.0
-        self._escaping = threading.Lock()
 
     # being hurt -------------------------------------------------------------------------------------
     def defend(self, bearing: float, kind: str = "shot") -> None:
