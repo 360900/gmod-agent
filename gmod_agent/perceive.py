@@ -78,6 +78,9 @@ class Perception:
                 if not g.playing() or not self.detector.available or not g.input_allowed():
                     time.sleep(0.2)
                     continue
+                if not self._focus() and time.monotonic() - self.last_full < FULL_PERIOD:
+                    time.sleep(0.02)   # nobody is aimed at and the whole view was just looked at (by the actor, mostly)
+                    continue
                 frame = g.capture.frame(after=last, timeout=0.15)
                 arrived = time.monotonic() - min(0.15, getattr(g.capture, "frame_age", 0.0))
                 if arrived <= last:
@@ -100,9 +103,11 @@ class Perception:
         now = time.monotonic()
         focus = self._focus()
         regions = []
-        if full or now - self.last_full >= FULL_PERIOD or not focus:
+        if full or now - self.last_full >= FULL_PERIOD:
             self.last_full = now
             regions.append(((0, 0, W, H), track.FULL))
+        elif not focus:
+            return
         else:
             for e in focus:
                 b = e.box
@@ -128,7 +133,8 @@ class Perception:
         world = self.game.world
         world.observe_people(boxes, frame_t, (W, H), name)
         self._identity(world, boxes, mask, W, H)
-        self._voices(frame, now)
+        if not full:           # the actor is waiting for its marks: the voice panels are read on our own looks
+            self._voices(frame, now)
 
     def _voices(self, frame, now: float) -> None:
         """While someone talks in voice chat, read the names on the voice panels a few times,
