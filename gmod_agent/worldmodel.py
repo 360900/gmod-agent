@@ -9,7 +9,8 @@ while p3 is under the crosshair").
 - players (p1, p2, ...): every detection is placed in the world (the bottom of its box cast onto
   the map's floor, or its size when there is no map) and matched to the nearest known player
   that could have moved there; the name is attached when the crosshair is on them and the game
-  prints it. Seen recently = their screen box is fresh enough to aim at.
+  prints it, read again with every look at them and dropped half a minute after the last one
+  (names change). Seen recently = their screen box is fresh enough to aim at.
 - under_crosshair: the player whose box holds the screen centre in the newest frame, with the
   name printed under the crosshair, if any.
 
@@ -31,6 +32,7 @@ PERSON_H = 72.0          # Source player height, units
 MATCH_SPEED = 400.0      # u/s a player can plausibly have moved between sightings (+ margin)
 RECALL_S = 3.0           # out of sight longer than this, a detection nearby is not taken for them
 FORGET_PLAYER_S = 60.0   # unseen players drop out of the picture after this
+NAME_S = 30.0            # a name not read again for this long is dropped: names change, a look reads it anew
 
 
 @dataclass
@@ -44,7 +46,13 @@ class Entity:
     yaw_total_at_box: float = 0.0               # our view (daemon yaw_total) when the box was seen
     pitch_at_box: float = 0.0
     notes: list[str] = field(default_factory=list)
+    name_t: float = 0.0                     # when the name was last read off the screen (or announced)
     name_votes: tuple[str, int] = ("", 0)   # a reading that has to repeat before it becomes the name
+    alone: bool = True                      # nobody else stood close while that reading repeated
+
+    def __post_init__(self):
+        if self.name and not self.name_t:
+            self.name_t = time.monotonic()
 
     def fresh(self, now: float, within: float = 0.25) -> bool:
         return self.box is not None and now - self.box_t <= within
@@ -62,6 +70,8 @@ class WorldModel:
         self.crosshair: str | None = None        # id of the player under the crosshair
         self.crosshair_t = 0.0
         self.crosshair_name = ""                 # what the game prints there
+        self.crowded = False                     # someone else stands right at the player under the crosshair
+        self.renamed: list[tuple[Entity, str]] = []   # players whose printed name changed (and their old one), to tell
 
     # lookups --------------------------------------------------------------------------------
     def get(self, ref: str | None) -> Entity | None:
@@ -103,7 +113,7 @@ class WorldModel:
         with self.lock:
             for e in self.entities.values():
                 if e.name and same_player(e.name, old):
-                    e.name, e.name_votes = new, ("", 0)
+                    e.name, e.name_t, e.name_votes = new, time.monotonic(), ("", 0)
 
     def gone(self, name: str) -> None:
         """A player left the game: nobody to look for where they were."""
@@ -157,24 +167,37 @@ class WorldModel:
             for e in list(self.entities.values()):
                 if now - e.seen > FORGET_PLAYER_S:
                     del self.entities[e.id]
+                elif e.name and now - e.name_t > NAME_S:
+                    e.name, e.name_votes = "", ("", 0)
 
     def _name_reading(self, e: Entity, read: str) -> None:
-        """A name read under the crosshair over this player's box. It becomes their name only
-        once two readings in a row agree. A player who has a name never gets renamed by a
-        reading: a different name there means a different person (the trigger's guard compares
-        the two), and if it persists the box gets a player of its own. A real change of name is
-        announced by the game (rename)."""
+        """A name read under the crosshair over this player's box. It becomes their name once two
+        readings in a row agree. Another name over a player who has one means another person at
+        first (the trigger's guard compares the two). When it stays: it is whoever is known by
+        that name; or, nobody else having been near, this player under a new name (names change,
+        with or without the game announcing it), or someone exactly in their place: either way
+        that body is the new name now, and nothing noted under the old one goes with it; or, in
+        a crowd, a player of their own."""
         from .ocr import same_player
 
         last, n = e.name_votes
-        n = n + 1 if last and same_player(read, last) else 1
+        same = bool(last) and same_player(read, last)
+        n = n + 1 if same else 1
         e.name_votes = (read, n)
+        e.alone = (e.alone if same else True) and not self.crowded
         if n < 2:
             return
         if not e.name:
             self._name(e, read)
             return
-        if same_player(read, e.name) or n < 4:
+        if same_player(read, e.name):
+            e.name_t = time.monotonic()      # still them: the name lives on
+            return
+        if n < 4:
+            return
+        if e.alone and not any(o is not e and o.name and same_player(read, o.name) for o in self.entities.values()):
+            self.renamed.append((e, e.name))
+            e.name, e.name_t, e.notes, e.name_votes = read, time.monotonic(), [], ("", 0)
             return
         # someone else has stood there for several frames: split them off (to the one known by that
         # name, unless that one stands elsewhere in this very frame: then two share a name)
@@ -202,12 +225,13 @@ class WorldModel:
                 # they keep the id everything already knows them by (the actor's number, a lock on them)
                 other.pos, other.box, other.box_t, other.seen = e.pos, e.box, e.box_t, e.seen
                 other.yaw_total_at_box, other.pitch_at_box = e.yaw_total_at_box, e.pitch_at_box
+                other.name_t = time.monotonic()
                 other.notes += [n for n in e.notes if n not in other.notes]
                 del self.entities[e.id]
                 if self.crosshair == e.id:
                     self.crosshair = other.id
                 return
-        e.name = name
+        e.name, e.name_t = name, time.monotonic()
 
     def _place(self, b, W: int, H: int, pose) -> tuple[float, float, float] | None:
         """World feet position of a detection: its box bottom cast onto the map's floor, else

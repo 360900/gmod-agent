@@ -549,6 +549,57 @@ class WhoIsWhoTest(unittest.TestCase):
         told = [e.text for e in g.events.since(0) if e.kind == "game"]
         self.assertEqual(told, ["Bob changed their name to Rob", "Me changed their name to Myself", "Ann left the game"])
 
+    def test_a_name_lasts_only_while_it_keeps_being_read(self):
+        from gmod_agent import worldmodel
+
+        g = make_game()
+        t = time.monotonic()
+        at = (1230, 500, 1330, 900, 0.9)
+        for k in range(2):
+            self.seen(g, [at], t + 0.1 * k, "Bob")
+        (bob,) = g.world.players()
+        bob.name_t -= worldmodel.NAME_S - 5
+        self.seen(g, [at], t + 0.3, "Bob")                  # looked at again: read again, good for another while
+        self.assertLess(time.monotonic() - bob.name_t, 1)
+        bob.name_t -= worldmodel.NAME_S + 1
+        self.seen(g, [at], t + 0.4)                         # in view but not looked at for half a minute
+        self.assertEqual((bob.name, len(g.world.players())), ("", 1))
+
+    def test_a_new_name_over_a_player_alone_in_view_is_theirs_now(self):
+        from gmod_agent.brain import P
+
+        g = make_game()
+        g.perception = types.SimpleNamespace(detector=types.SimpleNamespace(available=False))
+        t = time.monotonic()
+        at = (1230, 500, 1330, 900, 0.9)
+        for k in range(2):
+            self.seen(g, [at], t + 0.1 * k, "Bob")
+        (bob,) = g.world.players()
+        bob.notes.append("shot at me")
+        fire = g.brain.add("fire", T.TRIGGER, P.COMBAT, "actor", {"entity": bob.id})
+        g.executor.asked = bob.id
+        for k in range(2, 6):                               # no announcement: the name there just reads differently now
+            self.seen(g, [at], t + 0.1 * k, "Robert")
+        (who,) = g.world.players()
+        self.assertEqual((who.id, who.name, who.notes), (bob.id, "Robert", []))    # same number, a clean slate
+        while g.world.renamed:
+            g.name_changed(*g.world.renamed.pop())
+        self.assertFalse(fire.live)                         # nobody is shot under a name that is gone
+        self.assertIsNone(g.executor.asked)
+        self.assertIn("The player shown as Bob now shows the name Robert", [e.text for e in g.events.since(0)][-1])
+
+    def test_in_a_crowd_a_new_name_is_someone_else(self):
+        g = make_game()
+        t = time.monotonic()
+        at = (1230, 500, 1330, 900, 0.9)
+        for k in range(2):
+            self.seen(g, [at], t + 0.1 * k, "Bob")
+        g.world.crowded = True                              # someone stands right at him
+        for k in range(2, 6):
+            self.seen(g, [at], t + 0.1 * k, "Zed")
+            g.world.crowded = True
+        self.assertEqual(sorted(e.name for e in g.world.players()), ["Bob", "Zed"])
+
     def test_two_players_with_one_name_stay_two(self):
         g = make_game()
         t = time.monotonic()

@@ -54,7 +54,7 @@ SYSTEM = """You control one player in the video game Garry's Mod, game mode Trou
 The image is the player's screen right now. The crosshair is the exact centre of the image.
 Every person on the screen has a yellow box and a yellow number. A person keeps the same number.
 A marked person who lies on the floor and does not move is a dead body.
-MARKED lists the numbers on the screen now, each with the name of that person. "name not read" means the eyes have not been on that person yet: look at that person (look = their number) and the game shows their name.
+MARKED lists the numbers on the screen now, each with the name of that person. "name not read" means the eyes have not been on that person for a while: look at that person (look = their number) and the game shows their name.
 REMEMBERED lists people who are not on the screen now: the number they keep, how long ago they were seen and where that was from here. "go" with such a number walks to where they were last seen. "look" with it turns the eyes there.
 You answer several times every second. Each answer is what the player does now.
 

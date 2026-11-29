@@ -133,6 +133,8 @@ class Perception:
         world = self.game.world
         world.observe_people(boxes, frame_t, (W, H), name)
         self._identity(world, boxes, mask, W, H)
+        while world.renamed:
+            self.game.name_changed(*world.renamed.pop())
         if not full:           # the actor is waiting for its marks: the voice panels are read on our own looks
             self._voices(frame, now)
 

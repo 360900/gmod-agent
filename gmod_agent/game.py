@@ -470,6 +470,18 @@ class Game:
         """Firing, or a fire intent is waiting for its target: no crouch-jumping (server rule)."""
         return self.brain.firing or any(i.live and i.kind == "fire" for i in list(self.brain.intents.values()))
 
+    def name_changed(self, e, old: str) -> None:
+        """The name printed over a player is another one now, unannounced: no trigger stays on
+        them (the next looks decide anew, with the new name in front of them), and the planner
+        hears of it."""
+        for it in list(self.brain.intents.values()):
+            if it.live and it.kind == "fire" and it.target.get("entity") == e.id:
+                self.brain.finish(it, "cancelled: the name over them changed")
+        if self.executor.asked == e.id:
+            self.executor.asked = None
+        self.events.add("status", f"The player shown as {old} now shows the name {e.name}: the same player under a new "
+                                  "name, or someone who took their place")
+
     def firing_at(self) -> list[str]:
         """The players a trigger is on right now (the actor's, or the reflex's)."""
         return list(dict.fromkeys(i.target["entity"] for i in list(self.brain.intents.values())
