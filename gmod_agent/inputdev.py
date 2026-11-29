@@ -56,6 +56,9 @@ class VirtualInput:
                  layout: str | None = None):
         self.yaw_per_count = yaw_per_count
         self.pitch_per_count = pitch_per_count
+        self.name = name
+        self._keyboards: list = []       # the real keyboards, for _user_modifier
+        self._keyboards_t = -1e9
         self.mouse = evdev.UInput(
             {
                 e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL, e.REL_HWHEEL],
@@ -123,12 +126,38 @@ class VirtualInput:
     MODIFIERS = frozenset({e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL, e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT, e.KEY_LEFTALT,
                            e.KEY_RIGHTALT, e.KEY_LEFTMETA, e.KEY_RIGHTMETA})
 
+    def _user_modifier(self) -> bool:
+        """A modifier held on a real keyboard (someone plays while we watch): our tap would be a
+        shortcut of theirs (Shift + keypad 0 pastes). Read from /dev/input, where we may."""
+        now = time.monotonic()
+        if now - self._keyboards_t > 10.0:       # keyboards come and go
+            self._keyboards_t = now
+            for d in self._keyboards:
+                d.close()
+            self._keyboards = []
+            for path in evdev.list_devices():
+                try:
+                    d = evdev.InputDevice(path)
+                except OSError:
+                    continue
+                if d.name.startswith(self.name) or e.KEY_LEFTSHIFT not in d.capabilities().get(e.EV_KEY, ()):
+                    d.close()
+                else:
+                    self._keyboards.append(d)
+        for d in self._keyboards:
+            try:
+                if self.MODIFIERS.intersection(d.active_keys()):
+                    return True
+            except OSError:
+                pass
+        return False
+
     def tap_alone(self, code: int, hold: float = 0.015) -> bool:
-        """Tap a key only while no modifier is down, and keep every other key change out until
-        it's up: a bare F9 is the game's bind, Ctrl+F9 the desktop's (KDE's window overview).
-        False when skipped."""
+        """Tap a key only while no modifier is down, ours or the user's, and keep every other key
+        change out until it's up: a bare key is the game's bind, with Ctrl or Shift it is the
+        desktop's (Ctrl+F9: KDE's overview; Shift+keypad 0: paste). False when skipped."""
         with self._lock:
-            if (self.held | self.protected) & self.MODIFIERS:
+            if (self.held | self.protected) & self.MODIFIERS or self._user_modifier():
                 return False
             self.press(code)
             time.sleep(hold)

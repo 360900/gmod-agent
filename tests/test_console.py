@@ -77,15 +77,50 @@ class BareTapTest(unittest.TestCase):
         vi = VirtualInput.__new__(VirtualInput)
         vi._lock = threading.RLock()
         vi.held, vi.protected = set(), set()
-        pressed = []
+        pressed, user = [], [False]
         vi.press = lambda c, protected=False: pressed.append(c)
         vi.release = lambda c, protected=False: None
+        vi._user_modifier = lambda: user[0]
         vi.held.add(e.KEY_LEFTCTRL)                     # crouching
         self.assertFalse(vi.tap_alone(e.KEY_KP0, 0))
-        self.assertEqual(pressed, [])
         vi.held.clear()
+        user[0] = True                                  # the person playing holds Shift: it would paste
+        self.assertFalse(vi.tap_alone(e.KEY_KP0, 0))
+        self.assertEqual(pressed, [])
+        user[0] = False
         self.assertTrue(vi.tap_alone(e.KEY_KP0, 0))
         self.assertEqual(pressed, [e.KEY_KP0])
+
+    def test_a_modifier_on_a_real_keyboard_is_seen(self):
+        from evdev import ecodes as e
+
+        from gmod_agent import inputdev
+
+        vi = inputdev.VirtualInput.__new__(inputdev.VirtualInput)
+        vi.name, vi._keyboards, vi._keyboards_t = "gmod-agent", [], -1e9
+        down = []
+
+        class Dev:
+            def __init__(self, path):
+                self.name = {"kbd": "Real keyboard", "ours": "gmod-agent keyboard", "mouse": "Mouse"}[path]
+
+            def capabilities(self):
+                return {e.EV_KEY: [e.BTN_LEFT] if self.name == "Mouse" else [e.KEY_LEFTSHIFT, e.KEY_A]}
+
+            def active_keys(self):
+                return down if self.name == "Real keyboard" else [e.KEY_LEFTSHIFT]
+
+            def close(self):
+                pass
+
+        saved = inputdev.evdev.list_devices, inputdev.evdev.InputDevice
+        inputdev.evdev.list_devices, inputdev.evdev.InputDevice = lambda: ["kbd", "ours", "mouse"], Dev
+        try:
+            self.assertFalse(vi._user_modifier())       # our own device and the mouse don't count
+            down.append(e.KEY_LEFTSHIFT)
+            self.assertTrue(vi._user_modifier())
+        finally:
+            inputdev.evdev.list_devices, inputdev.evdev.InputDevice = saved
 
 
 class LastMapLineTest(unittest.TestCase):

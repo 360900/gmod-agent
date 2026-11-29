@@ -212,9 +212,11 @@ class VirtualInput:
     MODIFIERS = frozenset({0xA2, 0xA3, 0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C})   # ctrl, shift, alt, win
 
     def tap_alone(self, code: int, hold: float = 0.015) -> bool:
-        """Tap a key only while no modifier is down (Ctrl+F9 isn't the game's F9). False when skipped."""
+        """Tap a key only while no modifier is down, ours or the user's (Ctrl+F9 isn't the game's
+        F9, Shift+keypad 0 pastes). False when skipped."""
         with self._lock:
-            if (self.held | self.protected) & self.MODIFIERS:
+            if (self.held | self.protected) & self.MODIFIERS or any(
+                    user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
                 return False
             self.press(code)
             time.sleep(hold)
