@@ -202,8 +202,6 @@ class Reflexes:
         legs = g.brain.winners.get(T.LEGS)
         if legs is not None and legs.kind == "move" or legs is not None and legs.owner == "survival":
             return   # a route probes its own way; survival is already acting
-        if nav.locate(pose.feet) is None:
-            return   # floor the mesh lacks: the map has nothing to say about the steps from here
         keys = tuple(sorted(k for k in ("w", "a", "s", "d") if g.input.code(k) in g.input.held))
         view = g.pose.world_yaw()
         rel = MOVE_ANGLE.get(keys)
@@ -211,7 +209,10 @@ class Reflexes:
             return
         travel = wrap(view - rel)
         speed = max(pose.hspeed(), 120.0)
-        pr = nav.probe(pose.feet, travel, max(28.0, min(96.0, speed * 0.3 + 24.0)))
+        reach = max(28.0, min(96.0, speed * 0.3 + 24.0))
+        # on floor the mesh lacks, the mesh would call every step open air: there the map's solid
+        # shapes alone say whether the next steps have ground under them
+        pr = nav.probe(pose.feet, travel, reach) if nav.locate(pose.feet) is not None else nav.drop_ahead(pose.feet, travel, reach)
         reason = pr.get("reason")
         deadly = reason in ("hazard", "void") or (reason == "drop" and pr.get("lethal"))
         if not deadly or time.monotonic() - self._last_stop < 0.5:

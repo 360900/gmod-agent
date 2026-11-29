@@ -358,6 +358,22 @@ class MapNav:
             cur_z = bz
         return {"safe_dist": dist, "reason": None, "drop": None, "lethal": False}
 
+    def drop_ahead(self, feet, heading: float, dist: float) -> dict:
+        """probe() for a place the mesh lacks, by the map's solid shapes alone: what is under the
+        spot `dist` ahead. reason None | "wall" | "drop" | "void"; lethal by TTT's fall damage."""
+        h = math.radians(heading)
+        d = (math.cos(h), math.sin(h), 0.0)
+        o = (feet[0], feet[1], feet[2] + 24.0)
+        if self.raycast(o, d, dist, "solid") is not None:
+            return {"safe_dist": 0.0, "reason": "wall", "drop": None, "lethal": False}
+        under = self.raycast((o[0] + d[0] * dist, o[1] + d[1] * dist, o[2]), (0.0, 0.0, -1.0), 8192.0, "solid")
+        if under is None:
+            return {"safe_dist": 0.0, "reason": "void", "drop": None, "lethal": True}
+        drop = max(under["dist"] - 24.0, 0.0)
+        lethal = float(NG.ttt_fall_damage(drop)) >= 50
+        return {"safe_dist": 0.0 if lethal else dist, "reason": "drop" if drop > NG.STEP else None, "drop": drop,
+                "lethal": lethal}
+
     # ------------------------------------------------------------------------------------------
     # sight and rays
     def los(self, a, b, exact: bool = False) -> bool:

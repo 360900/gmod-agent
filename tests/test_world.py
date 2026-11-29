@@ -201,6 +201,14 @@ class SyntheticWorldTest(unittest.TestCase):
         finally:
             mapnav.stood_file = old
 
+    def test_off_the_mesh_the_solid_shapes_tell_a_drop_from_ground(self):
+        flat = self.nav.drop_ahead((1300, 500, 0), 0.0, 48.0)             # floor ahead
+        self.assertEqual((flat["reason"], flat["lethal"]), (None, False))
+        trench = self.nav.drop_ahead((1480, 500, 0), 0.0, 48.0)           # the trench: 256 down
+        self.assertEqual((trench["reason"], round(trench["drop"])), ("drop", 256))
+        wall = self.nav.drop_ahead((1000, 100, 0), 0.0, 48.0)             # the divider
+        self.assertEqual(wall["reason"], "wall")
+
     def test_traitor_door_and_closet_hidden(self):
         tdoor = self.ent("func_door", targetname="tdoor")
         self.assertEqual(self.nav.doors()[tdoor]["usable"], "locked")
