@@ -50,8 +50,25 @@ class ConsoleLinesTest(unittest.TestCase):
         self.assertEqual(fed[0][1:3], (0.0, 90.0))
 
 
+class BindTest(unittest.TestCase):
+    def test_getpos_goes_on_keypad_0_and_replaces_the_old_f9_bind(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "cfg"
+            cfg.mkdir()
+            (cfg / "gmod-agent.cfg").write_text('bind "F9" "getpos"\n')
+            (cfg / "autoexec.cfg").write_text("bind x +voicerecord\n")
+            g, _ = fake_game(game_dir=Path(d))
+            conlog.ConsoleLog(g).ensure_bind()
+            own = (cfg / "gmod-agent.cfg").read_text()
+            self.assertIn('bind "KP_INS" "getpos"', own)
+            self.assertIn('unbind "F9"', own)
+            self.assertTrue((cfg / "autoexec.cfg").read_text().endswith("exec gmod-agent\n"))
+            conlog.ConsoleLog(g).ensure_bind()        # again: nothing doubled
+            self.assertEqual((cfg / "autoexec.cfg").read_text().count("exec gmod-agent"), 1)
+
+
 class BareTapTest(unittest.TestCase):
-    def test_f9_is_never_tapped_with_a_modifier_down(self):
+    def test_getpos_key_is_never_tapped_with_a_modifier_down(self):
         from evdev import ecodes as e
 
         from gmod_agent.inputdev import VirtualInput
@@ -63,11 +80,11 @@ class BareTapTest(unittest.TestCase):
         vi.press = lambda c, protected=False: pressed.append(c)
         vi.release = lambda c, protected=False: None
         vi.held.add(e.KEY_LEFTCTRL)                     # crouching
-        self.assertFalse(vi.tap_alone(e.KEY_F9, 0))
+        self.assertFalse(vi.tap_alone(e.KEY_KP0, 0))
         self.assertEqual(pressed, [])
         vi.held.clear()
-        self.assertTrue(vi.tap_alone(e.KEY_F9, 0))
-        self.assertEqual(pressed, [e.KEY_F9])
+        self.assertTrue(vi.tap_alone(e.KEY_KP0, 0))
+        self.assertEqual(pressed, [e.KEY_KP0])
 
 
 class LastMapLineTest(unittest.TestCase):

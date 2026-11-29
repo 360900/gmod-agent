@@ -1,7 +1,7 @@
 """Reading the game's console as it is written (garrysmod/console.log, `-condebug` launch option).
 
 The console says exactly what the screen only hints at:
-- where we are: F9 is bound to `getpos` (cfg/gmod-agent.cfg), and a ping loop presses it a few
+- where we are: keypad 0 is bound to `getpos` (cfg/gmod-agent.cfg), and a ping loop presses it a few
   times a second; each press prints "setpos x y z;setang pitch yaw roll" (the eye position);
 - the map ("Map: ttt_lidl" when joining), our role ("You are: TRAITOR"), the round state;
 - chat, word for word, with "(TEAM)" and "*DEAD*" marks, and "(LAST WORDS) name: ...";
@@ -20,7 +20,8 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-PING_S = 0.2            # F9 presses: 5 positions a second
+PING_S = 0.2            # keypad 0 presses: 5 positions a second
+BIND = 'bind "KP_INS" "getpos"'
 EYE_STAND, EYE_CROUCH = 64.0, 28.0
 
 SETPOS = re.compile(r"setpos\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*;\s*setang\s+(-?[\d.]+)\s+(-?[\d.]+)")
@@ -41,7 +42,7 @@ class ConsoleLog:
     def __init__(self, game):
         self.game = game
         self.path: Path | None = (game.cfg.game_dir / "console.log") if game.cfg.game_dir else None
-        self.ping_t = 0.0                   # when our last F9 (getpos) went out
+        self.ping_t = 0.0                   # when our last getpos press went out
         self.map_name: str | None = None
         self.role: str | None = None
         self.round_state: int | None = None
@@ -52,7 +53,7 @@ class ConsoleLog:
         self.lines_t = 0.0                # when the file last grew
         self.pings = 0
         self.answers = 0
-        self.typing = False               # set while chat is typed: no F9 then
+        self.typing = False               # set while chat is typed: no getpos presses then
         self.listeners: list = []         # f(kind, data) for map, role, round, setpos
         self._catchup = False             # reading old lines at start: only the latest state counts
         self._stop = False
@@ -69,7 +70,7 @@ class ConsoleLog:
             return ("position unknown: no live console.log. Add -condebug to Garry's Mod's launch options "
                     "and restart the game")
         if self.pings > 15 and self.answers == 0:
-            return "position unknown: F9 doesn't print getpos (bind missing: cfg/gmod-agent.cfg not executed?)"
+            return "position unknown: keypad 0 doesn't print getpos (type `exec gmod-agent` in the game console)"
         return ""
 
     def feet(self) -> tuple[float, float, float] | None:
@@ -118,25 +119,28 @@ class ConsoleLog:
 
     # loops ------------------------------------------------------------------------------
     def ensure_bind(self) -> None:
-        """F9 = getpos, in a cfg of our own that autoexec.cfg runs at game start (the game
-        has to restart once to pick it up)."""
+        """Keypad 0 = getpos, in a cfg of our own that autoexec.cfg runs at game start (the game
+        has to restart once, or `exec gmod-agent` in its console). Not an F key: a tap combined
+        with a modifier the player holds (Ctrl to crouch) would be a desktop shortcut (Ctrl+F9
+        opens KDE's overview); the keypad has none."""
         cfg = self.game.cfg.game_dir / "cfg" if self.game.cfg.game_dir else None
         if cfg is None or not cfg.is_dir():
             return
         try:
             own = cfg / "gmod-agent.cfg"
-            if not own.exists():
-                own.write_text('// Written by gmod-agent: F9 prints the position (getpos) for the bot to read from\n'
+            if not own.exists() or BIND not in own.read_text(encoding="utf-8", errors="replace"):
+                own.write_text('// Written by gmod-agent: keypad 0 prints the position (getpos) for the bot to read from\n'
                                '// console.log (-condebug). Remove "exec gmod-agent" from autoexec.cfg to turn it off.\n'
-                               'bind "F9" "getpos"\n', encoding="utf-8")
+                               'unbind "F9"\n' + BIND + '\n', encoding="utf-8")
+                log.info("Keypad 0 now prints the position: type `exec gmod-agent` in the game console once")
             auto = cfg / "autoexec.cfg"
             text = auto.read_text(encoding="utf-8", errors="replace") if auto.exists() else ""
             if "exec gmod-agent" not in text:
                 auto.write_text(text + ("" if text.endswith("\n") or not text else "\n") + "exec gmod-agent\n",
                                 encoding="utf-8")
-                log.info("Added 'exec gmod-agent' to %s (F9 = getpos); restart the game once", auto)
+                log.info("Added 'exec gmod-agent' to %s (keypad 0 = getpos); restart the game once", auto)
         except OSError as exc:
-            log.warning("could not set up the F9 getpos bind: %s", exc)
+            log.warning("could not set up the getpos bind: %s", exc)
 
     def start(self) -> None:
         self.ensure_bind()
@@ -157,9 +161,8 @@ class ConsoleLog:
                     continue
                 if slow and self.answers == 0 and self.pings > 40:
                     continue   # never answered: stop pressing keys for nothing
-                # never with a modifier down: Ctrl+F9 etc. are desktop shortcuts (KDE's overview)
                 t = time.monotonic()
-                if g.input.tap_alone(g.input.code("f9"), 0.015):
+                if g.input.tap_alone(g.input.code("kp0"), 0.015):
                     self.pings += 1
                     self.ping_t = t
             except Exception:
@@ -260,7 +263,7 @@ class ConsoleLog:
             self.answers += 1
             self.trail.append((now, x, y, z))
             del self.trail[:-80]
-            # the game took this reading when it handled our F9, not when we read the line (it
+            # the game took this reading when it handled our keypress, not when we read the line (it
             # gets written and polled 50-100 ms later): turns since then must not be undone
             t = self.ping_t + 0.012 if 0 < now - self.ping_t < 0.5 else now
             self._emit("setpos", (x, y, z, pitch, yaw, t))
