@@ -25,6 +25,7 @@ and drops, a trigger that fires only while that very person is under the crossha
 from __future__ import annotations
 
 import logging
+import math
 import time
 
 from .brain import RATE, P, T, fire_guard
@@ -57,6 +58,7 @@ class Executor:
         self.stance = None
         self.asked: str | None = None        # whom the answer before this one wanted shot
         self.way_asked = None      # the way the last look asked for (see _legs)
+        self.moved = None          # (walk, where, since when) the body has not moved on it
         self.tapped: dict[str, float] = {}
 
     # helpers -----------------------------------------------------------------------------
@@ -110,10 +112,27 @@ class Executor:
         if not g.driving():
             return
         brain = g.brain
+        self._stalled(brain)
         self._legs(a, ids, frame, frame_t, brain, ways)
         look = self._eyes(a, ids, frame, frame_t, brain)
         self._trigger(a, ids, brain)
         self._key(a, frame, brain, look)
+
+    def _stalled(self, brain) -> None:
+        """A walk that gets nowhere is over, and where it led is no place to go: the route driver
+        can stand near a spot it cannot quite reach, and the actor kept sending it there (22 s on
+        one spot, live). Standing near someone in sight is not that: it is being with them."""
+        g = self.game
+        at, now = g.pose_tuple(), time.monotonic()
+        it = self.legs[1] if self._live(self.legs) and self.legs[1].kind == "move" else None
+        e = g.world.get(it.target.get("entity", "")) if it is not None else None
+        if it is None or at is None or (e is not None and now - e.box_t < 3.0):
+            self.moved = None
+        elif self.moved is None or self.moved[0] is not it or math.dist(at[0], self.moved[1]) > 40:
+            self.moved = (it, at[0], now)
+        elif now - self.moved[2] > 3.0:
+            brain.finish(it, "failed: got nowhere near where they were last seen; they are not there" if e is not None
+                         else "failed: got nowhere that way")
 
     def _legs(self, a, ids, frame, frame_t, brain, ways=()) -> None:
         go = a["go"]
@@ -183,7 +202,7 @@ class Executor:
         if not it.status.startswith("failed") or "not moving" in it.status:     # legs that push: the body says so
             return
         e = g.world.get(it.target.get("entity", ""))
-        if e is not None and ("gone from there" in it.status or "no way there" in it.status):
+        if e is not None and any(x in it.status for x in ("gone from there", "no way there", "got nowhere")):
             e.missed = e.seen
         if "way" in it.target:
             g.ways.failed[it.target["way"]] = time.monotonic()

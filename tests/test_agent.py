@@ -323,6 +323,23 @@ class ExecutorTest(World):
         self.step(g, 0.05)
         self.assertEqual(g.input.taps.count(e), 2)
 
+    def test_a_walk_to_someone_out_of_sight_that_gets_nowhere_is_over(self):
+        g = self.game()
+        g.pose_tuple = lambda: ((0.0, 0.0, 64.0), (0.0, 0.0))        # the body stands where it is
+        self.see(g, {"p3": (30.0, 0.0, 0.0)})                        # last seen a step away
+        g.actor.numbers["p3"] = 1
+        self.apply(g, answer(go="1"), {"1": "p3"})
+        it = g.executor.legs[1]
+        self.clock.t += 2
+        self.apply(g, answer(go="1"), {"1": "p3"})                   # in sight a moment ago: standing with them
+        self.assertTrue(it.live)
+        for _ in range(4):
+            self.clock.t += 1.5
+            self.apply(g, answer(go="1"), {"1": "p3"})
+        self.assertEqual(it.status, "failed: got nowhere near where they were last seen; they are not there")
+        self.assertEqual(g.actor._remembered([]), [])                # and no longer a place to go
+        self.assertIn("BLOCKED: got nowhere near", g.blocked_text())
+
     def test_a_click_only_goes_to_a_menu(self):
         g = self.game()
         clicks = []
