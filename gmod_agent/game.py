@@ -879,8 +879,11 @@ class Game:
             return f"wait {ms:g}"
         if op == "level":
             self.brain.manual(0.3)
-            if not self.mouse_free():
-                self.input.level()
+            # back to the horizon from the pitch we know (the console keeps it exact), through the
+            # same capped turns as everything else. The old trick (slam down past the clamp, then
+            # 89 up) lost part of the slam when the game recenters the cursor only every frame,
+            # and left the view looking up.
+            self.turn_fully(0.0, -self.input.pitch, 150)
             self.turned_since[1] = -self.model_pitch  # pitch is now 0, so the total change is -start
             return "level"
         if op == "sweep":
