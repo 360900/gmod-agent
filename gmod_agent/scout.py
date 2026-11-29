@@ -47,27 +47,27 @@ SIDE_BEARING = {"L": -40.0, "C": 0.0, "R": 40.0}   # degrees right of the view
 
 SYSTEM = """You are the eyes of a player in Garry's Mod (Trouble in Terrorist Town). This is their screen right now; the crosshair is the centre. Look at the whole image, then fill the JSON:
 n: how many other players are visible.
-who: the nearest player as "L/C/R near/mid/far weapon" (L left, C centre, R right; weapon: rifle, shotgun, pistol, smg, knife, crowbar, none), or "" if nobody.
+near_side, near_dist, near_gun: the nearest of them: where (L left, C centre, R right), how far, what they hold. All "-" if nobody.
 t: a threat to THIS player right now: "shot" (someone is shooting at the camera), "aimed" (a gun points straight at the camera), "rush" (an armed player running at the camera), "fire" (fire or an explosion close), else "none". Someone shooting at something else is "none".
 side: where that threat is, "-" if none.
 ahead: what is directly in front at walking distance.
-item: a body, gun or ammo on the floor as "L/C/R thing", or "".
-do: one short command for the player (max 6 words), or "".
-Never say anything about roles."""
+item, item_side: a body, gun or ammo lying on the floor and where; "none" and "-" if nothing."""
 
 SCHEMA = {
     "type": "object",
     "properties": {
         "n": {"type": "integer", "minimum": 0, "maximum": 9},
-        "who": {"type": "string", "maxLength": 32},
+        "near_side": {"enum": ["-", "L", "C", "R"]},
+        "near_dist": {"enum": ["-", "near", "mid", "far"]},
+        "near_gun": {"enum": ["-", "rifle", "shotgun", "pistol", "smg", "sniper", "knife", "crowbar", "none"]},
         "t": {"enum": ["none", "shot", "aimed", "rush", "fire"]},
         "side": {"enum": ["-", "L", "C", "R"]},
         "ahead": {"enum": ["open", "wall", "fence", "railing", "door", "stairs", "ladder", "drop", "water",
                            "crate", "player"]},
-        "item": {"type": "string", "maxLength": 32},
-        "do": {"type": "string", "maxLength": 48},
+        "item": {"enum": ["none", "body", "gun", "ammo"]},
+        "item_side": {"enum": ["-", "L", "C", "R"]},
     },
-    "required": ["n", "who", "t", "side", "ahead", "item", "do"],
+    "required": ["n", "near_side", "near_dist", "near_gun", "t", "side", "ahead", "item", "item_side"],
 }
 THREAT_TEXT = {"shot": "SHOOTING AT YOU", "aimed": "AIMING AT YOU", "rush": "RUSHING YOU", "fire": "FIRE/EXPLOSION"}
 SIDE_TEXT = {"L": "left", "C": "front", "R": "right"}
@@ -151,7 +151,7 @@ class Scout:
                     {"type": "text", "text": "Now."},
                 ]},
             ],
-            "max_tokens": 70,
+            "max_tokens": 90,
             "temperature": 0.1,
             "response_format": {"type": "json_schema", "json_schema": {"name": "look", "schema": SCHEMA}},
         }
@@ -171,17 +171,19 @@ class Scout:
         if not c:
             return ""
         parts = []
-        if c.get("t", "none") != "none":
-            parts.append(f"{THREAT_TEXT.get(c['t'], c['t'])} from the {SIDE_TEXT.get(c.get('side'), '?')}")
+        if c.get("t", "none") != "none" and c.get("side") in SIDE_TEXT:
+            parts.append(f"{THREAT_TEXT.get(c['t'], c['t'])} from the {SIDE_TEXT[c['side']]}")
         n = int(c.get("n") or 0)
-        parts.append(f"{n} player{'s' if n != 1 else ''}" + (f", nearest {c['who']}" if n and c.get("who") else ""))
+        who = ""
+        if n and c.get("near_side") in SIDE_TEXT:
+            gun = c.get("near_gun")
+            who = (f", nearest {SIDE_TEXT[c['near_side']]} {c.get('near_dist', '')}"
+                   + (f" with a {gun}" if gun not in (None, "-", "none") else "")).rstrip()
+        parts.append(f"{n} player{'s' if n != 1 else ''}{who}")
         parts.append(f"ahead {c.get('ahead', '?')}")
-        if c.get("item"):
-            parts.append(f"item {c['item']}")
-        line = "; ".join(parts)
-        if c.get("do"):
-            line += f" -> {c['do']}"
-        return line
+        if c.get("item") not in (None, "none") and c.get("item_side") in SIDE_TEXT:
+            parts.append(f"{c['item']} on the floor {SIDE_TEXT[c['item_side']]}")
+        return "; ".join(parts)
 
     # deciding what counts ------------------------------------------------------------------
     def _confirmed(self, key: str):

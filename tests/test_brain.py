@@ -716,7 +716,8 @@ class ReloadTest(unittest.TestCase):
 
 class ScoutTest(unittest.TestCase):
     def look(self, t="none", side="-", ahead="open", n=0):
-        return {"n": n, "who": "", "t": t, "side": side, "ahead": ahead, "item": "", "do": ""}
+        return {"n": n, "near_side": "-", "near_dist": "-", "near_gun": "-", "t": t, "side": side, "ahead": ahead,
+                "item": "none", "item_side": "-"}
 
     def test_a_threat_two_looks_agree_on_starts_the_reflex_at_once(self):
         from gmod_agent.scout import Scout
