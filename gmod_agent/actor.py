@@ -1,7 +1,8 @@
 """The actor: a small local vision model that plays the body several times a second.
 
 Every look it gets the newest frame with a number on every person the world model tracks (a
-person keeps their number; B in front for a body on the floor), the planner's GOAL, the player's state (alive, health, being hurt,
+person keeps their number; B in front for a body on the floor) and the name of each one the eyes
+have been on (the game prints it under the crosshair), the planner's GOAL, the player's state (alive, health, being hurt,
 sounds, blocked legs) and its own last answers, and answers one fixed JSON: where to walk, where to
 look, whom to shoot, which key to press. The executor (executor.py) carries that out 30 times a
 second until the next answer. Everything that happens right now is the actor's call; the planner
@@ -46,6 +47,7 @@ SYSTEM = """You control one player in the video game Garry's Mod, game mode Trou
 The image is the player's screen right now. The crosshair is the exact centre of the image.
 Every person on the screen has a yellow box and a yellow number. A person keeps the same number.
 A number with B in front (B1) is a dead body lying on the floor, not a person.
+MARKED lists the numbers on the screen now, each with the name of that person. "name not read" means the eyes have not been on that person yet: look at that person (look = their number) and the game shows their name.
 You answer several times every second. Each answer is what the player does now.
 
 GOAL comes from your boss. It is the long-term plan: who is who, where to go, whom to keep in sight.
@@ -207,11 +209,19 @@ class Actor:
         s = IMAGE_W / frame.width
         d = ImageDraw.Draw(im)
         font = ImageFont.load_default(size=22)
-        for lab, _, (x1, y1, x2, y2) in marks:
+        for lab, e, (x1, y1, x2, y2) in marks:
             d.rectangle((x1 * s, y1 * s, x2 * s, y2 * s), outline=(255, 230, 0), width=2)
-            d.text((x1 * s + 2, max(0, y1 * s - 24)), lab, fill=(255, 230, 0), font=font, stroke_width=2,
-                   stroke_fill=(0, 0, 0))
+            d.text((x1 * s + 2, max(0, y1 * s - 24)), f"{lab} {e.name[:14]}".rstrip(), fill=(255, 230, 0), font=font,
+                   stroke_width=2, stroke_fill=(0, 0, 0))
         return im
+
+    @staticmethod
+    def _who(lab: str, e) -> str:
+        """One person of the MARKED line: the name the game showed under the crosshair, if the
+        eyes have been on them, and what the body noted about them ("shot at me")."""
+        what = (f"body on the floor ({e.name})" if e.name else "body on the floor") if lab[0] == "B" \
+            else e.name or "name not read"
+        return f"{lab} = {what}" + (f" ({'; '.join(e.notes[-2:])})" if e.notes else "")
 
     def _context(self, marks) -> str:
         g = self.game
@@ -221,7 +231,7 @@ class Actor:
         con = getattr(g, "conlog", None)
         if con is not None and con.role and con.round_state == 3:
             lines.append(f"ROLE: {con.role}")
-        lines.append(f"MARKED: {', '.join(m[0] for m in marks) or 'nobody'}")
+        lines.append(f"MARKED: {'; '.join(self._who(lab, e) for lab, e, _ in marks) or 'nobody'}")
         if self.history:
             lines.append("YOUR LAST ANSWERS: " + " | ".join(self.history))
         return "\n".join(lines)
@@ -272,7 +282,9 @@ class Actor:
                 self.looks += 1
                 self.last, self.last_t, self.image = a, time.monotonic(), im
                 self.history.append(f"go {a['go']}, look {a['look']}, shoot {a['shoot']}, key {a['key']}")
-                self.reports.append(f"{a['see']} (go {a['go']}, look {a['look']}, shoot {a['shoot']})")
+                who = {lab: f"{lab} ({e.name})" for lab, e, _ in marks if e.name}     # the planner thinks in names
+                self.reports.append(f"{a['see']} (go {who.get(a['go'], a['go'])}, look {who.get(a['look'], a['look'])}, "
+                                    f"shoot {who.get(a['shoot'], a['shoot'])})")
                 g.executor.apply(a, ids, frame, frame_t)
                 if self._log is not None:
                     self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), "context": ctx,

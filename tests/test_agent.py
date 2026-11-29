@@ -57,6 +57,18 @@ class ActorTest(unittest.TestCase):
         labels = [lab for lab, _, _ in g.actor._marks(frame, now + 3)]
         self.assertEqual((len(labels), len(set(labels))), (9, 9))
 
+    def test_marks_carry_the_names_the_eyes_have_read(self):
+        g = make_game()
+        now = time.monotonic()
+        self.people(g, {"p2": (200, 300, 300, 700), "p4": (600, 300, 700, 700), "p9": (900, 1100, 1300, 1250)}, now)
+        g.world.entities["p2"].name = "Bob"
+        g.world.note("p2", "shot at me")
+        marks = g.actor._marks(Image.new("RGB", (2560, 1440)), now)
+        self.assertIn("MARKED: 1 = Bob (shot at me); 2 = name not read; B3 = body on the floor", g.actor._context(marks))
+        plain = g.actor._image(Image.new("RGB", (2560, 1440)), [(lab, Entity("x", "player", None, now), box)
+                                                                for lab, _, box in marks])
+        self.assertNotEqual(g.actor._image(Image.new("RGB", (2560, 1440)), marks).tobytes(), plain.tobytes())
+
     def test_schema_offers_only_marks_on_the_screen(self):
         s = actor_mod.schema(["1", "B1"])["properties"]
         self.assertEqual(s["shoot"]["enum"], ["-", "1", "B1"])
