@@ -9,9 +9,9 @@ the world model or a world point) and this drives there, every brain tick (30 pe
   stray from it, after learning an obstacle, and every few seconds.
 - legs: pure pursuit of a point a little ahead on the route; the brain picks the keys relative
   to the view, so the legs keep the course whatever the eyes do.
-- eyes: the driver asks for them with its own low-priority look intent (toward the route, with
-  an occasional glance aside). Anything more important that wants the eyes (the model, a fight)
-  simply wins; the legs keep going.
+- eyes: the driver asks for them with its own low-priority look intent (toward the route).
+  Anything more important that wants the eyes (the model, a fight) simply wins; the legs keep
+  going. Looking around is the model's to do.
 - actions: doors get a short "use" intent (look at the door, E) when we reach them and stop
   moving; jumps and crouch-jumps go off at the edge facing the landing; ladders are climbed
   looking up or down; water is swum with jump held.
@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import logging
 import math
-import random
 
 from .brain import Out, P, T
 
@@ -73,8 +72,6 @@ class RouteDriver:
         self.door_tries: dict = {}
         self.door_intent = None
         self.eyes = None
-        self.glance = (0.0, 0.0)
-        self.next_glance = 0.0
         self.travelled = 0.0
         self.last_feet = None
         self.started = None
@@ -270,16 +267,11 @@ class RouteDriver:
         if act == "ladder":
             return self._ladder(brain, ctx, feet, wp)
 
-        # the eyes (if nobody more important has them): toward the route, a glance aside now and then
-        look_yaw = move_yaw
-        if self.glance[1] > now:
-            look_yaw = wrap(move_yaw + self.glance[0])
-        elif now >= self.next_glance and act == "walk" and dist2(feet, self.goal) > 300:
-            self.glance = (random.choice((-1.0, 1.0)) * random.uniform(30.0, 50.0), now + random.uniform(0.5, 0.8))
-            self.next_glance = now + random.uniform(2.5, 4.5)
+        # the eyes (if nobody more important has them): along the route, a little below level,
+        # where the people and the bodies of the place ahead are
         far = 200.0
-        self._look(brain, (feet[0] + math.cos(math.radians(look_yaw)) * far,
-                           feet[1] + math.sin(math.radians(look_yaw)) * far, feet[2] - 6))
+        self._look(brain, (feet[0] + math.cos(math.radians(move_yaw)) * far,
+                           feet[1] + math.sin(math.radians(move_yaw)) * far, feet[2] + 40))
 
         # the legs: the keys only walk 8 directions relative to the view; the brain alternates
         # the two nearest to move_yaw. Both must be safe, else only the safe one is used.
