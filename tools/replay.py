@@ -69,7 +69,7 @@ def looks(run: Path) -> list[dict]:
 def actor(args) -> None:
     todo = [x for x in looks(args.run) if args.where in x["context"]][::args.every] * args.reps
     a = A.Actor(None, "auto")
-    a.url = f"http://127.0.0.1:{PORT}/v1/chat/completions"
+    a.url = f"http://127.0.0.1:{args.port}/v1/chat/completions"
     a.flags = shlex.split(args.flags)
     if not a._ensure_server():
         sys.exit("the model server did not start")
@@ -139,6 +139,8 @@ if __name__ == "__main__":
     a.add_argument("run", type=Path)
     a.add_argument("--system", type=Path, help="a prompt to try instead of the actor's")
     a.add_argument("--flags", default="", help="more llama.cpp flags for the server it starts, e.g. \"-np 2\"")
+    a.add_argument("--port", type=int, default=PORT, help="the model server's port: its own by default; 9932 borrows "
+                                                        "the running daemon's")
     a.add_argument("--where", default="", help="only looks whose text contains this, e.g. \"YOU ARE BEING HURT\" or \"MARKED: 1\"")
     a.add_argument("--every", type=int, default=1, help="every Nth look")
     a.add_argument("--reps", type=int, default=1, help="ask about each look this often")
