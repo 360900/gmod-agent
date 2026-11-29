@@ -22,7 +22,7 @@ import math
 import threading
 import time
 
-from .brain import Out, P, T, controller, fire_guard
+from .brain import Out, P, T, controller, fire_guard, keys_for
 
 log = logging.getLogger(__name__)
 
@@ -268,8 +268,8 @@ class Unstick:
         pose = ctx.pose
         g = ctx.game
         if "dirs" not in st:
-            st.update(dirs=self._directions(g, pose, ctx, float(it.args.get("push", 0.0))), k=0, phase="turn", t=ctx.now,
-                      start=pose.feet if pose is not None else None)
+            st.update(dirs=self._directions(g, pose, ctx, float(it.args.get("push", 0.0))), k=0, t=ctx.now,
+                      jumped=False, start=pose.feet if pose is not None else None, still=None)
         start = st["start"]
         if pose is not None and start is not None and (
                 pose.feet[2] - start[2] > 14 or math.dist(pose.feet[:2], start[:2]) > 48):
@@ -280,18 +280,15 @@ class Unstick:
             brain.finish(it, "failed: still stuck after jumping every way")
             g.events.add("instinct", "stuck and couldn't jump out: pick another way, or use a ladder or a prop")
             return Out()
-        rel = st["dirs"][st["k"]]           # degrees right of the view at the start of this try
-        if st["phase"] == "turn":
-            st.update(phase="face", t=ctx.now, aim=g.yaw_total + rel)
-        err = wrap(st["aim"] - g.yaw_total)
-        if st["phase"] == "face":
-            if abs(err) > 8 and ctx.now - st["t"] < 0.6:
-                return Out(turn=(max(-25.0, min(25.0, err)), 0.0), keys=())
-            st.update(phase="jump", t=ctx.now)
-            return Out(keys=("w",), jump="crouch")
-        if ctx.now - st["t"] < 0.9:          # in the air, still pushing forward
-            return Out(keys=("w",))
-        st.update(k=st["k"] + 1, phase="turn")
+        # no turning: like a player, jump with the keys that move that way (W, A, D, S and pairs),
+        # whatever the view does meanwhile
+        keys = keys_for(st["dirs"][st["k"]])
+        if not st["jumped"]:
+            st.update(jumped=True, t=ctx.now)
+            return Out(keys=keys, jump="crouch")
+        if ctx.now - st["t"] < 0.9:          # in the air, still pushing that way
+            return Out(keys=keys)
+        st.update(k=st["k"] + 1, jumped=False)
         return Out(keys=())
 
     @staticmethod

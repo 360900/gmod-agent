@@ -303,7 +303,7 @@ class Body:
             return
         if legs.kind == "keys":
             brain.finish(legs, "failed: walking but not moving (stuck)")   # raw keys don't replan
-        brain.add("unstick", T.LEGS | T.HANDS | T.GAZE, P.SURVIVAL - 1, "body", args={"push": brain.pushing_rel},
+        brain.add("unstick", T.LEGS | T.HANDS, P.SURVIVAL - 1, "body", args={"push": brain.pushing_rel},
                   why=f"pushing but not moving ({legs.kind} #{legs.id})", ttl=5.0)
         self.game.events.add("instinct", "pushing but not moving: getting out")
 
