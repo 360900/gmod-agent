@@ -60,6 +60,10 @@ def read_hud(frame) -> Hud:
 
     hp_frac = bar(HEALTH_ROW, (200, 50, 50), (100, 25, 25))
     ammo = bar(AMMO_ROW, (205, 155, 0), (20, 20, 5))
+    if ammo == 0.0:      # an empty clip still prints its count; no digits: no bar (melee), a dark scene behind
+        digits = strip[sh - AMMO_ROW - 8: sh - AMMO_ROW + 12, BAR_X0:BAR_X1]
+        if (digits > 200).all(axis=-1).sum() < 60:
+            ammo = None
     role = None
     patch = strip[sh - ROLE_ROW - 3: sh - ROLE_ROW + 3, ROLE_X0:ROLE_X1].reshape(-1, 3).mean(0)
     best = min(ROLE_COLORS, key=lambda k: np.abs(patch - ROLE_COLORS[k]).sum())

@@ -498,7 +498,7 @@ class Game:
         h = body.hud
         if h.hp is None:
             return "alive, health not visible (a scope or a menu covers the HUD)"
-        return f"alive, health {h.hp}" + (f", clip {h.ammo:.0%}" if h.ammo is not None else "")
+        return f"alive, health {h.hp}" + ("" if h.ammo is None else f", clip {h.ammo:.0%}" if h.ammo else ", gun clip empty")
 
     def hurt_text(self) -> str:
         """Being hurt, or not: said either way while the health bar can be read (a small model

@@ -179,10 +179,10 @@ def run_brain(g, seconds=0.2):
         time.sleep(1 / 60)
 
 
-def vanilla_hud(role_rgb, hp, clip):
+def vanilla_hud(role_rgb, hp, clip, scene=(70, 80, 90)):
     """Draw the parts of the vanilla TTT HUD that body.read_hud samples (cl_hud.lua layout)."""
     from PIL import ImageDraw
-    img = Image.new("RGB", (2560, 1440), (70, 80, 90))
+    img = Image.new("RGB", (2560, 1440), scene)
     d = ImageDraw.Draw(img)
     H = 1440
     d.rectangle((10, H - 133, 180, H - 101), fill=role_rgb)
@@ -192,6 +192,7 @@ def vanilla_hud(role_rgb, hp, clip):
         d.rectangle((20, H - 55, 250, H - 30), fill=(20, 20, 5))
         if clip > 0:
             d.rectangle((20, H - 55, 20 + round(230 * clip) - 1, H - 30), fill=(205, 155, 0))
+        d.rectangle((205, H - 50, 240, H - 36), fill=(255, 255, 255))      # its count, "0 + 40"
     return img
 
 
@@ -235,6 +236,8 @@ class BodyTest(unittest.TestCase):
         self.assertEqual((h.role, h.hp, h.ammo), ("innocent", 100, 0.0))
         h = read_hud(vanilla_hud((25, 25, 200), 7, None))
         self.assertEqual((h.role, h.hp, h.ammo), ("detective", 7, None))
+        h = read_hud(vanilla_hud((25, 200, 25), 100, None, scene=(12, 12, 8)))    # a crowbar in a dark room
+        self.assertEqual((h.hp, h.ammo), (100, None))
         grey = vanilla_hud((25, 200, 25), 100, 0.4)
         grey.paste(Image.new("RGB", (1800, 1000), (90, 90, 90)), (380, 100))
         g2 = grey.copy()
