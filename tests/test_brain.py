@@ -615,6 +615,10 @@ class MouseFreeTest(unittest.TestCase):
         g.turn(3.0, 0.0)                                         # a turn the game recenters...
         f._on_cursor(2300.0, 720.0)                              # ...but the cursor got 80% to the edge
         self.assertLess(g.turn_rate, rate)
+        cut = g.turn_rate
+        for x in (2400.0, 2500.0, 2559.0):                       # the same overshoot, reported again
+            f._on_cursor(x, 720.0)
+        self.assertEqual(g.turn_rate, cut)                       # one cut, not one per report
         y, _ = g.turn(45.0, 0.0, 26)                             # capped: the rest comes next ticks
         self.assertLess(y, 45.0)
         self.assertGreater(y, 0.0)

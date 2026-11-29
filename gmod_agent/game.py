@@ -100,7 +100,7 @@ class EventLog:
             return [e for e in self.items if e.id > after_id], self.next_id - 1
 
 
-TURN_RATE_MIN, TURN_RATE_MAX = 6.0, 200.0   # mouse counts per ms (227 counts/deg: 26 to 880 deg/s)
+TURN_RATE_MIN, TURN_RATE_MAX = 15.0, 200.0   # mouse counts per ms (227 counts/deg: 66 to 880 deg/s)
 MODEL_ACTIVE_S = 30.0
 
 
@@ -476,8 +476,8 @@ class Game:
         # never faster than the game recenters the cursor: a turn that throws it to the screen
         # edge within one frame gets cut short there (and drags it toward hot corners). What's
         # cut now is turned on the next ticks: every turn is chasing an error, not a distance.
-        if now - self._overshoot_t > 3.0:
-            self.turn_rate = min(TURN_RATE_MAX, self.turn_rate * 1.01)
+        if now - self._overshoot_t > 3.0:     # no overshoot lately: 5% faster per second of turning
+            self.turn_rate = min(TURN_RATE_MAX, self.turn_rate * 1.05 ** min(0.1, now - self.last_turn_t))
         counts = max(abs(yaw) / self.input.yaw_per_count, abs(pitch) / self.input.pitch_per_count)
         budget_ms = ms if ms > 0 else 1000 / 30 * 0.8
         budget = self.turn_rate * budget_ms
@@ -506,8 +506,10 @@ class Game:
 
     def _on_drift(self, frac: float) -> None:
         """The cursor got `frac` of the way from the window's middle to its edge."""
-        if frac > 0.4 and time.monotonic() - self.last_turn_t < 0.3:
-            self._overshoot_t = time.monotonic()
+        now = time.monotonic()
+        # one cut per overshoot (it comes as a burst of cursor reports), not one per report
+        if frac > 0.4 and now - self.last_turn_t < 0.3 and now - self._overshoot_t > 0.3:
+            self._overshoot_t = now
             new = max(TURN_RATE_MIN, self.turn_rate * 0.7)
             if new < self.turn_rate - 1:
                 log.info("turning slower (%.0f counts/ms): the game recenters the cursor only every frame", new)
