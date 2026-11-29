@@ -57,6 +57,10 @@ class FocusGuard:
         # screen (the desktop overview): our turns would move the cursor, into a hot corner
         self.cursor: tuple[float, float] | None = None
         self.cursor_t = 0.0
+        self.off_since: float | None = None   # the cursor has been away from the middle since
+        self.free_until = 0.0                 # we had to rescue the cursor: the mouse is free
+        self.rescue = None                    # fn(): put the cursor back in the middle of the game
+        self.mouse_used = None                # fn() -> seconds since we last moved the mouse
         self.effects: set[str] = set()    # KWin effects active now
 
     # state --------------------------------------------------------------------------
@@ -185,7 +189,7 @@ class FocusGuard:
                 self._set(cls, caption)
             elif method == "Cursor":
                 x, y = params.unpack()
-                self.cursor, self.cursor_t = (float(x), float(y)), time.monotonic()
+                self._on_cursor(float(x), float(y))
             invocation.return_value(None)
 
         self._bus.register_object(OBJ_PATH, node.interfaces[0], on_call, None, None)
@@ -208,9 +212,13 @@ function onMoved() {{ report(tracked); }}
 let cursorT = 0;
 workspace.cursorPosChanged.connect(function () {{
     const now = Date.now();
-    if (now - cursorT < 40) return;
-    cursorT = now;
     const p = workspace.cursorPos;
+    const d = workspace.virtualScreenGeometry;
+    const m = 0.1 * Math.min(d.width, d.height);
+    const edge = p.x < d.x + m || p.y < d.y + m || p.x > d.x + d.width - m || p.y > d.y + d.height - m;
+    // near a screen edge (hot corners): every move, at once; elsewhere a few times a second
+    if (!edge && now - cursorT < 30) return;
+    cursorT = now;
     callDBus("{me}", "{OBJ_PATH}", "{IFACE}", "Cursor", p.x, p.y);
 }});
 workspace.windowActivated.connect(onActivated);
@@ -289,16 +297,47 @@ onActivated(workspace.activeWindow);
 
         threading.Thread(target=poll, daemon=True, name="focus-x11").start()
 
-    def cursor_free(self, within: float = 1.0) -> bool:
-        """The desktop cursor moved lately away from the middle of the game window: the game
-        isn't holding the mouse, so turning would drag the cursor around the desktop."""
-        if self.cursor is None or time.monotonic() - self.cursor_t > within:
-            return False
+    def _centered(self, x: float, y: float) -> bool:
         if not self.window_rect:
-            return True
+            return False
         wx, wy, ww, wh = self.window_rect
-        cx, cy = self.cursor
-        return abs(cx - (wx + ww / 2)) > 0.12 * ww or abs(cy - (wy + wh / 2)) > 0.12 * wh
+        return abs(x - (wx + ww / 2)) <= 0.12 * ww and abs(y - (wy + wh / 2)) <= 0.12 * wh
+
+    def _near_edge(self, x: float, y: float) -> bool:
+        rect = self.desktop_rect or self.window_rect
+        if not rect:
+            return False
+        dx, dy, dw, dh = rect
+        m = 0.1 * min(dw, dh)
+        return x < dx + m or y < dy + m or x > dx + dw - m or y > dy + dh - m
+
+    def _on_cursor(self, x: float, y: float) -> None:
+        now = time.monotonic()
+        self.cursor, self.cursor_t = (x, y), now
+        if self._centered(x, y):
+            self.off_since = None
+        elif self.off_since is None:
+            self.off_since = now
+        # our turns dragged the cursor toward a screen edge (a hot corner opens the overview):
+        # put it back at once, and treat the mouse as free for a while
+        used = self.mouse_used() if self.mouse_used is not None else 1e9
+        if self._near_edge(x, y) and used < 0.7 and self.focused and self.rescue is not None:
+            self.free_until = now + 2.0
+            log.info("cursor dragged to (%.0f, %.0f) near a screen edge: put back in the middle, not turning for 2 s", x, y)
+            try:
+                self.rescue()
+            except Exception:
+                log.exception("cursor rescue")
+
+    def cursor_free(self) -> bool:
+        """The game isn't holding the mouse (a menu, the round report, the desktop): turning
+        would drag the desktop cursor. Seen as the cursor staying away from the middle of the
+        game window (a game that recenters it brings it straight back), or our having had to
+        rescue it from a screen edge."""
+        now = time.monotonic()
+        if now < self.free_until:
+            return True
+        return self.off_since is not None and now - self.off_since > 0.15 and now - self.cursor_t < 3.0
 
     def to_desktop(self, fx: float, fy: float) -> tuple[float, float]:
         """Fraction (0..1) of the game window -> fraction of the desktop, for the absolute pointer."""

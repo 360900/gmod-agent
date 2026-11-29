@@ -142,6 +142,7 @@ class Game:
         self.turn_log: deque = deque(maxlen=400)   # (time, yaw, pitch) of every turn, for the tracker
         self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
         self._mouse_was_free = False
+        self.last_turn_t = 0.0
         from .brain import Brain
         from .commands import Commands
         from .evidence import Evidence
@@ -187,6 +188,9 @@ class Game:
         self.capture = WindowCapture(self.cfg.window_class) if IS_WINDOWS else WindowCapture()
         self.capture.start()
         self.input = VirtualInput(self.yaw_per_count, self.pitch_per_count, layout=self.cfg.keyboard_layout)
+        # turning must never drag the desktop cursor into a hot corner (see FocusGuard._on_cursor)
+        self.focus.rescue = lambda: self.input.point(*self.focus.to_desktop(0.5, 0.5))
+        self.focus.mouse_used = lambda: time.monotonic() - self.last_turn_t
         if self.cfg.listen or self.cfg.speak:
             self.links = audio_io.LinkKeeper(self.cfg.audio_app)
             if self.cfg.listen:
@@ -467,6 +471,7 @@ class Game:
         menu, the desktop overview): the turn would drag the desktop cursor, into hot corners."""
         if self.mouse_free():
             return 0.0, 0.0
+        self.last_turn_t = time.monotonic()
         y, p = self.input.turn(yaw, pitch, ms / 1000)
         self.turned_since[0] += y
         self.turned_since[1] += p

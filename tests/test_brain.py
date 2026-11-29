@@ -589,17 +589,32 @@ class MouseFreeTest(unittest.TestCase):
         f.window_rect = (0.0, 0.0, 2560.0, 1440.0)
         return f
 
-    def test_cursor_free_only_when_it_moved_off_the_middle_lately(self):
-        import time as _t
-
+    def test_cursor_free_only_when_it_stays_off_the_middle(self):
         f = self.guard()
         self.assertFalse(f.cursor_free())                       # never reported: the game holds it
-        f.cursor, f.cursor_t = (1280.0, 720.0), _t.monotonic()
+        f._on_cursor(1280.0, 720.0)
         self.assertFalse(f.cursor_free())                       # parked in the middle: held
-        f.cursor = (300.0, 200.0)
-        self.assertTrue(f.cursor_free())                        # dragged off: a menu or the desktop
+        f._on_cursor(1500.0, 600.0)
+        self.assertFalse(f.cursor_free())                       # a turn the game recenters: held
+        f._on_cursor(1280.0, 720.0)
+        f._on_cursor(900.0, 500.0)
+        f.off_since -= 0.3
+        self.assertTrue(f.cursor_free())                        # stayed off: a menu freed it
         f.cursor_t -= 5
-        self.assertFalse(f.cursor_free())                       # quiet since: held again
+        self.assertFalse(f.cursor_free())                       # quiet for long: held again
+
+    def test_cursor_dragged_to_an_edge_is_put_back_at_once(self):
+        f = self.guard()
+        f.desktop_rect = (0.0, 0.0, 2560.0, 1440.0)
+        rescued = []
+        f.rescue = lambda: rescued.append(True)
+        f.mouse_used = lambda: 0.1                              # we were turning
+        f._on_cursor(40.0, 30.0)                                # heading into the top-left corner
+        self.assertEqual(rescued, [True])
+        self.assertTrue(f.cursor_free())                        # and no more turning for now
+        f.mouse_used = lambda: 30.0                             # the user's own mouse: left alone
+        f._on_cursor(10.0, 10.0)
+        self.assertEqual(rescued, [True])
 
     def test_overview_takes_the_input(self):
         f = self.guard()
@@ -610,8 +625,6 @@ class MouseFreeTest(unittest.TestCase):
         self.assertTrue(f.focused)
 
     def test_no_turning_while_the_mouse_is_free(self):
-        import time as _t
-
         from test_core import make_game
 
         g = make_game()
@@ -619,7 +632,8 @@ class MouseFreeTest(unittest.TestCase):
         g.focus = f
         moved = []
         g.input.turn = lambda y, p, d: moved.append((y, p)) or (y, p)
-        f.cursor, f.cursor_t = (100.0, 100.0), _t.monotonic()
+        f._on_cursor(1000.0, 500.0)
+        f.off_since -= 0.3
         self.assertEqual(g.turn(10.0, 0.0), (0.0, 0.0))
         self.assertEqual(moved, [])
         f.cursor_t -= 5
