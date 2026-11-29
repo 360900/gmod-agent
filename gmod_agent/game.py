@@ -98,6 +98,7 @@ class EventLog:
 
 TURN_RATE_MIN, TURN_RATE_MAX = 15.0, 200.0   # mouse counts per ms (227 counts/deg: 66 to 880 deg/s)
 NOTE_S = 2.0                                 # how long a hit, a sound or a blocked step stays news
+NEWS_S = 10.0                                # and what was said or announced
 
 
 class InputBlocked(RuntimeError):
@@ -521,6 +522,19 @@ class Game:
         for e in items:
             seen[e.data["label"]] = audio.bearing_text(e.data.get("bearing", 0.0))
         return "HEARD: " + "; ".join(f"{k} {v} (or behind)" for k, v in list(seen.items())[-3:])
+
+    def news_text(self) -> str:
+        """What players said (voice with who, chat) and what the game announced in the last
+        seconds, oldest first: the actor judges what happens right now by it too."""
+        now = time.monotonic()
+        lines = []
+        for e in self.events.since(self.events.next_id - 80):
+            if now - e.t > NEWS_S or e.kind not in ("heard", "chat", "game", "status"):
+                continue
+            who = " or ".join((e.data.get("speakers") or ["someone"])[:2]) + " said" if e.kind == "heard" \
+                else "chat" if e.kind == "chat" else "the game"
+            lines.append(f"{now - e.t:.0f} seconds ago, {who}: {e.text[:110]}")
+        return "NEWS, oldest first:\n" + "\n".join(lines[-4:]) if lines else ""
 
     def blocked_text(self) -> str:
         if self.blocked is None or time.monotonic() - self.blocked[0] > NOTE_S:

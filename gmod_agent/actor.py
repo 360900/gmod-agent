@@ -2,11 +2,11 @@
 
 Every look it gets the newest frame with a number on every person the world model tracks (a
 person keeps their number; B in front for a body on the floor) and the name of each one the eyes
-have been on (the game prints it under the crosshair), the planner's GOAL, the player's state (alive, health, being hurt,
-sounds, blocked legs) and its own last answers, and answers one fixed JSON: where to walk, where to
-look, whom to shoot, which key to press. The executor (executor.py) carries that out 30 times a
-second until the next answer. Everything that happens right now is the actor's call; the planner
-only sets the long-term GOAL.
+have been on (the game prints it under the crosshair), the planner's GOAL, the player's state
+(alive, health, being hurt, sounds, blocked legs), what was just said and announced, and its own
+last answers, and answers one fixed JSON: where to walk, where to look, whom to shoot, which key to
+press. The executor (executor.py) carries that out 30 times a second until the next answer.
+Everything that happens right now is the actor's call; the planner only sets the long-term GOAL.
 
 The model runs in an OpenAI-compatible server: with `--actor auto` (the default) the daemon starts
 llama.cpp itself when it is installed.
@@ -54,6 +54,7 @@ GOAL comes from your boss. It is the long-term plan: who is who, where to go, wh
 What happens on the screen right now (a fight, a kill, someone shooting, someone hurt) is YOUR job. Decide it yourself at once. Never wait for the GOAL to change.
 When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, walk and turn to find it.
 STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
+NEWS is what other players said in voice or chat and what the game announced in the last seconds.
 
 Fill every field:
 see: what is happening right now. At most 6 words.
@@ -232,6 +233,8 @@ class Actor:
         if con is not None and con.role and con.round_state == 3:
             lines.append(f"ROLE: {con.role}")
         lines.append(f"MARKED: {'; '.join(self._who(lab, e) for lab, e, _ in marks) or 'nobody'}")
+        if news := g.news_text():
+            lines.append(news)
         if self.history:
             lines.append("YOUR LAST ANSWERS: " + " | ".join(self.history))
         return "\n".join(lines)

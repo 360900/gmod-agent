@@ -91,6 +91,18 @@ class ActorTest(unittest.TestCase):
         self.assertIn("BLOCKED: walking but not moving", ctx)
         self.assertIn("MARKED: 1", ctx)
 
+    def test_context_carries_what_was_just_said_and_announced(self):
+        g = make_game()
+        g.events.add("chat", "Dan: old news")
+        g.events.items[-1].t -= 30
+        g.events.add("game", "Ann found the body of Carl. They were Innocent.")
+        g.events.add("heard", "he pulled a knife on me", speakers=["Bob"])
+        g.events.add("sound", "footsteps", label="footsteps")
+        ctx = g.actor._context([])
+        self.assertIn("NEWS, oldest first:\n0 seconds ago, the game: Ann found the body of Carl. They were Innocent.\n"
+                      "0 seconds ago, Bob said: he pulled a knife on me", ctx)
+        self.assertNotIn("old news", ctx)
+
     def test_a_goal_the_planner_stopped_renewing_is_dropped(self):
         g = make_game()
         g.actor.set_goal("Shoot Bob.")
