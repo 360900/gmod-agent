@@ -1151,7 +1151,8 @@ class WalkingTest(unittest.TestCase):
         g.body._last_gunshot = (time.monotonic(), 40.0)
         g.body._on_hit()                         # right after a gunshot: someone shooting at us
         run_brain(g, 0.05)
-        self.assertNotIn(w, g.input.held)        # stands still to aim
+        self.assertNotIn(w, g.input.held)        # no walking on into the line of fire...
+        self.assertIn(g.input.code("a"), g.input.held)   # ...a sidestep away from it (shots from the right)
         self.assertTrue(g.body.under_fire())
 
     def test_pilot_shoots_only_with_permission_or_in_self_defense(self):

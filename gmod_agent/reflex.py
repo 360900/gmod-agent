@@ -72,12 +72,16 @@ class Reflexes:
         try:
             # shot at from somewhere: get out of the line of fire at once, while the eyes look
             # (standing still to look first made us a target for seconds)
-            if kind == "shot" and g.interact is not None:
+            if kind == "shot":
                 try:
+                    if g.interact is None:
+                        raise ValueError("no map")
                     msg, _ = g.interact.cover(owner="reflex")
                     g.events.add("instinct", f"shot at from {bearing_text(bearing)}: {msg}")
-                except Exception as exc:     # no map yet, or no cover around
+                except Exception as exc:     # no map yet, or no cover around: sidestep the line of fire
                     log.debug("reflex cover: %s", exc)
+                    brain.add("keys", T.LEGS, P.COMBAT, "reflex", args={"keys": ["a" if bearing > 0 else "d"],
+                              "timed": True}, ttl=0.6, why="sidestep the line of fire")
             sus = self.suspects
             if kind == "shot" and sus is not None and time.monotonic() - sus[0] < SUSPECT_S:
                 if self._pick(bearing, sus[1], bearing_text(bearing)):
