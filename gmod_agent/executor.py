@@ -8,7 +8,8 @@ and drops, a trigger that fires only while that very person is under the crossha
 - look at a person: the gaze locks onto that person's tracked box and follows it.
 - look at a spot: the spot becomes a world point (the map) or a fixed direction, so it holds while
   we move or get pushed.
-- turn left / right / behind / up / down: one smooth turn.
+- turn left / right / behind / up / down: one smooth turn, measured from the view of the frame
+  the answer was decided on (answers are late: two that saw the same view mean one turn).
 - go to a person or spot: a route on the map (navigator.py), else straight toward it.
 - go forward / back / left / right: those keys until the next answer (with a short lifetime, so
   the legs stop if the actor stops answering).
@@ -149,8 +150,11 @@ class Executor:
         if look == "keep":
             return
         if look in TURNS:
-            it = brain.add("look", T.GAZE, P.MODEL, OWNER, {"rel": TURNS[look], "label": look}, {"once": True},
-                           ttl=2, why=f"turn {look}")
+            # from the view of the frame it saw: answers decided on the same view ask for one turn, not one each
+            _, pitch, _, yaw_total = self._frame_view(frame, frame_t)
+            dyaw, dpitch = TURNS[look]
+            target = {"abs": (yaw_total + dyaw, max(-89.0, min(89.0, pitch + dpitch))), "label": look}
+            it = brain.add("look", T.GAZE, P.MODEL, OWNER, target, {"once": True}, ttl=2, why=f"turn {look}")
             self.gaze = (("turn", look), it)
             return
         if look in ids:

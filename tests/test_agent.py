@@ -11,6 +11,7 @@ from test_core import make_game, run_brain
 
 from gmod_agent import actor as actor_mod
 from gmod_agent import executor as executor_mod
+from gmod_agent import game as game_mod
 from gmod_agent import planner as planner_mod
 from gmod_agent.brain import T
 
@@ -71,11 +72,12 @@ class ActorTest(unittest.TestCase):
 class ExecutorTest(World):
     def setUp(self):
         super().setUp()
-        self._exec_time = executor_mod.time
-        executor_mod.time = types.SimpleNamespace(monotonic=self.clock.monotonic, sleep=self.clock.sleep)
+        self._times = executor_mod.time, game_mod.time
+        executor_mod.time = game_mod.time = types.SimpleNamespace(monotonic=self.clock.monotonic,
+                                                                  sleep=self.clock.sleep, time=time.time)
 
     def tearDown(self):
-        executor_mod.time = self._exec_time
+        executor_mod.time, game_mod.time = self._times
         super().tearDown()
 
     def frame(self):
@@ -148,6 +150,19 @@ class ExecutorTest(World):
         self.assertTrue(self.held(g, "ctrl"))
         self.step(g, 1.0)
         self.assertFalse(self.held(g, "ctrl"))         # crouching lasts while answers ask for it
+
+    def test_answers_decided_on_the_same_view_turn_once(self):
+        g = self.game()
+        seen = self.clock.t
+        self.apply(g, answer(look="left"))
+        self.clock.t += 0.001
+        self.step(g, 0.35)
+        g.executor.apply(answer(look="left"), {}, self.frame(), seen)   # a late answer that saw the old view
+        self.step(g, 1.0)
+        self.assertAlmostEqual(sum(t[0] for t in g.input.turns), -90, delta=2)
+        self.apply(g, answer(look="left"))                               # one that saw the new view turns on
+        self.step(g, 1.0)
+        self.assertAlmostEqual(sum(t[0] for t in g.input.turns), -180, delta=2)
 
     def test_a_click_only_goes_to_a_menu(self):
         g = self.game()
