@@ -129,6 +129,7 @@ class Game:
         from .actor import Actor
         from .brain import Brain
         from .executor import Executor
+        from .ways import Ways
         from .planner import Planner
         from .reflex import Reflexes
         from .worldmodel import WorldModel
@@ -136,6 +137,7 @@ class Game:
         self.world = WorldModel(self)     # who and what is where (worldmodel.py)
         self.brain = Brain(self)          # the only way to the view, legs, stance, trigger, hands
         self.executor = Executor(self)    # the actor's answers as the body's action
+        self.ways = Ways(self)            # where the legs can walk from here (ways.py)
         self.actor = Actor(self, cfg.actor, cfg.actor_model)
         self.planner = Planner(self, cfg.planner_model, api_key=cfg.planner_api_key)
         self.reflexes = Reflexes(self)
@@ -338,6 +340,7 @@ class Game:
         """Preparing, started or over: the GOAL and the notes on players were for the state before."""
         self.planner.reset()
         self.world.forget_notes()
+        self.ways.reset()
 
     def on_round_boundary(self) -> None:
         """Called when a round ends (console.log, or the HUD without it)."""

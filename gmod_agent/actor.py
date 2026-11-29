@@ -56,11 +56,12 @@ Every person on the screen has a yellow box and a yellow number. A person keeps 
 A marked person who lies on the floor and does not move is a dead body.
 MARKED lists the numbers on the screen now, each with the name of that person. "name not read" means the eyes have not been on that person for a while: look at that person (look = their number) and the game shows their name.
 REMEMBERED lists people who are not on the screen now: the number they keep, how long ago they were seen and where that was from here. "go" with such a number walks to where they were last seen. "look" with it turns the eyes there.
+WAYS lists where the legs can walk from here: the rooms and halls next to this place. Each has a letter (drawn in a circle on the image when that way is in sight), its direction, how far it is, and "new" when the player has not been there in this round. "go" with the letter walks there, around things and through doors.
 You answer several times every second. Each answer is what the player does now.
 
 GOAL comes from your boss. It is the long-term plan: who is who, where to go, whom to keep in sight.
 What happens on the screen right now (a fight, a kill, someone shooting, someone hurt) is YOUR job. Decide it yourself at once. Never wait for the GOAL to change.
-When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, find it: walk on (go = forward or point) and turn the eyes (look = left, right, behind or point). Standing still and looking the same way finds nothing.
+When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, find it: walk a way (go = a letter of WAYS, a "new" one first) and turn the eyes (look = left, right, behind or point). Standing still and looking the same way finds nothing.
 STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
 BLOCKED means the legs did not get where you sent them, and why. When the text says BLOCKED, go another way: another direction, a spot ("point") beside the thing in the way, or jump over it.
 NEWS is what other players said in voice or chat and what the game announced in the last seconds.
@@ -71,6 +72,7 @@ see: what is happening right now. At most 6 words.
 go: where the legs walk.
   stay = stand still. forward, back, left, right = walk that way.
   a number = walk to the person with that number.
+  a letter = walk that way of WAYS.
   point = walk to the spot in "point".
 look: where the eyes and the gun point.
   keep = keep looking the same way.
@@ -97,12 +99,12 @@ KEYS = ["-", "jump", "crouch", "use", "reload", "zoom", "slot1", "slot2", "slot3
         "drop", "click"]
 
 
-def schema(labels: list[str], away: list[str] = ()) -> dict:
+def schema(labels: list[str], away: list[str] = (), ways: list[str] = ()) -> dict:
     """The answer's form: the people on the screen (`labels`) can be walked to, looked at and shot;
-    the remembered ones (`away`) walked to and looked toward."""
+    the remembered ones (`away`) walked to and looked toward; the `ways` walked."""
     return {"type": "object", "properties": {
         "see": {"type": "string", "maxLength": 40},
-        "go": {"enum": GOS + labels + list(away)},
+        "go": {"enum": GOS + labels + list(away) + list(ways)},
         "look": {"enum": LOOKS + labels + list(away)},
         "point": {"type": "string", "pattern": "^(-|[0-9]{1,4},[0-9]{1,4})$"},
         "shoot": {"enum": ["-"] + labels},
@@ -219,14 +221,15 @@ class Actor:
             old.unlink(missing_ok=True)
         self._log = open(d / f"{run}.jsonl", "a")
 
-    def _record(self, jpeg: bytes, ctx: str, a: dict, ids: dict, seen: list[str]) -> None:
+    def _record(self, jpeg: bytes, ctx: str, a: dict, ids: dict, seen: list[str], ways: list[str] = ()) -> None:
         name = f"{self.looks:06d}.jpg"
         (self._frames / name).write_bytes(jpeg)
         (self._frames / f"{self.looks - FRAMES_KEPT:06d}.jpg").unlink(missing_ok=True)
         if a["shoot"] != "-":     # what it saw whenever it wants someone shot: the proof, or the mistake
             (self._shots / f"{time.time():.2f}.jpg").write_bytes(jpeg)
         self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), **self.timings, "frame": name,
-                                    "context": ctx, "answer": a, "ids": ids, "seen": seen, "pose": self.game.pose_tuple()}) + "\n")
+                                    "context": ctx, "answer": a, "ids": ids, "seen": seen, "ways": list(ways),
+                                    "pose": self.game.pose_tuple()}) + "\n")
         self._log.flush()
 
     # one look ----------------------------------------------------------------------------
@@ -253,11 +256,16 @@ class Actor:
             marks.append((n, str(n), e, e.box))
         return [m[1:] for m in sorted(marks, key=lambda m: m[0])]
 
-    def _image(self, frame, marks):
+    def _image(self, frame, marks, ways=()):
         im = frame.convert("RGB").resize((IMAGE_W, round(IMAGE_W * frame.height / frame.width)))
         s = IMAGE_W / frame.width
         d = ImageDraw.Draw(im)
         font = ImageFont.load_default(size=22)
+        for w in ways:                              # a way: its letter in a circle where it runs
+            if w.pixel is not None:
+                x, y = w.pixel[0] * s, w.pixel[1] * s
+                d.ellipse((x - 15, y - 15, x + 15, y + 15), fill=(0, 0, 0), outline=(0, 255, 255), width=3)
+                d.text((x, y), w.label, fill=(0, 255, 255), font=font, anchor="mm")
         for lab, _, (x1, y1, x2, y2) in marks:      # the number only: the names are in MARKED
             d.rectangle((x1 * s, y1 * s, x2 * s, y2 * s), outline=(255, 230, 0), width=2)
             d.text((x1 * s + 2, max(0, y1 * s - 24)), lab, fill=(255, 230, 0), font=font, stroke_width=2,
@@ -298,7 +306,7 @@ class Actor:
         """Seconds the body has not left the spot it is on."""
         return time.monotonic() - self.place[1] if self.place else 0.0
 
-    def _context(self, marks, away=()) -> str:
+    def _context(self, marks, away=(), ways=()) -> str:
         g = self.game
         goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
         lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
@@ -314,6 +322,8 @@ class Actor:
         if away:
             lines.append("REMEMBERED (not on the screen now): "
                          + "; ".join(f"{self._who(lab, e)}, {self._where(e)}" for lab, e in away))
+        if ways:
+            lines.append("WAYS: " + "; ".join(w.text for w in ways))
         if news := g.news_text():
             lines.append(news)
         # It copies what it is shown of itself (measured). That carries a walk to someone over many
@@ -321,9 +331,9 @@ class Actor:
         # So its last answers are shown only while they lead somewhere: not one that did nothing,
         # that failed, or that names someone no longer on offer; and only what goes on (where the
         # legs go, whom the eyes are on), not what is done once (a turn, a key).
-        offered = {lab for lab, *_ in marks} | {lab for lab, _ in away}
+        offered = {lab for lab, *_ in marks} | {lab for lab, _ in away} | {w.label for w in ways} | set(GOS + LOOKS)
         last = self.history[-1] if self.history else ("stay", "keep")
-        if last != ("stay", "keep") and not blocked and not stuck and all(v in offered for v in last if v.isdigit()):
+        if last != ("stay", "keep") and not blocked and not stuck and set(last) <= offered:
             lines.append("YOUR LAST ANSWERS: " + " | ".join(f"go {go}, look {look}" for go, look in self.history))
         if stuck:
             lines.append(stuck)
@@ -331,14 +341,15 @@ class Actor:
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)
 
-    def ask(self, jpeg: bytes, context: str, labels: list[str], system: str = "", away: list[str] = ()) -> dict | None:
+    def ask(self, jpeg: bytes, context: str, labels: list[str], system: str = "", away: list[str] = (),
+            ways: list[str] = ()) -> dict | None:
         body = {"messages": [
             {"role": "system", "content": system or SYSTEM},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
                 {"type": "text", "text": context}]}],
             "max_tokens": 80, "temperature": 0.2,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "act", "schema": schema(labels, away)}}}
+            "response_format": {"type": "json_schema", "json_schema": {"name": "act", "schema": schema(labels, away, ways)}}}
         t = time.perf_counter()
         with urlopen(Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"}),
                      timeout=10) as r:
@@ -369,13 +380,14 @@ class Actor:
                     g.perception.look(frame, frame_t, full=True)     # the marks are of this very frame
                 marks = self._marks(frame, frame_t)
                 away = self._remembered(marks)
+                ways = g.ways.look(frame, frame_t)
                 seen = [lab for lab, _, _ in marks]
                 ids = {lab: e.id for lab, e, _ in marks} | {lab: e.id for lab, e in away}
-                im = self._image(frame, marks)
+                im = self._image(frame, marks, ways)
                 buf = io.BytesIO()
                 im.save(buf, "JPEG", quality=85)
-                ctx = self._context(marks, away)
-                a = self.ask(buf.getvalue(), ctx, seen, away=[lab for lab, _ in away])
+                ctx = self._context(marks, away, ways)
+                a = self.ask(buf.getvalue(), ctx, seen, away=[lab for lab, _ in away], ways=[w.label for w in ways])
                 if errors >= GIVE_UP:
                     g.events.add("system", "The actor answers again")
                 errors = 0
@@ -392,8 +404,8 @@ class Actor:
                 who = {lab: f"{lab} ({e.name})" for lab, e in [m[:2] for m in marks] + away if e.name}   # the planner thinks in names
                 self.reports.append(f"{a['see']} (go {who.get(a['go'], a['go'])}, look {who.get(a['look'], a['look'])}, "
                                     f"shoot {who.get(a['shoot'], a['shoot'])})")
-                g.executor.apply(a, ids, frame, frame_t)
-                self._record(buf.getvalue(), ctx, a, ids, seen)
+                g.executor.apply(a, ids, frame, frame_t, ways)
+                self._record(buf.getvalue(), ctx, a, ids, seen, [w.label for w in ways])
             except Exception as exc:
                 if type(exc).__name__ == "PortalError":    # no frame (the game isn't in front): nothing to look at
                     time.sleep(0.4)

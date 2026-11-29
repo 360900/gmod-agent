@@ -591,6 +591,96 @@ class WhoIsWhoTest(unittest.TestCase):
         self.assertEqual(sorted(e.name for e in g.world.players()), ["Bob", "Bob"])
 
 
+class FakeNav:
+    """Rooms in a row along x, 400 units each; room 1 is a doorway 40 units deep with a door."""
+
+    def __init__(self):
+        mid = {0: 200.0, 1: 420.0, 2: 640.0, 3: -200.0, 4: 200.0}
+        self.rooms = [{"id": i, "center": [x, 400.0 if i == 4 else 0.0, 0.0], "neighbours": n}
+                      for (i, x), n in zip(mid.items(), ([1, 3, 4], [0, 2], [1], [0], [0]))]
+        self.unreachable = set()
+
+    def regions(self):
+        return self.rooms
+
+    def region_of(self, feet):
+        return 4 if feet[1] > 200 else 3 if feet[0] < 0 else 0 if feet[0] < 400 else 1 if feet[0] < 440 else 2
+
+    def path(self, feet, goal):
+        r = self.region_of(goal)
+        if r in self.unreachable:
+            return {"ok": False, "waypoints": []}
+        door = r == 2 and feet[0] < 400
+        return {"ok": True, "waypoints": [{"p": list(feet), "action": "start"}, {"p": list(goal), "action": "door" if door else "walk"}]}
+
+    def los(self, a, b):
+        return True
+
+
+class WaysTest(World):
+    def at(self, g, x, y=0.0, yaw=0.0):
+        pose = types.SimpleNamespace(eye=(x, y, 64.0), feet=(x, y, 0.0), yaw=yaw, pitch=0.0)
+        g.pose = types.SimpleNamespace(at=lambda t: pose, current=lambda age=1.0: pose, world_yaw=lambda: yaw)
+        return g.ways.look(Image.new("RGB", (W, H)), 0.0)
+
+    def game(self):
+        g = super().game()
+        g.maps = types.SimpleNamespace(nav=FakeNav())
+        return g
+
+    def test_the_places_next_door_are_offered_with_a_letter_each(self):
+        g = self.game()
+        ways = self.at(g, 300.0)                     # in room 0, looking along +x
+        self.assertEqual([w.text for w in ways], ["A = ahead, through a door, 9 m, new", "B = left, 10 m, new",
+                                                  "C = behind, 13 m, new"])     # not the doorway: what lies beyond it
+        self.assertEqual([w.region for w in ways], [2, 4, 3])
+        self.assertIsNotNone(ways[0].pixel)          # ahead and in sight: its letter goes on the frame
+        self.assertIsNone(ways[2].pixel)
+        im = g.actor._image(Image.new("RGB", (W, H)), [], ways)
+        x, y = (round(v * 768 / W) for v in ways[0].pixel)
+        self.assertEqual(im.getpixel((x - 14, y)), (0, 255, 255))
+        ctx = g.actor._context([], [], ways)
+        self.assertIn("WAYS: A = ahead, through a door, 9 m, new; B = left, 10 m, new; C = behind, 13 m, new", ctx)
+        self.assertEqual(actor_mod.schema([], [], [w.label for w in ways])["properties"]["go"]["enum"][-3:], ["A", "B", "C"])
+
+    def test_a_way_keeps_its_letter_and_a_place_the_body_was_in_is_not_new(self):
+        g = self.game()
+        self.at(g, 300.0)
+        ways = self.at(g, 540.0, yaw=180.0)          # through the door into room 2, looking back
+        self.assertEqual([w.text for w in ways], ["A = ahead, 9 m, been there"])
+        ways = self.at(g, 300.0)                     # back in room 0: 2 has been seen now
+        self.assertEqual({w.region: w.text.rsplit(", ", 1)[1] for w in ways}, {4: "new", 3: "new", 2: "been there"})
+        g.ways.reset()                               # a new round
+        again = self.at(g, 300.0)
+        self.assertEqual([w.text[-3:] for w in again], ["new", "new", "new"])
+        self.assertEqual({w.region: w.label for w in again}, {w.region: w.label for w in ways})   # the same letters, look after look
+
+    def test_go_a_letter_walks_that_way_and_forward_takes_the_way_ahead(self):
+        g = self.game()
+        ways = self.at(g, 300.0)
+        frame = Image.new("RGB", (W, H))
+        g.executor.apply(answer(go="B"), {}, frame, self.clock.t, ways)
+        it = g.executor.legs[1]
+        self.assertEqual((it.kind, it.target["point"], it.target["way"]), ("move", (200.0, 400.0, 0.0), 4))
+        g.executor.apply(answer(go="B"), {}, frame, self.clock.t, ways)
+        self.assertIs(g.executor.legs[1], it)        # the same way again: the same walk
+        g.executor.apply(answer(go="forward"), {}, frame, self.clock.t, ways)
+        self.assertEqual(g.executor.legs[1].target["way"], 2)
+        g.executor.apply(answer(go="forward"), {}, frame, self.clock.t, ways[1:])   # no way ahead: the bare key
+        self.assertEqual(g.executor.legs[1].kind, "keys")
+
+    def test_a_way_the_legs_could_not_walk_is_withheld_for_a_while(self):
+        g = self.game()
+        self.at(g, 300.0)
+        g.executor._walked(types.SimpleNamespace(status="failed: stuck; look and pick another way", target={"way": 4}))
+        self.assertEqual([w.region for w in self.at(g, 300.0)], [2, 3])
+        self.assertIn("BLOCKED: stuck", g.blocked_text())
+        g.ways.failed[4] -= 30
+        self.assertEqual(len(self.at(g, 300.0)), 3)
+        g.maps.nav.unreachable = {3}
+        self.assertEqual(sorted(w.region for w in self.at(g, 300.0)), [2, 4])
+
+
 class LastAnswersTest(unittest.TestCase):
     """The actor copies what it is shown of itself: only answers that still lead somewhere are shown."""
 

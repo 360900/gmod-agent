@@ -104,22 +104,34 @@ class Executor:
         return False
 
     # the answer --------------------------------------------------------------------------
-    def apply(self, a: dict, ids: dict[str, str], frame, frame_t: float) -> None:
+    def apply(self, a: dict, ids: dict[str, str], frame, frame_t: float, ways=()) -> None:
         g = self.game
         if not g.driving():
             return
         brain = g.brain
-        self._legs(a, ids, frame, frame_t, brain)
+        self._legs(a, ids, frame, frame_t, brain, ways)
         look = self._eyes(a, ids, frame, frame_t, brain)
         self._trigger(a, ids, brain)
         self._key(a, frame, brain, look)
 
-    def _legs(self, a, ids, frame, frame_t, brain) -> None:
+    def _legs(self, a, ids, frame, frame_t, brain, ways=()) -> None:
         go = a["go"]
         if go == "stay":
             if self._live(self.legs):
                 brain.finish(self.legs[1], "cancelled: stay")
             self.legs = None
+            return
+        # a way by its letter; "forward" is the way ahead when there is one (the route driver steers
+        # it around things and through doors, where the bare key walks into them)
+        way = next((w for w in ways if w.label == go), None)
+        if way is None and go == "forward":
+            way = min((w for w in ways if abs(w.bearing) <= 45), key=lambda w: abs(w.bearing), default=None)
+        if way is not None:
+            what = ("way", way.region)
+            if not self._keep(self.legs, what, 20):
+                it = brain.add("move", T.LEGS, P.MODEL, OWNER, {"point": way.point, "label": f"way {way.label}", "way": way.region},
+                               {"near": 40.0}, ttl=20, why=f"walk way {way.label}", on_end=self._walked)
+                self.legs = (what, it)
             return
         if go in GO_KEYS:
             what = ("keys", go)
@@ -162,6 +174,8 @@ class Executor:
         e = g.world.get(it.target.get("entity", ""))
         if e is not None and ("gone from there" in it.status or "no way there" in it.status):
             e.missed = e.seen
+        if "way" in it.target:
+            g.ways.failed[it.target["way"]] = time.monotonic()
         if g.blocked is None or time.monotonic() - g.blocked[0] > 0.5:
             g.note_blocked(it.status.split(": ", 1)[1])
 
