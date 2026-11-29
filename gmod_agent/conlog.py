@@ -43,6 +43,7 @@ class ConsoleLog:
     def __init__(self, game):
         self.game = game
         self.path: Path | None = (game.cfg.game_dir / "console.log") if game.cfg.game_dir else None
+        self.ping_t = 0.0                   # when our last F9 (getpos) went out
         self.map_name: str | None = None
         self.role: str | None = None
         self.round_state: int | None = None
@@ -159,8 +160,10 @@ class ConsoleLog:
                 if slow and self.answers == 0 and self.pings > 40:
                     continue   # never answered: stop pressing keys for nothing
                 # never with a modifier down: Ctrl+F9 etc. are desktop shortcuts (KDE's overview)
+                t = time.monotonic()
                 if g.input.tap_alone(g.input.code("f9"), 0.015):
                     self.pings += 1
+                    self.ping_t = t
             except Exception:
                 log.debug("getpos ping", exc_info=True)
 
@@ -258,7 +261,10 @@ class ConsoleLog:
             self.answers += 1
             self.trail.append((now, x, y, z))
             del self.trail[:-80]
-            self._emit("setpos", (x, y, z, pitch, yaw))
+            # the game took this reading when it handled our F9, not when we read the line (it
+            # gets written and polled 50-100 ms later): turns since then must not be undone
+            t = self.ping_t + 0.012 if 0 < now - self.ping_t < 0.5 else now
+            self._emit("setpos", (x, y, z, pitch, yaw, t))
             return
         if line.startswith("] "):
             return   # our own console input echoed back

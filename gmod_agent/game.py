@@ -679,8 +679,8 @@ class Game:
                 self.events.add("status", "Round over")
                 self.brain.cancel("move", why="round over")
         elif kind == "setpos" and self.pose is not None:
-            x, y, z, pitch, yaw = data
-            self.pose.feed((x, y, z), pitch, yaw, time.monotonic())
+            x, y, z, pitch, yaw, t = data if len(data) == 6 else (*data, time.monotonic())
+            self.pose.feed((x, y, z), pitch, yaw, t)
 
     def addressed(self, text: str) -> bool:
         """Whether a voice line uses our in-game name (or a part of it, like "Sonnet")."""
