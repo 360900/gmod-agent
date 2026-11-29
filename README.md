@@ -152,6 +152,10 @@ Start the game and join a server, then start the daemon:
 .venv\Scripts\gmod-agent --name "<your in-game name>"
 ```
 
+On Windows, **`Start gmod-agent.bat`** in the repository folder does the same with a double click
+and opens the web UI, where **Settings** changes the name and everything else (options after it
+are passed on: `"Start gmod-agent.bat" --watch`).
+
 The name lets the planner recognize itself in chat and when people talk to it, and is
 remembered. On Linux you pick the game window once. The first start downloads the actor's model
 (about 4 GB). From then on it plays: the actor drives the body, the planner sets goals and talks.
