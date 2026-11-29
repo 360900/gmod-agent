@@ -94,6 +94,7 @@ class FakeInput:
     def __init__(self):
         self.pitch = 0.0
         self.yaw = 0.0
+        self.yaw_per_count = self.pitch_per_count = 1 / 227.3   # the real game's scale
         self.turns = []
         self.taps = []
         self.held = set()

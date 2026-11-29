@@ -562,7 +562,7 @@ class UnstickTest(World):
         def brick(x, y):            # crossable only in the air (a crouch jump clears it)
             return 30 <= x <= 50 and g.brain.crouch_jump_until <= self.clock.t
 
-        g.brain.add("unstick", T.LEGS | T.HANDS | T.GAZE, P.SURVIVAL - 1, "unstick", ttl=5)
+        g.brain.add("unstick", T.LEGS | T.HANDS, P.SURVIVAL - 1, "unstick", ttl=5)
         self.step(g, 0.2, obstacle=brick)
         self.assertIn(g.input.code("space"), g.input.taps)          # jumped, holding W
         self.step(g, 2.0, obstacle=brick)
@@ -574,7 +574,7 @@ class UnstickTest(World):
         g = self.game(start=(0.0, 0.0, 0.0))
         g.maps = types.SimpleNamespace(nav=None, text=lambda: "")
         wall = lambda x, y: x >= 30     # noqa: E731  too high straight on: only sideways works
-        it = g.brain.add("unstick", T.LEGS | T.HANDS | T.GAZE, P.SURVIVAL - 1, "unstick", ttl=6)
+        it = g.brain.add("unstick", T.LEGS | T.HANDS, P.SURVIVAL - 1, "unstick", ttl=6)
         self.step(g, 4.0, obstacle=wall)
         self.assertEqual(it.status, "done: free")
         self.assertGreater(abs(g.pose.feet[1]), 40)                  # got away to a side
@@ -603,18 +603,22 @@ class MouseFreeTest(unittest.TestCase):
         f.cursor_t -= 5
         self.assertFalse(f.cursor_free())                       # quiet for long: held again
 
-    def test_cursor_dragged_to_an_edge_is_put_back_at_once(self):
+    def test_turning_slows_down_when_the_cursor_gets_far_from_the_middle(self):
+        from test_core import make_game
+
+        g = make_game()
         f = self.guard()
-        f.desktop_rect = (0.0, 0.0, 2560.0, 1440.0)
-        rescued = []
-        f.rescue = lambda: rescued.append(True)
-        f.mouse_used = lambda: 0.1                              # we were turning
-        f._on_cursor(40.0, 30.0)                                # heading into the top-left corner
-        self.assertEqual(rescued, [True])
-        self.assertTrue(f.cursor_free())                        # and no more turning for now
-        f.mouse_used = lambda: 30.0                             # the user's own mouse: left alone
-        f._on_cursor(10.0, 10.0)
-        self.assertEqual(rescued, [True])
+        g.focus = f
+        f.on_drift = g._on_drift
+        g.input.turn = lambda y, p, d: (y, p)
+        rate = g.turn_rate
+        g.turn(3.0, 0.0)                                         # a turn the game recenters...
+        f._on_cursor(2300.0, 720.0)                              # ...but the cursor got 80% to the edge
+        self.assertLess(g.turn_rate, rate)
+        y, _ = g.turn(45.0, 0.0, 26)                             # capped: the rest comes next ticks
+        self.assertLess(y, 45.0)
+        self.assertGreater(y, 0.0)
+        self.assertAlmostEqual(g.turn_fully(45.0, 0.0, 26)[0], 45.0)   # set amounts still arrive whole
 
     def test_overview_takes_the_input(self):
         f = self.guard()
@@ -634,8 +638,8 @@ class MouseFreeTest(unittest.TestCase):
         g.input.turn = lambda y, p, d: moved.append((y, p)) or (y, p)
         f._on_cursor(1000.0, 500.0)
         f.off_since -= 0.3
-        self.assertEqual(g.turn(10.0, 0.0), (0.0, 0.0))
+        self.assertEqual(g.turn(3.0, 0.0), (0.0, 0.0))
         self.assertEqual(moved, [])
         f.cursor_t -= 5
-        self.assertEqual(g.turn(10.0, 0.0), (10.0, 0.0))
-        self.assertEqual(moved, [(10.0, 0.0)])
+        self.assertEqual(g.turn(3.0, 0.0), (3.0, 0.0))
+        self.assertEqual(moved, [(3.0, 0.0)])

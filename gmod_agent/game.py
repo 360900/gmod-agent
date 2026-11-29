@@ -100,6 +100,7 @@ class EventLog:
             return [e for e in self.items if e.id > after_id], self.next_id - 1
 
 
+TURN_RATE_MIN, TURN_RATE_MAX = 6.0, 200.0   # mouse counts per ms (227 counts/deg: 26 to 880 deg/s)
 MODEL_ACTIVE_S = 30.0
 
 
@@ -143,6 +144,8 @@ class Game:
         self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
         self._mouse_was_free = False
         self.last_turn_t = 0.0
+        self.turn_rate = 60.0        # mouse counts per ms at most; tuned from where the cursor drifts
+        self._overshoot_t = 0.0
         from .brain import Brain
         from .commands import Commands
         from .evidence import Evidence
@@ -188,9 +191,7 @@ class Game:
         self.capture = WindowCapture(self.cfg.window_class) if IS_WINDOWS else WindowCapture()
         self.capture.start()
         self.input = VirtualInput(self.yaw_per_count, self.pitch_per_count, layout=self.cfg.keyboard_layout)
-        # turning must never drag the desktop cursor into a hot corner (see FocusGuard._on_cursor)
-        self.focus.rescue = lambda: self.input.point(*self.focus.to_desktop(0.5, 0.5))
-        self.focus.mouse_used = lambda: time.monotonic() - self.last_turn_t
+        self.focus.on_drift = self._on_drift
         if self.cfg.listen or self.cfg.speak:
             self.links = audio_io.LinkKeeper(self.cfg.audio_app)
             if self.cfg.listen:
@@ -471,13 +472,46 @@ class Game:
         menu, the desktop overview): the turn would drag the desktop cursor, into hot corners."""
         if self.mouse_free():
             return 0.0, 0.0
-        self.last_turn_t = time.monotonic()
-        y, p = self.input.turn(yaw, pitch, ms / 1000)
+        now = time.monotonic()
+        # never faster than the game recenters the cursor: a turn that throws it to the screen
+        # edge within one frame gets cut short there (and drags it toward hot corners). What's
+        # cut now is turned on the next ticks: every turn is chasing an error, not a distance.
+        if now - self._overshoot_t > 3.0:
+            self.turn_rate = min(TURN_RATE_MAX, self.turn_rate * 1.01)
+        counts = max(abs(yaw) / self.input.yaw_per_count, abs(pitch) / self.input.pitch_per_count)
+        budget_ms = ms if ms > 0 else 1000 / 30 * 0.8
+        budget = self.turn_rate * budget_ms
+        if counts > budget:
+            yaw, pitch = yaw * budget / counts, pitch * budget / counts
+            counts = budget
+        self.last_turn_t = now
+        y, p = self.input.turn(yaw, pitch, max(ms / 1000, counts / self.turn_rate / 1000))
         self.turned_since[0] += y
         self.turned_since[1] += p
         self.turn_log.append((time.monotonic(), y, p))
         self.yaw_total += y
         return y, p
+
+    def turn_fully(self, yaw: float, pitch: float = 0.0, ms: float = 0.0) -> tuple[float, float]:
+        """A turn by a set amount (not chasing a target): as many capped turns as it takes. Stops
+        early when the game lets go of the mouse or at the pitch limit."""
+        dy = dp = 0.0
+        deadline = time.monotonic() + 3.0
+        while (abs(yaw - dy) > 0.05 or abs(pitch - dp) > 0.05) and time.monotonic() < deadline:
+            y, p = self.turn(yaw - dy, pitch - dp, ms)
+            if abs(y) < 1e-6 and abs(p) < 1e-6:
+                break
+            dy, dp = dy + y, dp + p
+        return dy, dp
+
+    def _on_drift(self, frac: float) -> None:
+        """The cursor got `frac` of the way from the window's middle to its edge."""
+        if frac > 0.4 and time.monotonic() - self.last_turn_t < 0.3:
+            self._overshoot_t = time.monotonic()
+            new = max(TURN_RATE_MIN, self.turn_rate * 0.7)
+            if new < self.turn_rate - 1:
+                log.info("turning slower (%.0f counts/ms): the game recenters the cursor only every frame", new)
+            self.turn_rate = new
 
     def mouse_free(self) -> bool:
         free = bool(getattr(self.focus, "cursor_free", None) and self.focus.cursor_free())
@@ -847,12 +881,12 @@ class Game:
             self.brain.manual(n * 0.6 + 0.5)   # the view is the sweep's alone meanwhile
             step = 360 / n
             for _ in range(n - 1):
-                self.turn(step, 0.0, natural_turn_ms(step))
+                self.turn_fully(step, 0.0, natural_turn_ms(step))
                 time.sleep(0.04)
                 if len(snaps) < 6:
                     data, _ = self.snapshot(after=time.monotonic(), record=False)
                     snaps.append(data)
-            self.turn(step, 0.0, natural_turn_ms(step))  # back to the starting heading
+            self.turn_fully(step, 0.0, natural_turn_ms(step))  # back to the starting heading
             self.body.last_model_aim = time.monotonic()
             return f"sweep: {n - 1} frames at {', '.join(f'+{round(step * k)}°' for k in range(1, n))} (view is back where it was)"
         if op in ("scores", "scoreboard"):
@@ -933,7 +967,7 @@ class Game:
             if len(a) >= 2:
                 ty, tp = self._pixel_turn(f(0), f(1))
                 self.brain.manual(0.6)
-                self.turn(ty, tp, 120)
+                self.turn_fully(ty, tp, 120)
                 time.sleep(0.15)
             button = self.input.code("mouse1" if op == "push" else "mouse2")
             for _ in range(1 if op == "grab" else 4):

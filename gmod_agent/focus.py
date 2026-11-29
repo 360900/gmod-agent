@@ -58,9 +58,7 @@ class FocusGuard:
         self.cursor: tuple[float, float] | None = None
         self.cursor_t = 0.0
         self.off_since: float | None = None   # the cursor has been away from the middle since
-        self.free_until = 0.0                 # we had to rescue the cursor: the mouse is free
-        self.rescue = None                    # fn(): put the cursor back in the middle of the game
-        self.mouse_used = None                # fn() -> seconds since we last moved the mouse
+        self.on_drift = None                  # fn(fraction): how far toward the window edge the cursor got
         self.effects: set[str] = set()    # KWin effects active now
 
     # state --------------------------------------------------------------------------
@@ -303,14 +301,6 @@ onActivated(workspace.activeWindow);
         wx, wy, ww, wh = self.window_rect
         return abs(x - (wx + ww / 2)) <= 0.12 * ww and abs(y - (wy + wh / 2)) <= 0.12 * wh
 
-    def _near_edge(self, x: float, y: float) -> bool:
-        rect = self.desktop_rect or self.window_rect
-        if not rect:
-            return False
-        dx, dy, dw, dh = rect
-        m = 0.1 * min(dw, dh)
-        return x < dx + m or y < dy + m or x > dx + dw - m or y > dy + dh - m
-
     def _on_cursor(self, x: float, y: float) -> None:
         now = time.monotonic()
         self.cursor, self.cursor_t = (x, y), now
@@ -318,25 +308,22 @@ onActivated(workspace.activeWindow);
             self.off_since = None
         elif self.off_since is None:
             self.off_since = now
-        # our turns dragged the cursor toward a screen edge (a hot corner opens the overview):
-        # put it back at once, and treat the mouse as free for a while
-        used = self.mouse_used() if self.mouse_used is not None else 1e9
-        if self._near_edge(x, y) and used < 0.7 and self.focused and self.rescue is not None:
-            self.free_until = now + 2.0
-            log.info("cursor dragged to (%.0f, %.0f) near a screen edge: put back in the middle, not turning for 2 s", x, y)
+        # a game that recenters the cursor every frame (instead of locking it) lets it travel as
+        # far as one frame's worth of our motion: report how far, so turning can slow down before
+        # it reaches the edge (turns get cut short there, and hot corners wait)
+        if self.on_drift is not None and self.window_rect and self.focused:
+            wx, wy, ww, wh = self.window_rect
+            frac = max(abs(x - (wx + ww / 2)) / (ww / 2), abs(y - (wy + wh / 2)) / (wh / 2))
             try:
-                self.rescue()
+                self.on_drift(frac)
             except Exception:
-                log.exception("cursor rescue")
+                log.exception("cursor drift")
 
     def cursor_free(self) -> bool:
         """The game isn't holding the mouse (a menu, the round report, the desktop): turning
         would drag the desktop cursor. Seen as the cursor staying away from the middle of the
-        game window (a game that recenters it brings it straight back), or our having had to
-        rescue it from a screen edge."""
+        game window; a game that holds the mouse brings it straight back."""
         now = time.monotonic()
-        if now < self.free_until:
-            return True
         return self.off_since is not None and now - self.off_since > 0.15 and now - self.cursor_t < 3.0
 
     def to_desktop(self, fx: float, fy: float) -> tuple[float, float]:
