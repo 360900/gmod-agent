@@ -335,10 +335,16 @@ class Game:
                 "switched away, which pauses the bot.")
 
     # rounds --------------------------------------------------------------------------
+    def round_changed(self) -> None:
+        """Preparing, started or over: the GOAL and the notes on players were for the state before."""
+        self.planner.reset()
+        self.world.forget_notes()
+
     def on_round_boundary(self) -> None:
         """Called when a round ends (console.log, or the HUD without it)."""
         self.round_no += 1
         self.body.dead = False
+        self.round_changed()
         if self.maps is not None:
             self.maps.new_round()
         self.events.add("status", "Round over: the next round starts soon")
@@ -582,6 +588,7 @@ class Game:
             self.events.add("status", f"Your role this round (from the console): {str(data).upper()}")
         elif kind == "round":
             st = int(data)
+            self.round_changed()
             if st == 2:
                 self.events.add("status", "Round preparing: a new round starts soon")
             elif st == 3:

@@ -39,6 +39,8 @@ DEFAULT_MODEL = "ggml-org/Qwen3.5-4B-GGUF:Q4_K_M"
 IN_FLIGHT = 2            # looks under way at once, each on a newer frame
 IMAGE_W = 768
 FRESH_S = 0.3            # a tracked box older than this isn't on the screen any more
+GOAL_S = 45.0            # a GOAL the planner hasn't renewed for this long is dropped: the planner is gone
+NO_GOAL = "Find the other players and stay near them. Shoot nobody."
 
 SYSTEM = """You control one player in the video game Garry's Mod, game mode Trouble in Terrorist Town.
 The image is the player's screen right now. The crosshair is the exact centre of the image.
@@ -107,6 +109,7 @@ class Actor:
         self.enabled = self.setting != "off"
         self.proc: subprocess.Popen | None = None
         self.goal = ""
+        self.goal_t = 0.0
         self.last: dict | None = None          # the newest answer
         self.last_t = 0.0
         self.image = None                      # the newest marked image (the planner sees it too)
@@ -150,6 +153,9 @@ class Actor:
     def start(self) -> None:
         if self.enabled:
             threading.Thread(target=self._run, daemon=True, name="actor").start()
+
+    def set_goal(self, text: str) -> None:
+        self.goal, self.goal_t = text, time.monotonic()
 
     def stop(self) -> None:
         self._stop = True
@@ -202,8 +208,8 @@ class Actor:
 
     def _context(self, labels: list[str]) -> str:
         g = self.game
-        lines = [f"GOAL: {self.goal or 'Find the other players and stay near them. Shoot nobody.'}",
-                 f"STATE: {g.state_text()}"]
+        goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
+        lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
         lines += [x for x in (g.hurt_text(), g.heard_text(), g.blocked_text()) if x]
         con = getattr(g, "conlog", None)
         if con is not None and con.role and con.round_state == 3:

@@ -65,6 +65,8 @@ class Planner:
         self.latency = 0.0
         self.spent = 0.0          # what the calls would cost on the API (a subscription doesn't bill them)
         self.calls = 0
+        self.epoch = 0            # counts round changes: a call that straddles one must not set the GOAL
+        self._warned = False
         self._stop = False
         self._file = state_dir() / "planner-system.md"
 
@@ -79,6 +81,12 @@ class Planner:
 
     def stop(self) -> None:
         self._stop = True
+
+    def reset(self) -> None:
+        """The round moved on: the GOAL written for the state before is void."""
+        self.epoch += 1
+        self.goal = ""
+        self.game.actor.set_goal("")
 
     # one call ----------------------------------------------------------------------------
     def _call(self, jpeg: bytes, text: str) -> dict | None:
@@ -102,7 +110,9 @@ class Planner:
                 continue
             if r.get("type") == "result":
                 self.spent += r.get("total_cost_usd") or 0.0
-                return None if r.get("is_error") else r.get("structured_output")
+                if r.get("is_error") or not r.get("structured_output"):
+                    raise RuntimeError(str(r.get("result") or "no answer")[:300])
+                return r["structured_output"]
         raise RuntimeError(p.stderr.strip()[-300:] or "no answer")
 
     def _input(self, events) -> str:
@@ -138,7 +148,7 @@ class Planner:
         out = data_dir() / "planner"
         out.mkdir(parents=True, exist_ok=True)
         logf = open(out / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a")
-        warned = False
+        fails = 0
         while not self._stop:
             time.sleep(0.2)
             if not g.playing() or g.actor.image is None:
@@ -146,29 +156,43 @@ class Planner:
             new = [e for e in g.events.since(cursor) if e.kind in EVENT_KINDS]
             if time.monotonic() - last < (MIN_GAP if new else IDLE_GAP):
                 continue
-            cursor = g.events.next_id - 1
+            upto = g.events.next_id - 1
             last = time.monotonic()
-            buf = io.BytesIO()
-            g.actor.image.save(buf, "JPEG", quality=80)
-            text = self._input(new)
-            t = time.perf_counter()
             try:
-                d = self._call(buf.getvalue(), text)
+                self.turn(new, logf)
             except Exception as exc:
+                fails += 1
                 log.warning("planner: %s", exc)
-                time.sleep(2)
+                if fails == 1:
+                    g.events.add("system", f"The planner is failing ({exc}): the actor plays on without a new GOAL")
+                time.sleep(min(30.0, 2.0 * fails))
                 continue
-            self.latency = time.perf_counter() - t
-            self.calls += 1
-            if self.spent >= 10 and not warned:
-                warned = True
-                g.events.add("system", f"Planner: $10 of API-equivalent usage after {self.calls} calls")
-            if not d:
-                continue
-            self.goal, self.notes, self.say = d["goal"].strip(), d["notes"].strip(), d["say"].strip()
-            g.actor.goal = self.goal
+            if fails:
+                g.events.add("system", "The planner answers again")
+            fails, cursor = 0, upto
+
+    def turn(self, events, logf=None) -> None:
+        """One call: the newest picture and what happened go in; the GOAL, a voice line and the
+        notes come out."""
+        g = self.game
+        epoch = self.epoch
+        buf = io.BytesIO()
+        g.actor.image.save(buf, "JPEG", quality=80)
+        text = self._input(events)
+        t = time.perf_counter()
+        d = self._call(buf.getvalue(), text)
+        self.latency = time.perf_counter() - t
+        self.calls += 1
+        if self.spent >= 10 and not self._warned:
+            self._warned = True
+            g.events.add("system", f"Planner: $10 of API-equivalent usage after {self.calls} calls")
+        self.notes, self.say = d["notes"].strip(), d["say"].strip()
+        if epoch == self.epoch:       # else the round moved on meanwhile: this GOAL was for the state before
+            self.goal = d["goal"].strip()
+            g.actor.set_goal(self.goal)
             g.events.add("note", f"goal: {self.goal}", goal=True)
-            if self.say and g.speech is not None and g.speech.can_speak and g.driving() and not g.body.dead:
-                g.speech.say(self.say, False)
+        if self.say and g.speech is not None and g.speech.can_speak and g.driving() and not g.body.dead:
+            g.speech.say(self.say, False)
+        if logf is not None:
             logf.write(json.dumps({"t": time.time(), "latency": round(self.latency, 2), "input": text, **d}) + "\n")
             logf.flush()

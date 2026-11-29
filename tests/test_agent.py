@@ -48,7 +48,7 @@ class ActorTest(unittest.TestCase):
 
     def test_context_carries_goal_state_hurt_sounds_and_blocked_legs(self):
         g = make_game()
-        g.actor.goal = "Stay with Bob in the red shirt."
+        g.actor.set_goal("Stay with Bob in the red shirt.")
         g.body.hud.hp, g.body.hud.ammo = 54, 0.5
         g.body.last_hit, g.body.last_damage, g.body.last_hurt_kind = time.monotonic(), 46, "shot"
         g.events.add("sound", "gunshot: Deagle", label="gunshot: Deagle", bearing=70.0, level_db=-12.0)
@@ -60,6 +60,13 @@ class ActorTest(unittest.TestCase):
         self.assertIn("HEARD: gunshot: Deagle", ctx)
         self.assertIn("BLOCKED: walking but not moving", ctx)
         self.assertIn("MARKED: 1", ctx)
+
+    def test_a_goal_the_planner_stopped_renewing_is_dropped(self):
+        g = make_game()
+        g.actor.set_goal("Shoot Bob.")
+        self.assertIn("GOAL: Shoot Bob.", g.actor._context([]))
+        g.actor.goal_t -= actor_mod.GOAL_S + 1
+        self.assertIn("GOAL: " + actor_mod.NO_GOAL, g.actor._context([]))
 
     def test_dead_and_scoped_are_told_apart(self):
         g = make_game()
@@ -237,6 +244,27 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(seen["cmd"][seen["cmd"].index("--tools") + 1], "")
         self.assertEqual(seen["msg"]["message"]["content"][0]["type"], "image")
         self.assertAlmostEqual(p.spent, 0.004)
+
+    def test_a_round_change_voids_the_goal_even_one_being_written(self):
+        g = make_game()
+        p = g.planner
+        g.actor.image = Image.new("RGB", (64, 36))
+        g.actor.set_goal("Shoot Bob.")
+        bob = g.world.add("player", None)
+        bob.notes.append("shot at me")
+        g._on_console("round", 3)
+        self.assertEqual((g.actor.goal, bob.notes), ("", []))
+
+        def call(jpeg, text):
+            g._on_console("round", 4)                          # the round ends while Claude thinks
+            return {"goal": "Shoot Bob.", "say": "", "notes": "n"}
+
+        p._call = call
+        p.turn([])
+        self.assertEqual((g.actor.goal, p.notes), ("", "n"))
+        p._call = lambda jpeg, text: {"goal": "Find a gun.", "say": "", "notes": "n"}
+        p.turn([])
+        self.assertEqual(g.actor.goal, "Find a gun.")
 
     def test_system_prompt_has_the_guide_and_the_rules(self):
         text = planner_mod.system_text()

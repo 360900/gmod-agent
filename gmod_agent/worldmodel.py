@@ -126,6 +126,12 @@ class WorldModel:
             e.notes.append(text)
             del e.notes[:-5]
 
+    def forget_notes(self) -> None:
+        """A new round state: what someone did before ("shot at me") says nothing about now."""
+        with self.lock:
+            for e in self.entities.values():
+                e.notes.clear()
+
     # perception -------------------------------------------------------------------------------
     def observe_people(self, boxes: list[tuple], frame_t: float, frame_size: tuple[int, int],
                        name_under_crosshair: str = "") -> None:
