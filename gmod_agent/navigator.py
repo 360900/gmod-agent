@@ -122,6 +122,9 @@ class RouteDriver:
         self.last_feet = feet
         target = self._target(ctx, it)
         if target is None:
+            e = ctx.world.get(it.target["entity"]) if "entity" in it.target else None
+            if e is not None and e.box is not None and ctx.now - e.box_t < 3.0:
+                return self._without_map(brain, it, ctx)   # seen but not placed on the map: go by sight
             brain.finish(it, "failed: lost track of the target")
             return Out()
         near = it.args.get("near", ARRIVE)
@@ -130,6 +133,9 @@ class RouteDriver:
             self.goal, self.replan = target, True
         d_goal = dist2(feet, self.goal)
         if d_goal < near and abs(feet[2] - self.goal[2]) < 48:
+            if follow and self._gone(ctx, it):
+                brain.finish(it, "failed: went to where they were last seen; they're gone from there")
+                return Out()
             if follow:
                 self._look(brain, self.goal)
                 return Out()   # keep near: stand while close enough
@@ -154,8 +160,8 @@ class RouteDriver:
             e = ctx.world.get(t["entity"])
             if e is None or e.pos is None:
                 return None
-            if it.args.get("follow") and ctx.now - e.seen > 8.0:
-                return None
+            # out of sight: head for where they were last seen (a player would), and give up only
+            # once there without seeing them (see _gone)
             return e.pos
         if "abs" in t and "point" not in t:
             # a direction (`move dir 30`): a spot that far that way on the map
@@ -172,6 +178,11 @@ class RouteDriver:
                 return None
             t["point"] = tuple(float(v) for v in p)
         return t.get("point")
+
+    @staticmethod
+    def _gone(ctx, it) -> bool:
+        e = ctx.world.get(it.target.get("entity")) if "entity" in it.target else None
+        return e is None or ctx.now - e.seen > 4.0
 
     # planning ---------------------------------------------------------------------------------
     def _plan(self, brain, it, nav, feet, now) -> bool:
@@ -397,7 +408,7 @@ class RouteDriver:
         feet = ctx.pose.feet
         center = wp.get("door_center") or wp["p"]
         d = dist2(feet, center)
-        if d > DOOR_RANGE or (ctx.pose.hspeed() > 60 and d > 40):
+        if d > DOOR_RANGE:
             return None
         di = self.door_intent
         if di is not None and di.live:
@@ -419,7 +430,13 @@ class RouteDriver:
             return Out()
         self.door_tries[door] = tries + 1
         self.door_wait[door] = ctx.now
-        # a moment of the eyes even if the model is looking somewhere: doors are quick
+        view = ctx.view_yaw
+        if view is not None and abs(wrap(heading(feet, center) - view)) < 25 and abs(ctx.game.input.pitch) < 30:
+            # walking up to it and it's in front: E on the way, like a player, no stop to aim
+            if tries == 0:
+                self.game.events.add("instinct", "move: opening a door (E)")
+            return Out(travel=heading(feet, wp["p"]), taps=("e",))
+        # off to the side: a moment of the eyes even if the model is looking somewhere
         self.door_intent = brain.add("use", T.GAZE | T.HANDS, P.MODEL + 1, f"route{it.id}",
                                      {"point": tuple(center), "dz": 40.0}, why="open the door",
                                      supersede=False, ttl=1.2)
