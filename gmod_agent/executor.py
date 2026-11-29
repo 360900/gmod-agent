@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 
 OWNER = "actor"
 KEYS_TTL = 1.2       # walking keys outlive one answer by a little
-SHOOT_TTL = 1.0      # the trigger keeps going this long after the last answer that said shoot
+SHOOT_TTL = 0.7      # the trigger keeps going this long after the last answer that said shoot (two answers)
 TAP_GAP = 1.0
 AIMED = 2.5          # degrees off at most for "the eyes are on it"
 GO_KEYS = {"forward": "w", "back": "s", "left": "a", "right": "d"}

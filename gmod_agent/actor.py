@@ -123,7 +123,7 @@ class Actor:
         self.last: dict | None = None          # the newest answer
         self.last_t = 0.0
         self.image = None                      # the newest marked image (the planner sees it too)
-        self.reports: deque = deque(maxlen=12)   # what it saw, for the planner
+        self.reports: deque = deque(maxlen=40)   # what it saw in the last ~12 s, for the planner
         self.history: deque = deque(maxlen=2)
         self.numbers: dict[str, int] = {}        # entity id -> the number that person keeps on the screen
         self.latency = 0.0
