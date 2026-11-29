@@ -179,6 +179,8 @@ class LocalPilot:
                 self.last_cmds.append(f"{mode} {target}".strip(" -"))
         hands = [c.get("hands") for c in self.recent]
         h = hands[-1]
+        if h == "use" and sum(1 for c in self.recent if c.get("ahead") == "door") < 2:
+            h = None                                   # E only with a door in front, not at random
         if h and h != "none" and hands.count(h) >= 2 and now - self.done_at.get(h, -1e9) >= REPEAT_S:
             cmd = {"use": "tap e", "reload": "tap r", "pistol": "tap 2", "primary": "tap 3"}.get(h)
             if cmd:

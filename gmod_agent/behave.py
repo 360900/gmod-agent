@@ -36,6 +36,7 @@ MODES = ("group", "search", "explore", "hunt", "cover", "hold")
 TICK = 0.2
 SEEN_S = 6.0          # a player not seen for this long is gone for following
 CLOSE_U = 240.0       # ~6 m: close enough to look at
+NEAR_BODY_U = 320.0   # ~8 m: a body this close gets searched on the way
 
 
 class Behaviours:
@@ -164,6 +165,15 @@ class Behaviours:
 
     # the behaviours ------------------------------------------------------------------------------
     def _group(self, now: float) -> None:
+        # a body close by that nobody searched: search it first, as anyone would (not under fire)
+        if not self._live("hands") and not self.game.body.under_fire(4.0):
+            pose = self.game.pose.current(1.0) if getattr(self.game, "pose", None) is not None else None
+            for b in self._bodies(now):
+                if pose is not None and b.pos is not None and math.dist(pose.feet[:2], b.pos[:2]) < NEAR_BODY_U:
+                    self._run("hands", f"id {b.id}")
+                    return
+        if self._live("hands"):
+            return                               # searching: the legs wait
         if self._live("legs"):
             cmd = self._doing("legs") or ""
             # following someone who's gone: pick again

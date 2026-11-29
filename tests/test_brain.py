@@ -853,3 +853,11 @@ class BehaviourTest(unittest.TestCase):
         b._end_all("test")
         b.tick(now)
         self.assertEqual(b.mode, "group")
+
+    def test_group_searches_a_body_close_by_first(self):
+        g, ran, now = self.game()
+        g.body.under_fire = lambda within=4.0: False
+        body = g.world.add("body", (150.0, 0.0, 0.0))
+        g.world.add("player", (300.0, 0.0, 0.0))
+        g.behave.tick(now)
+        self.assertEqual(ran, [f"id {body.id}"])                     # the body first, then the group
