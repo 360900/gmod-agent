@@ -60,6 +60,7 @@ GOAL comes from your boss. It is the long-term plan: who is who, where to go, wh
 What happens on the screen right now (a fight, a kill, someone shooting, someone hurt) is YOUR job. Decide it yourself at once. Never wait for the GOAL to change.
 When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, walk and turn to find it.
 STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
+BLOCKED means the legs cannot go that way. When the text says BLOCKED, do not answer the same "go" again: go another way, go to a spot ("point") beside the thing in the way, or jump over it.
 NEWS is what other players said in voice or chat and what the game announced in the last seconds.
 Everybody in this game carries a gun. A person who only holds or aims a gun is not shooting and is not an enemy.
 
