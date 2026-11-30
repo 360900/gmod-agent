@@ -42,7 +42,11 @@ EVENT_KINDS = {"chat", "game", "status", "heard", "said", "hit", "instinct", "ac
 URGENT = {"status", "hit", "instinct", "action"}
 QUIET = {"said", "sound"}         # told on the next turn, but no reason for one: our own voice, noises
 SCHEMA = {"type": "object", "properties": {"notes": {"type": "string"}, "goal": {"type": "string"},
-          "say": {"type": "string"}}, "required": ["notes", "goal", "say"], "additionalProperties": False}
+          "say": {"type": "string"}, "click": {"type": "string", "pattern": "^([0-9]{1,4},[0-9]{1,4})?$"},
+          "key": {"enum": ["", "shop"]}},
+          "required": ["notes", "goal", "say", "click", "key"], "additionalProperties": False}
+WINDOW_W = 1568      # pixels across of the picture while a window of the game is open: its buttons must be readable
+WINDOW_GAP = 1.5     # seconds between turns while one is open: a click, then the next picture
 TIMEOUT = 90.0
 STILL_S = 8.0      # in one place this long is worth telling the planner
 # measured: most of a call is the model thinking (it can't be switched off), and this line halves it
@@ -52,7 +56,7 @@ LEAN_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEM
             "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1", "ENABLE_TOOL_SEARCH": "false",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
 
-SYSTEM = """You are the mind of one player in Garry's Mod, game mode Trouble in Terrorist Town (TTT), on a public server with real people. You never touch the controls yourself.
+SYSTEM = """You are the mind of one player in Garry's Mod, game mode Trouble in Terrorist Town (TTT), on a public server with real people. You never touch the controls yourself, except in the game's own windows (see "Windows" below).
 
 A small, fast vision model (4 billion parameters) plays the body several times every second. It decides every movement, every look and every key itself, and it handles what happens in the moment on its own: your answer comes seconds too late for a fight. You give it a GOAL. It is extremely limited: treat it as an imbecile. It understands only short, literal, simple sentences about things it can see on the screen. It knows nothing about TTT, remembers nothing except your current GOAL and infers nothing. So whatever it has to do the moment something happens (someone kills in front of it, a body turns out to be innocent, someone gives a reason for a kill, someone it should protect is attacked) must stand in the GOAL beforehand, as plain "if ..., then ..." sentences. On its own it only looks at the people on the screen, goes toward what the GOAL names and shoots back at whoever hurts it. It remembers where the people it has seen were last, and can go back there when the GOAL names them.
 
@@ -71,7 +75,15 @@ Every turn:
 1. Understand the round from the screen, the events, the people and the small model's reports: your role, who is who, who did what, who is suspicious, who is proven innocent or traitor. Think like a skilled, fair human player who wants to win as their role and follows the server rules. Skilled players never sit idle: they move with purpose, stay where the action is, and know at all times where every player near them is and what they are doing. With no better place to be, a player roams: through the places not seen yet this round, looking around in each, because that is how bodies, fights and people are found. People are what the roaming was for: then stay with them, watch and take part.
 2. goal: the GOAL. What to achieve, where to go, whom to stay with and whom to keep watching, what to do when something happens, and exactly who may be shot and why (if nobody may be shot, say so). Short, literal sentences, at most 6. It is a long-term plan: it changes when the situation changes (a death, a body, a KOS, a new suspicion, a new place to be), not because the picture moved. While the current GOAL still fits, answer "same". A new GOAL replaces the old one completely, so repeat in it what still applies. A GOAL the body cannot act on is never "same": when THE BODY HAS NOT LEFT ITS PLACE and you did not tell it to wait there, or its reports repeat with nothing on the screen, write a GOAL about what its screen shows now.
 3. say: one short, natural line for voice chat if a person would say something now, else "". Talk like a friendly regular: answer people who talk to you (lines marked TO YOU first), never reveal a Traitor role or Traitor plans, never talk when dead.
-4. notes: your memory of the round (role, deaths, KOS calls, suspicions with reasons, proven innocents, plans). You see only your last notes, so keep everything that still matters. At most 800 characters. When nothing in them changes, answer "same".
+4. click and key: "" unless a window of the game is to be worked or the shop opened, see "Windows".
+5. notes: your memory of the round (role, deaths, KOS calls, suspicions with reasons, proven innocents, plans). You see only your last notes, so keep everything that still matters. At most 800 characters. When nothing in them changes, answer "same".
+
+Windows:
+The game opens windows that take the mouse: the report when a round ends, the shop, the search window of a body. The small model cannot point at a button, so while such a window is open (your input says so, and the picture is then the whole screen, sharp) YOU work it, one click a turn:
+- click: the spot to click as "x,y" in thousandths of the picture's width and height, from its top left corner ("500,500" is the middle). Put it on the middle of the button, icon or tab. After the click you get the next picture.
+- Close a window you are done with: its Close button, or the X in its corner. The body sees nothing while one is open.
+- key "shop": opens the shop. Only a Traitor or a Detective has one, only while the round runs, and what is in it costs credits. Open it when something in it would help now, click the item, then its buy button, then close the window.
+With no window open, click does nothing. Never click in the game's main menu or its console: those are the user's.
 
 Background knowledge:
 """
@@ -174,6 +186,8 @@ class Planner:
                 ev.append(f"{now - e.t:.0f}s ago VOICE {name}{to_you}: {e.text}")
             else:
                 ev.append(f"{now - e.t:.0f}s ago {e.kind}: {e.text}")
+        if g.window_open():
+            lines.append("A WINDOW OF THE GAME IS OPEN AND HAS THE MOUSE: the picture is the whole screen. Work it or close it (click).")
         lines.append("NEW EVENTS:\n" + ("\n".join(ev[-25:]) or "none"))
         if sounds:
             lines.append("LOUD SOUNDS SINCE YOUR LAST TURN: " + "; ".join(
@@ -217,8 +231,24 @@ class Planner:
                 g.events.add("system", "The planner answers again")
             fails, cursor = 0, upto
 
+    def _hands(self, click: str, key: str, window: bool) -> None:
+        """The planner's own hands: a click in a window of the game that was open when it looked
+        and still is, or the key that opens the shop."""
+        g = self.game
+        if not g.driving():
+            return
+        if click and window and g.window_open():
+            x, y = (min(1000, int(v)) / 1000 for v in click.split(","))
+            g.click_at(x, y)
+            g.events.add("action", f"clicked in the window at {click}")
+        elif key == "shop" and not g.window_open():
+            g.input.tap(g.input.code("c"))
+            g.events.add("action", "pressed the shop key")
+
     def due(self, new, waited: float) -> bool:
         """Time for a turn?"""
+        if self.game.window_open():      # the planner works it, click by click
+            return waited >= WINDOW_GAP
         if any(e.kind in URGENT or e.kind in ("heard", "chat") and self.game.addressed(e.text) for e in new):
             return waited >= MIN_GAP
         return waited >= (TALK_GAP if any(e.kind not in QUIET for e in new) else IDLE_GAP)
@@ -229,7 +259,12 @@ class Planner:
         g = self.game
         epoch = self.epoch
         buf = io.BytesIO()
-        g.actor.image.save(buf, "JPEG", quality=80)
+        window = g.window_open()
+        if window:      # the whole screen, sharp, without the actor's marks: buttons and icons are small
+            frame = g.capture.frame().convert("RGB")
+            frame.resize((WINDOW_W, round(WINDOW_W * frame.height / frame.width))).save(buf, "JPEG", quality=88)
+        else:
+            g.actor.image.save(buf, "JPEG", quality=80)
         text = self._input(events)
         t, before = time.perf_counter(), self.spent
         d = self._call(buf.getvalue(), text)
@@ -250,6 +285,7 @@ class Planner:
             g.actor.set_goal(self.goal)   # "same" renews it too
         if self.say and g.speech is not None and g.speech.can_speak and g.driving() and not g.body.dead:
             g.speech.say(self.say, False)
+        self._hands(d.get("click", ""), d.get("key", ""), window)
         if logf is not None:
             logf.write(json.dumps({"t": time.time(), "latency": round(self.latency, 2), "cost": round(self.spent - before, 4),
                                    "total": round(self.spent, 2), "input": text, **d}) + "\n")

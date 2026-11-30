@@ -19,7 +19,7 @@ and drops, a trigger that fires only while that very person is under the crossha
   every answer that says so, and is held back by the guard whenever someone else is under the
   crosshair.
 - keys: tapped, the same key at most once a second; `use` that comes with a look target waits
-  until the eyes are on it; a click only while a menu has the mouse (in play it would fire the gun).
+  until the eyes are on it. Clicks in the game's windows are the planner's (planner._hands).
 """
 
 from __future__ import annotations
@@ -300,12 +300,4 @@ class Executor:
             wait = k == "use" and look is not None    # E is for what the eyes were just sent to
             brain.add("tap", T.HANDS, P.MODEL, OWNER, args={"keys": [TAPS[k]], "look": look}, ttl=2 if wait else 1,
                       guard=eyes_on if wait else None, supersede=False, why=k)
-        elif k == "click":
-            px = self._pixel(a, frame)
-            # while the game holds the mouse a click is a shot; the game's own menu is the user's
-            if px is not None and g.menu_open() and not g.game_menu():
-                try:
-                    g.click_at(px[0] / frame.width, px[1] / frame.height)
-                except Exception as exc:
-                    log.debug("executor click: %s", exc)
 

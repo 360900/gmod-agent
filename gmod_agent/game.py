@@ -480,6 +480,11 @@ class Game:
         con = getattr(self, "conlog", None)
         return bool(con is not None and con.pos_t and self.menu_open() and time.monotonic() - con.pos_t > 1.5)
 
+    def window_open(self) -> bool:
+        """A window of the game has the mouse (a round report, the shop, a body's search window):
+        the planner works those; never the game's own menu or console."""
+        return self.menu_open() and not self.game_menu()
+
     def turned_since(self, t: float) -> tuple[float, float]:
         """Yaw and pitch turned since time t (to place what a frame of that moment showed)."""
         log_ = list(self.turn_log)

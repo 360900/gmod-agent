@@ -91,13 +91,13 @@ key: one key to press now. "-" = no key.
   jump = jump. crouch = crouch. use = press E on what is under the crosshair (a door, a button, a dead body).
   reload = reload the gun. zoom = right mouse button (scope in or out, special weapon action).
   slot1 to slot6 = take the weapon in that slot. drop = drop the weapon in the hand.
-  click = click the mouse on the spot in "point" (only when a menu or window is open)."""
+A window of the game on the screen (a report, a shop, a search window) is your boss's to click: do not try to close it."""
 
 PLACE = 80.0    # units (2 m): moving less than this is staying in place
 GOS = ["stay", "forward", "back", "left", "right", "point"]
 LOOKS = ["keep", "left", "right", "behind", "up", "down", "point"]
 KEYS = ["-", "jump", "crouch", "use", "reload", "zoom", "slot1", "slot2", "slot3", "slot4", "slot5", "slot6",
-        "drop", "click"]
+        "drop"]
 
 
 def schema(labels: list[str], away: list[str] = (), ways: list[str] = ()) -> dict:

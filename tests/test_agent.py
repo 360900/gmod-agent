@@ -1,5 +1,6 @@
 """The actor (small model), the executor (its answers as the body's action) and the planner."""
 
+import io
 import json
 import time
 import types
@@ -345,26 +346,6 @@ class ExecutorTest(World):
         self.apply(g, answer(go="stay"))
         self.assertEqual(g.executor.still_text(), "")
 
-    def test_a_click_only_goes_to_a_menu(self):
-        g = self.game()
-        clicks = []
-        g.click_at = lambda fx, fy: clicks.append((fx, fy))
-        self.apply(g, answer(key="click", point="500,250"))    # the game holds the mouse: it would be a shot
-        self.assertEqual(clicks, [])
-        g.focus.cursor_free = lambda: True                      # a menu has it
-        self.clock.t += 2
-        self.apply(g, answer(key="click", point="500,250"))
-        self.assertEqual(clicks, [(0.5, 0.25)])
-        # the game's own menu or console (the position key answered before, and is silent now): the user's
-        self.clock.t += 2
-        g.conlog = types.SimpleNamespace(pos_t=self.clock.t - 5)
-        self.apply(g, answer(key="click", point="900,10"))
-        self.assertEqual(len(clicks), 1)
-        self.clock.t += 2
-        g.conlog.pos_t = self.clock.t                           # a window of the round: the key still answers
-        self.apply(g, answer(key="click", point="900,10"))
-        self.assertEqual(len(clicks), 2)
-
     def test_no_shoot_never_pulls_the_trigger(self):
         g = self.game()
         g.cfg.shoot = False
@@ -518,6 +499,31 @@ class PlannerTest(unittest.TestCase):
         self.assertTrue(due([g.events.add("heard", "sonnet, where are you")], 1.5))   # spoken to: at once
         self.assertTrue(due([g.events.add("hit", "took 30 damage")], 1.5))
         self.assertFalse(due([g.events.add("said", "hello"), g.events.add("sound", "shot", label="gunshot")], 5))
+
+    def test_the_planner_works_the_games_windows_and_opens_the_shop(self):
+        g = make_game()
+        p = g.planner
+        g.actor.image = Image.new("RGB", (64, 36))
+        clicks, taps, sent = [], [], []
+        g.click_at = lambda fx, fy: clicks.append((fx, fy))
+        g.input.tap = lambda code, hold=0.03: taps.append(code)
+        answer = {"goal": "same", "say": "", "notes": "same", "click": "610,657", "key": ""}
+        p._call = lambda jpeg, text: (sent.append((Image.open(io.BytesIO(jpeg)).size, text)), dict(answer))[1]
+        p.turn([])                                                   # no window: a click is nothing
+        self.assertEqual((clicks, sent[-1][0]), ([], (64, 36)))
+        answer.update(click="", key="shop")
+        p.turn([])
+        self.assertEqual(taps, [g.input.code("c")])
+        g.focus.cursor_free = lambda: True                           # the shop has the mouse now
+        self.assertTrue(p.due([], 2) and not p.due([], 1))           # worked click by click, not every 12 s
+        answer.update(click="610,657", key="")
+        p.turn([])
+        self.assertEqual(clicks, [(0.61, 0.657)])
+        self.assertEqual(sent[-1][0][0], 1568)                       # the whole screen, sharp
+        self.assertIn("A WINDOW OF THE GAME IS OPEN AND HAS THE MOUSE", sent[-1][1])
+        g.conlog = types.SimpleNamespace(pos_t=time.monotonic() - 5, role="", round_state=3)   # the game's own menu: the user's
+        p.turn([])
+        self.assertEqual(len(clicks), 1)
 
     def test_same_keeps_the_goal_and_the_notes_and_renews_the_goal(self):
         g = make_game()

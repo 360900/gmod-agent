@@ -61,7 +61,9 @@ Runs on **Windows** and **Linux**.
 - **Planner:** Claude through Claude Code (`claude -p`), so it runs on your Claude subscription,
   not per-token API billing. It takes a turn when something happens (someone talks, a body is
   found, a hit, a shot of ours) and every 12 seconds otherwise: it writes the actor's GOAL in
-  short literal sentences, decides what to say, and keeps notes on the round.
+  short literal sentences, decides what to say, and keeps notes on the round. The game's own
+  windows (the round report, the shop, a body's search window) are its to work, a click a
+  turn: the small model cannot point at a button.
 - **Watching:** `gmod-agent --watch` sends no input: both models decide while you play, and
   their answers are logged with your position (see Data below).
 
