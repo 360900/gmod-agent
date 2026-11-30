@@ -93,6 +93,14 @@ class EventLog:
             return [e for e in self.items if e.id > after_id]
 
 TURN_RATE_MIN, TURN_RATE_MAX = 15.0, 200.0   # mouse counts per ms (227 counts/deg: 66 to 880 deg/s)
+def shoot_back(on_screen) -> str:
+    """What to answer when shot at, given the numbers on the frame."""
+    if not on_screen:
+        return "Nobody is on the screen: the shooter is out of sight. Turn to find them (look = left, right or behind)."
+    who = on_screen[0] if len(on_screen) == 1 else f"their number ({', '.join(on_screen[:-1])} or {on_screen[-1]})"
+    return f"SHOOT BACK NOW at the person who is aiming at you: shoot = {who}."
+
+
 STUCK = ('THE LEGS ARE BLOCKED: the player walks against something and does not move. The same "go" does not work now. '
          "Turn the eyes away from it (look = left, right or behind) and go where the way is open.")
 TRIED_S = 20.0          # both gun keys pressed within this and still no gun in hand: there is none
@@ -551,10 +559,7 @@ class Game:
         text = f"YOU ARE BEING HURT {what}: lost {body.last_damage} health just now."
         if not self.being_shot():
             return text
-        if not on_screen:
-            return text + " Nobody is on the screen: the shooter is out of sight. Turn to find them (look = left, right or behind)."
-        who = on_screen[0] if len(on_screen) == 1 else f"their number ({', '.join(on_screen[:-1])} or {on_screen[-1]})"
-        return text + f" SHOOT BACK NOW at the person who is aiming at you: shoot = {who}."
+        return text + " " + shoot_back(on_screen)
 
     @staticmethod
     def loud(e: Event) -> str:

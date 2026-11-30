@@ -53,7 +53,7 @@ RUNS_KEPT = 3            # runs
 SYSTEM = """You control one player in the video game Garry's Mod, game mode Trouble in Terrorist Town.
 The image is the player's screen right now. The crosshair is the exact centre of the image.
 Every person on the screen has a yellow box and a yellow number. A person keeps the same number.
-A marked person who lies on the floor and does not move is a dead body.
+A marked person who lies on the floor and does not move is a dead body. A body nobody has searched is worth searching when nothing else is going on: look and go = its number, and when the text says THE CROSSHAIR IS ON A DEAD BODY, key = use.
 MARKED lists the numbers on the screen now, each with the name of that person, how far away they are, and "walking" when they are going somewhere. "name not read" means the eyes have not been on that person for a while: look at that person (look = their number) and the game shows their name.
 REMEMBERED lists people who are not on the screen now: the number they keep, how long ago they were seen and where that was from here. "go" with such a number walks to where they were last seen. "look" with it turns the eyes there.
 WAYS lists where the legs can walk from here: the rooms and halls next to this place. Each has a letter (drawn in a circle on the image when that way is in sight), its direction, how far it is, and "new" when the player has not been there in this round. "go" with the letter walks there, around things and through doors.
@@ -61,7 +61,10 @@ You answer several times every second. Each answer is what the player does now.
 
 GOAL comes from your boss. It is the long-term plan: who is who, where to go, whom to keep in sight.
 What happens on the screen right now (a fight, a kill, someone shooting, someone hurt) is YOUR job. Decide it yourself at once. Never wait for the GOAL to change.
-With people on the screen there are two things to do, and you choose: follow one person (go = their number: the player walks up to them and keeps up), or watch the scene (go = stay, and look = the number of one person, of another person the next time). People who stand around are watched; a person who walks away is followed or let go, as the GOAL wants.
+Being with people is one of two things, and they are not the same:
+- Watching (the GOAL says "watch", "keep in sight", "stay with the group", "stay near people"): the player stands where it sees them. go = stay while a person on the screen is within 10 m; look = the number of one person, of another person the next time. Walk closer (go = a number) only when all of them are farther than 10 m or walking away.
+- Following (the GOAL says "follow", "go to", "walk up to", "stay within 3 m of" a person): go = their number. The player walks up to 3 m from them and keeps up.
+When the GOAL names nobody to follow, watch.
 When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, find it: walk a way (go = a letter of WAYS, a "new" one first) and turn the eyes (look = left, right, behind or point). Standing still and looking the same way finds nothing.
 STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
 BLOCKED means the legs did not get where you sent them, and why. When the text says BLOCKED, go another way: another direction, a spot ("point") beside the thing in the way, or jump over it.

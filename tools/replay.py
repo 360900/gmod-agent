@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from gmod_agent import actor as A  # noqa: E402
 from gmod_agent import planner as PL  # noqa: E402
+from gmod_agent.game import shoot_back  # noqa: E402
 
 PORT = 9942      # a server of its own, next to the daemon's
 
@@ -56,7 +57,8 @@ def looks(run: Path) -> list[dict]:
             lines.append("MARKED: " + ("; ".join(f"{x} = " + ("body on the floor" if x[0] == "B" else "name not read")
                                                  for x in d["labels"]) or "nobody"))
             if hurt:
-                lines.append(f"YOU ARE BEING HURT by a gunshot: lost {hurt.group(1)} health just now.")
+                lines.append(f"YOU ARE BEING HURT by a gunshot: lost {hurt.group(1)} health just now. "
+                             + shoot_back(d["labels"]))
             elif seen:
                 lines.append("Nobody is hurting the player.")
             out.append({"t": d["t"], "frame": run / "looks" / d["img"], "context": "\n".join(lines),
