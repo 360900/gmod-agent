@@ -51,7 +51,7 @@ class Config:
     player_name: str = ""      # the in-game name, so the planner recognizes itself
     voice: str = "pocket"      # text-to-speech voice, see speech.Voice (Pocket TTS as MrHat)
     speech_model_dir: Path | None = None
-    instincts: bool = True     # the shoot-back reflex and the safety stops
+    instincts: bool = True     # the shoot-back reflex
     actor: str = "auto"        # the small vision model: auto (llama.cpp), off, or an OpenAI-compatible URL
     actor_model: str = "ggml-org/Qwen3.5-4B-GGUF:Q4_K_M"
     planner_model: str = "sonnet"
