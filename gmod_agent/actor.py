@@ -54,13 +54,14 @@ SYSTEM = """You control one player in the video game Garry's Mod, game mode Trou
 The image is the player's screen right now. The crosshair is the exact centre of the image.
 Every person on the screen has a yellow box and a yellow number. A person keeps the same number.
 A marked person who lies on the floor and does not move is a dead body.
-MARKED lists the numbers on the screen now, each with the name of that person. "name not read" means the eyes have not been on that person for a while: look at that person (look = their number) and the game shows their name.
+MARKED lists the numbers on the screen now, each with the name of that person, how far away they are, and "walking" when they are going somewhere. "name not read" means the eyes have not been on that person for a while: look at that person (look = their number) and the game shows their name.
 REMEMBERED lists people who are not on the screen now: the number they keep, how long ago they were seen and where that was from here. "go" with such a number walks to where they were last seen. "look" with it turns the eyes there.
 WAYS lists where the legs can walk from here: the rooms and halls next to this place. Each has a letter (drawn in a circle on the image when that way is in sight), its direction, how far it is, and "new" when the player has not been there in this round. "go" with the letter walks there, around things and through doors.
 You answer several times every second. Each answer is what the player does now.
 
 GOAL comes from your boss. It is the long-term plan: who is who, where to go, whom to keep in sight.
 What happens on the screen right now (a fight, a kill, someone shooting, someone hurt) is YOUR job. Decide it yourself at once. Never wait for the GOAL to change.
+With people on the screen there are two things to do, and you choose: follow one person (go = their number: the player walks up to them and keeps up), or watch the scene (go = stay, and look = the number of one person, of another person the next time). People who stand around are watched; a person who walks away is followed or let go, as the GOAL wants.
 When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, find it: walk a way (go = a letter of WAYS, a "new" one first) and turn the eyes (look = left, right, behind or point). Standing still and looking the same way finds nothing.
 STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
 BLOCKED means the legs did not get where you sent them, and why. When the text says BLOCKED, go another way: another direction, a spot ("point") beside the thing in the way, or jump over it.
@@ -71,7 +72,7 @@ Fill every field:
 see: what is happening right now. At most 6 words.
 go: where the legs walk.
   stay = stand still. forward, back, left, right = walk that way.
-  a number = walk to the person with that number.
+  a number = walk up to the person with that number, to 3 m from them, and keep up with them.
   a letter = walk that way of WAYS.
   point = walk to the spot in "point".
 look: where the eyes and the gun point.
@@ -136,7 +137,6 @@ class Actor:
         self.last_t = 0.0
         self.image = None                      # the newest marked image (the planner sees it too)
         self.reports: deque = deque(maxlen=40)   # what it saw in the last ~12 s, for the planner
-        self.history: deque = deque(maxlen=2)    # its last answers (go, look); a turn of the eyes is over: keep
         self.place: tuple | None = None          # (where, since when) the body has stayed within PLACE
         self.numbers: dict[str, int] = {}        # entity id -> the number that person keeps on the screen
         self.latency = 0.0
@@ -274,11 +274,16 @@ class Actor:
                    stroke_fill=(0, 0, 0))
         return im
 
-    @staticmethod
-    def _who(lab: str, e) -> str:
+    def _who(self, lab: str, e, here=None) -> str:
         """One person of the MARKED line: the name the game showed under the crosshair, if the
-        eyes have been on them, and what the body noted about them ("shot at me")."""
-        return f"{lab} = {e.name or 'name not read'}" + (f" ({'; '.join(e.notes[-2:])})" if e.notes else "")
+        eyes have been on them; how far they are and whether they are walking (`here`: our feet,
+        for those on the screen); and what the body noted about them ("shot at me")."""
+        from .worldmodel import WALKING
+
+        far = ""
+        if here is not None and e.pos is not None:
+            far = f", {math.dist(here[:2], e.pos[:2]) * 0.0254:.0f} m" + (", walking" if e.speed > WALKING else "")
+        return f"{lab} = {e.name or 'name not read'}{far}" + (f" ({'; '.join(e.notes[-2:])})" if e.notes else "")
 
     def _remembered(self, marks) -> list[tuple[str, object]]:
         """(label, entity) of the people who keep a number but are not on this frame, newest
@@ -320,7 +325,9 @@ class Actor:
         con = getattr(g, "conlog", None)
         if con is not None and con.role and con.round_state == 3:
             lines.append(f"ROLE: {con.role}")
-        lines.append(f"MARKED: {'; '.join(self._who(lab, e) for lab, e, _ in marks) or 'nobody'}")
+        pose = g.pose.current(1.0) if getattr(g, "pose", None) is not None else None
+        here = pose.feet if pose is not None else None
+        lines.append(f"MARKED: {'; '.join(self._who(lab, e, here) for lab, e, _ in marks) or 'nobody'}")
         if away:
             lines.append("REMEMBERED (not on the screen now): "
                          + "; ".join(f"{self._who(lab, e)}, {self._where(e)}" for lab, e in away))
@@ -328,16 +335,10 @@ class Actor:
             lines.append("WAYS: " + "; ".join(w.text for w in ways))
         if news := g.news_text():
             lines.append(news)
-        # It copies what it is shown of itself (measured). That carries a walk to someone over many
-        # looks. A "stand still" it locks in (82% of looks with nobody on the screen, 15% without
-        # it), and once on a lettered way it passed people by (walked to one in 10% of looks, 68%
-        # without it). So of its last answers only those about a person still on offer are shown,
-        # and none after a failure.
-        people = {lab for lab, *_ in marks} | {lab for lab, _ in away}
-        kept = [f"go {go}, look {look}" for go, look in self.history if go in people or look in people]
-        if kept and not blocked and not stuck and people & set(self.history[-1]):
-            lines.append("YOUR LAST ANSWERS: " + " | ".join(kept))
-        lines += [x for x in (g.body_text(), stuck) if x]
+        # Its own last answers are not shown: it copies them (measured), which locked in standing
+        # still, then lettered ways past people, then one person it walked into. Every look decides
+        # anew from what is the case.
+        lines += [x for x in (g.floor_text(), g.body_text(), stuck) if x]
         if hurt := g.hurt_text():
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)
@@ -396,9 +397,6 @@ class Actor:
                     continue
                 self.looks += 1
                 self.last, self.last_t, self.image = a, time.monotonic(), im
-                # without "shoot": whom the trigger is on is in SHOOTING, and a look that wanted someone
-                # shot must not talk the next one into it
-                self.history.append((a["go"], "keep" if a["look"] in LOOKS else a["look"]))
                 pose = g.pose_tuple()
                 if pose is not None and (self.place is None or math.dist(pose[0], self.place[0]) > PLACE):
                     self.place = (pose[0], time.monotonic())

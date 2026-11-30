@@ -95,6 +95,8 @@ class EventLog:
 TURN_RATE_MIN, TURN_RATE_MAX = 15.0, 200.0   # mouse counts per ms (227 counts/deg: 66 to 880 deg/s)
 STUCK = ('THE LEGS ARE BLOCKED: the player walks against something and does not move. The same "go" does not work now. '
          "Turn the eyes away from it (look = left, right or behind) and go where the way is open.")
+FLOOR_AHEAD = 160.0     # units in front of the body that floor_text looks at
+DROP = 60.0             # a step down of less than this (1.5 m) is not worth a line
 SEARCH = ("THE CROSSHAIR IS ON A DEAD BODY that nobody has searched. Walk up to it (go = point, point = 500,500) "
           "and search it (key = use).")
 STUCK_DOOR = "THE LEGS ARE BLOCKED BY A CLOSED DOOR right ahead. key = use opens it."
@@ -575,6 +577,33 @@ class Game:
         h = math.radians(p.yaw)
         door = nav.door_near((p.feet[0] + 48 * math.cos(h), p.feet[1] + 48 * math.sin(h), p.feet[2] + 40), 72.0)
         return door is not None and nav.doors()[door]["usable"] == "use"
+
+    def floor_text(self) -> str:
+        """Where the floor ends in front of the body, how far down it goes and what the fall costs
+        (from the map: the plan where it has one, the solid shapes where it has none). The actor
+        checks its own steps; this is what it has to check them with."""
+        nav = self.maps.nav if getattr(self, "maps", None) else None
+        pose = self.pose.current(1.0) if getattr(self, "pose", None) is not None else None
+        view = self.pose.world_yaw() if pose is not None else None
+        if nav is None or view is None or self.body.dead:
+            return ""
+        if nav.locate(pose.feet) is not None:
+            pr = nav.probe(pose.feet, view, FLOOR_AHEAD)
+            at = pr["safe_dist"]
+        else:
+            pr, at = next(((p, d) for d in (48.0, 96.0, 144.0) if (p := nav.drop_ahead(pose.feet, view, d))["reason"]), ({}, 0))
+        why, m = pr.get("reason"), f"{at * 0.0254:.0f} m"
+        if why == "hazard":
+            return f"FIRE, LAVA OR A HURT ZONE IS {m} AHEAD. forward walks into it."
+        if why == "void":
+            return f"THE FLOOR ENDS {m} AHEAD: open air, a deadly fall. forward walks over the edge."
+        if why != "drop" or (pr.get("drop") or 0) < DROP:
+            return ""
+        from .world.navgrid import ttt_fall_damage
+
+        cost = float(ttt_fall_damage(pr["drop"]))
+        harm = "deadly" if cost >= 100 else f"costs about {cost:.0f} health" if cost >= 1 else "no harm"
+        return f"THE FLOOR ENDS {m} AHEAD: a drop of {pr['drop'] * 0.0254:.0f} m ({harm}). forward walks over the edge."
 
     def body_text(self) -> str:
         """The game prints "Unidentified body" under the crosshair on a body nobody has searched.

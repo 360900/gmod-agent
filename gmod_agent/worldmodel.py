@@ -32,6 +32,7 @@ PERSON_H = 72.0          # Source player height, units
 MATCH_SPEED = 400.0      # u/s a player can plausibly have moved between sightings (+ margin)
 RECALL_S = 3.0           # out of sight longer than this, a detection nearby is not taken for them
 FORGET_PLAYER_S = 60.0   # unseen players drop out of the picture after this
+WALKING = 110.0          # units a second over the floor: faster than this they are walking somewhere
 BODY = "Unidentified body"   # what the game prints under the crosshair on a body nobody has searched
 BODY_NOTE = "a dead body nobody has searched"
 NAME_S = 30.0            # a name not read again for this long is dropped: names change, a look reads it anew
@@ -50,6 +51,8 @@ class Entity:
     notes: list[str] = field(default_factory=list)
     name_t: float = 0.0                     # when the name was last read off the screen (or announced)
     name_votes: tuple[str, int] = ("", 0)   # a reading that has to repeat before it becomes the name
+    speed: float = 0.0                      # how fast they move over the floor, units a second (see WALKING)
+    track: tuple | None = None              # (where, when) the speed was last taken from
     missed: float = -1.0                    # `seen` as it was when a walk to where they were found nobody
 
     def __post_init__(self):
@@ -162,6 +165,11 @@ class WorldModel:
                     e = Entity(f"p{next(self._ids)}", pos, now)
                     self.entities[e.id] = e
                 taken.add(e.id)
+                if pos is not None:      # how fast they move: over two thirds of a second at least (a step of the placing is noise)
+                    if e.track is None or frame_t - e.track[1] > 3.0:
+                        e.speed, e.track = 0.0, (pos, frame_t)
+                    elif frame_t - e.track[1] >= 0.65:
+                        e.speed, e.track = math.dist(pos, e.track[0]) / (frame_t - e.track[1]), (pos, frame_t)
                 e.pos = pos if pos is not None else e.pos
                 e.box, e.box_t, e.seen = tuple(float(v) for v in b[:4]), frame_t, now
                 e.yaw_total_at_box, e.pitch_at_box = yaw_then, pitch_then

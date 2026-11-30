@@ -187,7 +187,7 @@ class Executor:
             what = ("follow", ids[go])
             if not self._keep(self.legs, what, 20):
                 it = brain.add("move", T.LEGS, P.MODEL, OWNER, {"entity": ids[go], "ref": ids[go]},
-                               {"near": 100.0, "follow": True}, ttl=20, why=f"walk to {go}", on_end=self._walked)
+                               {"near": 120.0, "follow": True}, ttl=20, why=f"walk to {go}", on_end=self._walked)
                 self.legs = (what, it)
             return
         px = self._pixel(a, frame) if go == "point" else None

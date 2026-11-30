@@ -338,10 +338,8 @@ class ExecutorTest(World):
         self.apply(g, answer(go="1"), {"1": "p3"})                   # out of sight now: the clock starts
         self.clock.t += 1
         self.apply(g, answer(go="1"), {"1": "p3"})
-        g.actor.history.append(("1", "keep"))
         ctx = g.actor._context([], [("1", bob)])
         self.assertIn("THE PLAYER STANDS WHERE 1 WAS LAST SEEN (1 seconds now) AND 1 IS NOT THERE.", ctx)
-        self.assertNotIn("YOUR LAST ANSWERS", ctx)                   # what it did last leads nowhere: not shown
         self.assertTrue(it.live)                                     # nothing is ended for it: it decides
         self.assertEqual([lab for lab, _ in g.actor._remembered([])], ["1"])
         self.apply(g, answer(go="stay"))
@@ -665,6 +663,12 @@ class FakeNav:
     def los(self, a, b):
         return True
 
+    def locate(self, feet):
+        return True
+
+    def probe(self, feet, yaw, dist):
+        return {"safe_dist": dist, "reason": None, "drop": None, "lethal": False}
+
 
 class WaysTest(World):
     def at(self, g, x, y=0.0, yaw=0.0):
@@ -735,57 +739,80 @@ class WaysTest(World):
         self.assertEqual(sorted(w.region for w in self.at(g, 300.0)), [2, 4])
 
 
-class LastAnswersTest(unittest.TestCase):
-    """The actor copies what it is shown of itself: only answers that still lead somewhere are shown."""
-
-    def shown(self, g, marks=(), away=()):
-        return "YOUR LAST ANSWERS" in g.actor._context(list(marks), list(away))
-
-    def test_its_last_answers_are_shown_only_while_they_lead_somewhere(self):
-        g = make_game()
-        bob = Entity("p1", None, 0.0)
-        g.actor.history.extend([("A", "keep"), ("1", "1")])
-        ctx = g.actor._context([("1", bob, (0, 0, 9, 9))])
-        self.assertIn("YOUR LAST ANSWERS: go 1, look 1\n", ctx + "\n")      # only what was about a person
-        self.assertTrue(self.shown(g, away=[("1", bob)]))
-        self.assertFalse(self.shown(g))                             # 1 is no longer on offer
-        g.note_blocked("no way there on the map; pick another target")
-        self.assertFalse(self.shown(g, [("1", bob, (0, 0, 9, 9))]))   # it just failed
-        g.blocked = None
-        g.actor.history.append(("stay", "keep"))
-        self.assertFalse(self.shown(g, [("1", bob, (0, 0, 9, 9))]))   # standing still is not copied
-        g.actor.history.append(("A", "keep"))                       # nor a way: on one, it passed people by
-        self.assertFalse(self.shown(g, [("1", bob, (0, 0, 9, 9))]))
-        g.actor.history.append(("stay", "1"))                       # standing and watching someone goes on
-        self.assertTrue(self.shown(g, [("1", bob, (0, 0, 9, 9))]))
+class BlockedTest(unittest.TestCase):
+    """What the actor is told when the body does not get where it was sent."""
 
     def test_legs_that_push_against_something_are_said_so_until_the_body_moves(self):
         g = make_game()
         at = [(0.0, 0.0, 64.0)]
         g.pose_tuple = lambda: (at[0], (0.0, 0.0))
-        bob = [("1", Entity("p1", None, 0.0), (0, 0, 9, 9))]
-        g.actor.history.append(("1", "1"))
         g.note_stuck()
-        lines = g.actor._context(bob).split("\n")
+        lines = g.actor._context([]).split("\n")
         self.assertTrue(lines[-2].startswith("THE LEGS ARE BLOCKED") or lines[-1].startswith("THE LEGS ARE BLOCKED"))
-        self.assertFalse(self.shown(g, bob))                        # what it did last does not work: not shown
         at[0] = (40.0, 0.0, 64.0)                                   # it got away
-        self.assertNotIn("THE LEGS ARE BLOCKED", g.actor._context(bob))
-        self.assertTrue(self.shown(g, bob))
+        self.assertNotIn("THE LEGS ARE BLOCKED", g.actor._context([]))
 
     def test_legs_blocked_by_a_door_are_told_to_open_it(self):
         g = make_game()
         g.pose_tuple = lambda: ((0.0, 0.0, 64.0), (0.0, 90.0))
-        g.pose = types.SimpleNamespace(current=lambda age: types.SimpleNamespace(feet=(0.0, 0.0, 0.0), yaw=90.0))
+        g.pose = types.SimpleNamespace(current=lambda age: types.SimpleNamespace(feet=(0.0, 0.0, 0.0), yaw=90.0),
+                                       world_yaw=lambda: 90.0)
         asked = []
         doors = {7: {"usable": "use"}, 8: {"usable": "locked"}}
         g.maps = types.SimpleNamespace(nav=types.SimpleNamespace(
-            door_near=lambda at, radius: (asked.append([round(v) for v in at]), 7)[1], doors=lambda: doors))
+            door_near=lambda at, radius: (asked.append([round(v) for v in at]), 7)[1], doors=lambda: doors,
+            locate=lambda feet: True, probe=lambda feet, yaw, dist: {"safe_dist": dist, "reason": None}))
         g.note_stuck()
         self.assertIn("BLOCKED BY A CLOSED DOOR right ahead. key = use opens it.", g.actor._context([]))
         self.assertEqual(asked[-1], [0, 48, 40])                    # looked for just in front of the body
         g.maps.nav.door_near = lambda at, radius: 8                 # a door E does not open
         self.assertIn("Turn the eyes away from it", g.actor._context([]))
+
+
+class FactsTest(unittest.TestCase):
+    """What the actor is told so that it can check its own steps and choose whom to be with."""
+
+    def game(self, probe):
+        g = make_game()
+        pose = types.SimpleNamespace(feet=(0.0, 0.0, 0.0), eye=(0.0, 0.0, 64.0), yaw=0.0, pitch=0.0)
+        g.pose = types.SimpleNamespace(current=lambda age=1.0: pose, world_yaw=lambda: 0.0, at=lambda t, within=0.1: pose)
+        g.maps = types.SimpleNamespace(nav=types.SimpleNamespace(
+            locate=lambda feet: True, probe=lambda feet, yaw, dist: probe, region_of=lambda feet: -1))
+        return g
+
+    def test_where_the_floor_ends_ahead_is_said_with_what_the_fall_costs(self):
+        g = self.game({"safe_dist": 80.0, "reason": "drop", "drop": 120.0, "lethal": False})
+        self.assertIn("THE FLOOR ENDS 2 m AHEAD: a drop of 3 m (no harm). forward walks over the edge.", g.actor._context([]))
+        g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 40.0, "reason": "drop", "drop": 400.0, "lethal": True}
+        self.assertIn("a drop of 10 m (costs about 97 health)", g.actor._context([]))
+        g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 40.0, "reason": "void", "drop": None, "lethal": True}
+        self.assertIn("THE FLOOR ENDS 1 m AHEAD: open air, a deadly fall.", g.actor._context([]))
+        g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 40.0, "reason": "drop", "drop": 30.0, "lethal": False}
+        self.assertNotIn("THE FLOOR ENDS", g.actor._context([]))        # a step down is no news
+        g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 12.0, "reason": "wall", "drop": None, "lethal": False}
+        self.assertNotIn("THE FLOOR ENDS", g.actor._context([]))
+
+    def test_marked_people_come_with_their_distance_and_whether_they_walk(self):
+        g = self.game({"safe_dist": 160.0, "reason": None})
+        bob = Entity("p1", (200.0, 0.0, 0.0), 0.0, "Bob")
+        ann = Entity("p2", (0.0, 400.0, 0.0), 0.0, speed=180.0)
+        ctx = g.actor._context([("1", bob, (0, 0, 9, 9)), ("2", ann, (0, 0, 9, 9))])
+        self.assertIn("MARKED: 1 = Bob, 5 m; 2 = name not read, 10 m, walking", ctx)
+
+    def test_how_fast_a_seen_player_moves_is_taken_over_two_thirds_of_a_second(self):
+        g = make_game()
+        at = [(100.0, 0.0, 0.0)]
+        g.world._place = lambda b, W, H, pose: at[0]
+        t = time.monotonic()
+        box = (1230, 500, 1330, 900, 0.9)
+        g.world.observe_people([box], t, (2560, 1440))
+        at[0] = (130.0, 0.0, 0.0)
+        g.world.observe_people([box], t + 0.1, (2560, 1440))          # too soon to tell
+        (e,) = g.world.players()
+        self.assertEqual(e.speed, 0.0)
+        at[0] = (300.0, 0.0, 0.0)
+        g.world.observe_people([box], t + 1.0, (2560, 1440))
+        self.assertAlmostEqual(e.speed, 200.0)
 
 
 class RememberedTest(unittest.TestCase):
