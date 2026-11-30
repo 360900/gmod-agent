@@ -193,9 +193,9 @@ count who is left, see who just died (Confirmed Dead), and check names you heard
 
 ## Karma
 
-Every player has karma (1000 max, vanilla). Damaging or killing players on your own side lowers it;
+Every player has karma (3000 max). Damaging or killing players on your own side lowers it;
 hurting the other side does not. Low karma reduces the damage you deal next round and can get
-you kicked. Never shoot without a reason.
+you kicked. Never shoot without a reason. Karma ban: 800<
 
 ## Talking
 
