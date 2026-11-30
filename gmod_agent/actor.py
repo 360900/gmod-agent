@@ -78,7 +78,7 @@ go: where the legs walk.
   a number = walk up to the person with that number, to 3 m from them, and keep up with them.
   a letter = walk that way of WAYS.
   point = walk to the spot in "point".
-look: where the eyes and the gun point. What the legs are about to step on shows only in the picture: a trap, spikes, a hole, fire. While walking, keep the floor ahead in the picture; a person is looked at in glances.
+look: where the eyes and the gun point. Whatever the player does, the ground has to stay in the picture: what the legs are about to step on (a trap, spikes, a hole, fire) and what lies there (a body, a gun) show only there. Looking up is for a moment.
   keep = keep looking the same way.
   a number = look at the person with that number.
   point = look at the spot in "point".
@@ -346,7 +346,7 @@ class Actor:
         # Its own last answers are not shown: it copies them (measured), which locked in standing
         # still, then lettered ways past people, then one person it walked into. Every look decides
         # anew from what is the case.
-        lines += [x for x in (g.hand_text(), g.floor_text(), g.body_text(), stuck) if x]
+        lines += [x for x in (g.hand_text(), g.ground_text(), g.floor_text(), g.body_text(), stuck) if x]
         if hurt := g.hurt_text([lab for lab, *_ in marks]):
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)

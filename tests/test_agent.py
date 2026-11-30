@@ -906,6 +906,14 @@ class FactsTest(unittest.TestCase):
         self.assertIn("gun in hand, clip 40%", ctx)
         self.assertNotIn("NO GUN", ctx)
 
+    def test_eyes_that_point_up_past_the_ground_are_said_so(self):
+        g = make_game()
+        self.assertNotIn("THE GROUND", g.actor._context([]))
+        g.input.pitch = 32.0
+        self.assertIn("THE GROUND IS NOT IN THE PICTURE: the eyes point 32 degrees up. Bring it back: look = down.", g.actor._context([]))
+        g.input.pitch = -40.0                                    # looking down has the ground in it
+        self.assertNotIn("THE GROUND", g.actor._context([]))
+
     def test_marked_people_come_with_their_distance_and_whether_they_walk(self):
         g = self.game({"safe_dist": 160.0, "reason": None})
         bob = Entity("p1", (200.0, 0.0, 0.0), 0.0, "Bob")

@@ -104,6 +104,7 @@ def shoot_back(on_screen) -> str:
 STUCK = ('THE LEGS ARE BLOCKED: the player walks against something and does not move. The same "go" does not work now. '
          "Turn the eyes away from it (look = left, right or behind) and go where the way is open.")
 TRIED_S = 20.0          # both gun keys pressed within this and still no gun in hand: there is none
+GROUND_UP = 15.0        # degrees: eyes higher than this and the ground of the next steps is out of the picture
 FLOOR_AHEAD = 160.0     # units in front of the body that floor_text looks at
 DROP = 60.0             # a step down of less than this (1.5 m) is not worth a line
 SEARCH = ("THE CROSSHAIR IS ON A DEAD BODY that nobody has searched. Walk up to it (go = point, point = 500,500) "
@@ -619,6 +620,15 @@ class Game:
         h = math.radians(p.yaw)
         door = nav.door_near((p.feet[0] + 48 * math.cos(h), p.feet[1] + 48 * math.sin(h), p.feet[2] + 40), 72.0)
         return door is not None and nav.doors()[door]["usable"] == "use"
+
+    def ground_text(self) -> str:
+        """The eyes point so far up that the ground near the feet is out of the picture. Whatever
+        the body does, the ground belongs in it: what it steps on and what lies there show only
+        there (the user's rule, after it walked into a spike pit looking at a person)."""
+        if self.body.dead or self.input.pitch <= GROUND_UP:
+            return ""
+        return (f"THE GROUND IS NOT IN THE PICTURE: the eyes point {self.input.pitch:.0f} degrees up. "
+                "Bring it back: look = down.")
 
     def floor_text(self) -> str:
         """Where the floor ends in the way of the body (the way it moves; standing, the way it
