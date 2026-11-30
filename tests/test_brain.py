@@ -326,32 +326,13 @@ class NavigationTest(World):
 
 
 class ReflexTest(World):
-    def test_stops_a_manual_walk_into_lava(self):
+    def test_a_walk_toward_lava_is_the_actors_to_stop(self):
         g = self.game(start=(280.0, 0.0, 0.0))
         g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w"], "timed": True}, ttl=1.5)
         self.step(g, 1 / 30)
         g.reflexes.on_pose(g.pose.current())
         self.step(g, 1 / 30)
-        self.assertTrue(self.held(g, "s") and not self.held(g, "w"))
-        self.assertTrue(any("walking into a hurt zone" in e.text for e in g.events.since(0)))
-
-    def test_on_floor_the_mesh_lacks_the_maps_solid_shapes_decide(self):
-        g = self.game(start=(280.0, 0.0, 0.0))
-        nav = g.maps.nav
-        nav.locate = lambda feet: None                     # the mesh has no floor here
-        nav.probe = lambda *a: {"reason": "void", "lethal": True}          # and would call every step open air
-        nav.drop_ahead = lambda feet, heading, dist: {"reason": None, "lethal": False}     # there is ground ahead
-        g.brain.add("keys", T.LEGS, P.MODEL, "actor", args={"keys": ["w"], "timed": True}, ttl=3)
-        self.step(g, 1 / 30)
-        g.reflexes.on_pose(g.pose.current())
-        self.step(g, 1 / 30)
-        self.assertTrue(self.held(g, "w") and not self.held(g, "s"))
-        nav.drop_ahead = lambda feet, heading, dist: {"reason": "void", "lethal": True}    # the edge of the map
-        self.clock.t += 1
-        g.reflexes.on_pose(g.pose.current())
-        self.step(g, 1 / 30)
-        self.assertTrue(self.held(g, "s") and not self.held(g, "w"))
-        self.assertTrue(any("walking into open air" in e.text for e in g.events.since(0)))
+        self.assertTrue(self.held(g, "w") and not self.held(g, "s"))     # nothing brakes for it
 
     def test_standing_in_lava_is_news_for_the_actor_not_a_walk(self):
         g = self.game(start=(320.0, 0.0, 0.0))

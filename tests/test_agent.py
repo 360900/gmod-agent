@@ -782,11 +782,11 @@ class FactsTest(unittest.TestCase):
 
     def test_where_the_floor_ends_ahead_is_said_with_what_the_fall_costs(self):
         g = self.game({"safe_dist": 80.0, "reason": "drop", "drop": 120.0, "lethal": False})
-        self.assertIn("THE FLOOR ENDS 2 m AHEAD: a drop of 3 m (no harm). forward walks over the edge.", g.actor._context([]))
+        self.assertIn("THE FLOOR ENDS 2 m AHEAD: a drop of 3 m, no harm in it. Walk on to drop down, or turn away", g.actor._context([]))
         g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 40.0, "reason": "drop", "drop": 400.0, "lethal": True}
-        self.assertIn("a drop of 10 m (costs about 97 health)", g.actor._context([]))
+        self.assertIn("a drop of 10 m that costs about 97 health. Turn away (look = left, right or behind) or go another way, unless", g.actor._context([]))
         g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 40.0, "reason": "void", "drop": None, "lethal": True}
-        self.assertIn("THE FLOOR ENDS 1 m AHEAD: open air, a deadly fall.", g.actor._context([]))
+        self.assertIn("THE FLOOR ENDS 1 m AHEAD: open air, a deadly fall. Turn away", g.actor._context([]))
         g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 40.0, "reason": "drop", "drop": 30.0, "lethal": False}
         self.assertNotIn("THE FLOOR ENDS", g.actor._context([]))        # a step down is no news
         g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 12.0, "reason": "wall", "drop": None, "lethal": False}

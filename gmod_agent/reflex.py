@@ -28,8 +28,6 @@ LOOK_OFF = 18.0         # degrees from the crosshair a shooter may stand after w
 SUSPECT_S = 6.0
 PICK_WITHIN = 10.0
 PICK_MARGIN = 8.0
-MOVE_ANGLE = {("w",): 0.0, ("d", "w"): 45.0, ("d",): 90.0, ("d", "s"): 135.0, ("s",): 180.0,
-              ("a", "s"): -135.0, ("a",): -90.0, ("a", "w"): -45.0}
 
 
 def wrap(deg: float) -> float:
@@ -43,7 +41,6 @@ class Reflexes:
         self.suspects: tuple[float, list[str]] | None = None
         self.fight = None              # the fire intent of a running defence
         self.fight_look = None         # and its aim
-        self._last_stop = 0.0
 
     # being hurt -------------------------------------------------------------------------------------
     def defend(self, bearing: float, kind: str = "shot") -> None:
@@ -190,7 +187,9 @@ class Reflexes:
 
     # the survival guard ---------------------------------------------------------------------------
     def on_pose(self, pose) -> None:
-        """Every new position: about to walk into something deadly? Standing in lava?"""
+        """Every new position: standing in lava or fire is said to the actor. Its steps are its
+        own: where the floor ends ahead and what the fall costs is in its text (Game.floor_text),
+        and it decides (a player with the right boots jumps where another must not)."""
         g = self.game
         nav = g.maps.nav if getattr(g, "maps", None) else None
         if nav is None or not g.driving() or g.body.dead:
@@ -198,28 +197,3 @@ class Reflexes:
         if nav.environment_at(pose.feet) == "hazard":   # visible hazards only (lava, fire), no traps
             if g.blocked is None or time.monotonic() - g.blocked[0] > 1.0:
                 g.note_blocked("standing in fire, lava or a hurt zone: get out")
-            return
-        legs = g.brain.winners.get(T.LEGS)
-        if legs is not None and legs.kind == "move" or legs is not None and legs.owner == "survival":
-            return   # a route probes its own way; survival is already acting
-        keys = tuple(sorted(k for k in ("w", "a", "s", "d") if g.input.code(k) in g.input.held))
-        view = g.pose.world_yaw()
-        rel = MOVE_ANGLE.get(keys)
-        if not keys or view is None or rel is None:
-            return
-        travel = wrap(view - rel)
-        speed = max(pose.hspeed(), 120.0)
-        reach = max(28.0, min(96.0, speed * 0.3 + 24.0))
-        # on floor the mesh lacks, the mesh would call every step open air: there the map's solid
-        # shapes alone say whether the next steps have ground under them
-        pr = nav.probe(pose.feet, travel, reach) if nav.locate(pose.feet) is not None else nav.drop_ahead(pose.feet, travel, reach)
-        reason = pr.get("reason")
-        deadly = reason in ("hazard", "void") or (reason == "drop" and pr.get("lethal"))
-        if not deadly or time.monotonic() - self._last_stop < 0.5:
-            return
-        self._last_stop = time.monotonic()
-        back = {"w": "s", "s": "w", "a": "d", "d": "a"}
-        what = {"hazard": "a hurt zone (lava, fire, a trap)", "void": "open air", "drop": "a deadly drop"}[reason]
-        g.brain.add("keys", T.LEGS, P.SURVIVAL, "survival", args={"keys": [back[k] for k in keys], "timed": True},
-                    ttl=0.25, why=f"don't walk into {what}")
-        g.note_blocked(f"stopped: walking into {what}; stepped back")

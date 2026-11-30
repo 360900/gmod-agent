@@ -592,18 +592,24 @@ class Game:
             at = pr["safe_dist"]
         else:
             pr, at = next(((p, d) for d in (48.0, 96.0, 144.0) if (p := nav.drop_ahead(pose.feet, view, d))["reason"]), ({}, 0))
-        why, m = pr.get("reason"), f"{at * 0.0254:.0f} m"
+        # the answers that exist are named, never "forward": measured on 28 edge frames, a line
+        # that said "forward walks over the edge" made it walk on in 14-21% (5% with no line at
+        # all); with these it walks on into a deadly fall in 0%, into a costly one in 4%
+        why, m, away = pr.get("reason"), f"{at * 0.0254:.0f} m", "Turn away (look = left, right or behind) or go another way"
         if why == "hazard":
-            return f"FIRE, LAVA OR A HURT ZONE IS {m} AHEAD. forward walks into it."
+            return f"FIRE, LAVA OR A HURT ZONE IS {m} AHEAD. {away}."
         if why == "void":
-            return f"THE FLOOR ENDS {m} AHEAD: open air, a deadly fall. forward walks over the edge."
+            return f"THE FLOOR ENDS {m} AHEAD: open air, a deadly fall. {away}."
         if why != "drop" or (pr.get("drop") or 0) < DROP:
             return ""
         from .world.navgrid import ttt_fall_damage
 
-        cost = float(ttt_fall_damage(pr["drop"]))
-        harm = "deadly" if cost >= 100 else f"costs about {cost:.0f} health" if cost >= 1 else "no harm"
-        return f"THE FLOOR ENDS {m} AHEAD: a drop of {pr['drop'] * 0.0254:.0f} m ({harm}). forward walks over the edge."
+        cost, deep = float(ttt_fall_damage(pr["drop"])), f"a drop of {pr['drop'] * 0.0254:.0f} m"
+        if cost >= 100:
+            return f"THE FLOOR ENDS {m} AHEAD: {deep}, a deadly fall. {away}."
+        if cost >= 1:
+            return f"THE FLOOR ENDS {m} AHEAD: {deep} that costs about {cost:.0f} health. {away}, unless the GOAL is worth the health."
+        return f"THE FLOOR ENDS {m} AHEAD: {deep}, no harm in it. Walk on to drop down, or turn away (look = left, right or behind)."
 
     def body_text(self) -> str:
         """The game prints "Unidentified body" under the crosshair on a body nobody has searched.

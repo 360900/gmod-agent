@@ -27,7 +27,7 @@ Runs on **Windows** and **Linux**.
 | **Hear** | Game sounds with direction, named from the game's own sound files ("gunshot: Deagle, 30° left"), and voice chat as text, transcribed locally, with who said it. |
 | **Talk** | It speaks in voice chat through a virtual microphone (Voicemod, VB-CABLE, ...) with [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), optionally in a custom voice ([Applio](https://github.com/IAHispano/Applio) RVC models). It waits for a pause before speaking and stops if someone talks over it. |
 | **Know the map** | Its exact position (from the game's console) and the map's walls, floors, lava, water, doors and ladders, read from the map file the game already has. Hidden things a player can't see (traps that are off, traitor-only doors) are left out. |
-| **Move** | The actor says where; routes go around walls, never into lava or off a deadly drop, through doors, up ladders and onto ledges. Legs that push without moving stop and the actor is told. |
+| **Move** | The actor says where; routes go around walls, lava and deadly drops, through doors, up ladders and onto ledges. Walking by itself it is told what it needs to judge its steps (legs that push without moving, a walk that gets nowhere, where the floor ends ahead and what the fall costs) and decides. |
 | **Fight** | The actor picks the target the moment something happens; the aim follows that person like a decent human would, and the trigger fires only once a second look agrees and only while that person, by box and by name, is under the crosshair. Shot at, it turns to the shooter at once and fires back when exactly one player is there. |
 | **Follow the round** | Its role, the round state, every chat line, bodies found and their roles, and last words, from the console; the planner keeps its own notes on who did what. |
 | **Stay safe** | Input stops the moment you switch away from the game or open the Steam overlay; frames of the overlay are never sent anywhere. A web page lets you pause it at any time. |
@@ -209,7 +209,7 @@ freely.
 | `--ptt-key` | Push-to-talk key (default `x`). |
 | `--fov`, `--sensitivity` | Override what's read from the game's config. |
 | `--keyboard-layout` | Linux: your keyboard's layout, e.g. `de` (default: detected). |
-| `--no-listen`, `--no-speak`, `--no-instincts`, `--no-focus-guard` | Turn parts off (`--no-instincts`: no shoot-back reflex, no safety stops). |
+| `--no-listen`, `--no-speak`, `--no-instincts`, `--no-focus-guard` | Turn parts off (`--no-instincts`: no shoot-back reflex). |
 | `--lan`, `--auth`, `--host`, `--port` | Web UI access. |
 
 `gmod-agent train-sounds` retrains the sound recognizer on the game's and the server's own
@@ -244,7 +244,7 @@ sound files, which helps on servers with custom weapons.
 | `gmod_agent/actor.py` | the actor: the small vision model's loop, its marks and its prompt |
 | `gmod_agent/planner.py` | the planner: Claude through Claude Code, goals and voice lines |
 | `gmod_agent/executor.py`, `brain.py` | the actor's answers as intents; the 30 Hz executive (aim, trigger guard, keys) |
-| `gmod_agent/navigator.py`, `reflex.py` | routes on the map; the shoot-back reflex and the safety stops |
+| `gmod_agent/navigator.py`, `reflex.py` | routes on the map; the shoot-back reflex |
 | `gmod_agent/ways.py` | the rooms and halls next to the body, offered to the actor as lettered ways to walk |
 | `gmod_agent/worldmodel.py`, `perceive.py`, `track.py`, `follow.py`, `ocr.py` | the players around us; the person detector (D-FINE-N), the follower that keeps a watched player's box between its looks, and name reading |
 | `gmod_agent/world/` | map files: geometry, walkable grid, route planner, map identification |
