@@ -340,6 +340,17 @@ class RouteDriver:
         if self.tries > MAX_TRIES:
             brain.finish(it, "failed: stuck; look and pick another way")
             return Out()
+        # stuck with a door right ahead that E opens: the route did not say "door" there (it went
+        # through once and took it for open; doors fall shut again), so it is opened like any other
+        ahead = (pose.feet[0] + math.cos(math.radians(travel)) * 40, pose.feet[1] + math.sin(math.radians(travel)) * 40,
+                 pose.feet[2] + 40)
+        door = nav.door_near(ahead, 72.0)
+        if door is not None and nav.doors()[door]["usable"] == "use" and self.door_tries.get(door, 0) < 3:
+            nav.set_door(door, "closed")
+            self.tries -= 1
+            o = self._door(brain, it, ctx, nav, {"p": list(pose.feet), "action": "door", "door": door,
+                                                 "door_center": nav.doors()[door]["center"]})
+            return o if o is not None else Out()
         if self.tries == 1 and not self.game.fighting():
             self.busy_until = now + 0.8
             self.game.events.add("intent", "move: stuck, jumping")

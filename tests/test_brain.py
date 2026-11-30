@@ -118,6 +118,9 @@ class FakeNav:
     def block(self, pos, radius=24, ttl=20):
         self.blocks.append((pos[0], pos[1], radius))
 
+    def door_near(self, pos, radius=96.0):
+        return next((d for d, c in getattr(self, "door_at", {}).items() if math.dist(pos[:2], c[:2]) <= radius), None)
+
     def set_door(self, d, st):
         self.doors[d] = st
 
@@ -295,6 +298,26 @@ class NavigationTest(World):
         g.world.entities["p1"].box_t -= 10                           # out of sight: then the map decides
         self.step(g, 1.5)
         self.assertEqual(it.status, "failed: no way there on the map; pick another target")
+
+    def test_stuck_at_a_door_the_route_took_for_open_it_opens_it(self):
+        nav = FakeNav()
+        nav.door_at = {7: (160.0, 0.0, 0.0)}                    # a door the plan no longer mentions: it fell shut again
+        states, info = nav.doors, {7: {"usable": "use", "center": [160.0, 0.0, 0.0]}}
+        nav.doors = lambda: info                                # asked like the real map; set_door keeps its own states
+        nav.set_door = states.__setitem__
+        nav.path = lambda start, goal: {"ok": True, "waypoints": [{"p": list(start), "action": "start"},
+                                                                  {"p": list(goal), "action": "walk"}]}
+        g = self.game(nav)
+        it = g.brain.add("move", T.LEGS, P.MODEL, "actor", {"point": (260.0, 0.0, 0.0)}, {"near": 28.0}, ttl=12)
+        shut = lambda x, y: x > 140 and g.input.code("e") not in g.input.taps      # until E is pressed on it
+        for _ in range(60):
+            self.step(g, 0.1, shut)
+            if not it.live:
+                break
+        events = [e.text for e in g.events.since(0) if e.kind == "intent"]
+        self.assertIn("move: opening a door (E)", events)
+        self.assertNotIn("move: stuck, jumping", events)
+        self.assertTrue(it.status.startswith("done: arrived"), it.status)
 
     def test_never_walks_into_lava_even_with_a_wrong_plan(self):
         nav = FakeNav(honest=False)
