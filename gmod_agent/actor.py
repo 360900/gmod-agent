@@ -338,7 +338,7 @@ class Actor:
         # still, then lettered ways past people, then one person it walked into. Every look decides
         # anew from what is the case.
         lines += [x for x in (g.floor_text(), g.body_text(), stuck) if x]
-        if hurt := g.hurt_text():
+        if hurt := g.hurt_text([lab for lab, *_ in marks]):
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)
 

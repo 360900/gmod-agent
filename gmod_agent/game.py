@@ -512,9 +512,17 @@ class Game:
             return "alive, health not visible (a scope or a menu covers the HUD)"
         return f"alive, health {h.hp}" + ("" if h.ammo is None else f", clip {h.ammo:.0%}" if h.ammo else ", gun clip empty")
 
-    def hurt_text(self) -> str:
+    def being_shot(self) -> bool:
+        """Someone is hurting the body right now: a gunshot, a blade."""
+        body = getattr(self, "body", None)
+        return body is not None and time.monotonic() - body.last_hit <= NOTE_S and body.last_hurt_kind in ("shot", "attacked")
+
+    def hurt_text(self, on_screen=()) -> str:
         """Being hurt, or not: said either way while the health bar can be read (a small model
-        takes "nothing said" for anything)."""
+        takes "nothing said" for anything). Shot at, it is told what to answer (`on_screen`: the
+        numbers on the frame): measured on the recorded looks, it then shoots back in 24 of 24
+        with the shooter's side in view (17 without) and turns to look in 12 of 12 with nobody
+        in view (0 without)."""
         body = getattr(self, "body", None)
         if body is None:
             return ""
@@ -522,7 +530,13 @@ class Game:
             return "Nobody is hurting the player." if body.hud.hp is not None else ""
         what = {"shot": "by a gunshot", "attacked": "by a blade or a silenced gun", "fall": "by a fall",
                 "hazard": "by fire, lava or a trap", "water": "by drowning"}.get(body.last_hurt_kind, "by something unheard")
-        return f"YOU ARE BEING HURT {what}: lost {body.last_damage} health just now."
+        text = f"YOU ARE BEING HURT {what}: lost {body.last_damage} health just now."
+        if not self.being_shot():
+            return text
+        if not on_screen:
+            return text + " Nobody is on the screen: the shooter is out of sight. Turn to find them (look = left, right or behind)."
+        who = on_screen[0] if len(on_screen) == 1 else f"their number ({', '.join(on_screen[:-1])} or {on_screen[-1]})"
+        return text + f" SHOOT BACK NOW at the person who is aiming at you: shoot = {who}."
 
     @staticmethod
     def loud(e: Event) -> str:

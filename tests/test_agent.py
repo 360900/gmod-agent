@@ -140,7 +140,8 @@ class ActorTest(unittest.TestCase):
         ctx = g.actor._context([("1", Entity("p1", None, 0.0), (0, 0, 9, 9))])
         self.assertIn("GOAL: Stay with Bob in the red shirt.", ctx)
         self.assertIn("alive, health 54, clip 50%", ctx)
-        self.assertTrue(ctx.endswith("YOU ARE BEING HURT by a gunshot: lost 46 health just now."))   # the last word
+        self.assertTrue(ctx.endswith("YOU ARE BEING HURT by a gunshot: lost 46 health just now. "
+                                     "SHOOT BACK NOW at the person who is aiming at you: shoot = 1."))   # the last word
         self.assertIn("HEARD: gunshot: Deagle 70° right (or behind)\n", ctx)
         self.assertIn("BLOCKED: walking but not moving", ctx)
         self.assertIn("MARKED: 1", ctx)
@@ -220,6 +221,21 @@ class ExecutorTest(World):
         self.assertEqual((it.kind, it.target["entity"], it.args["follow"]), ("move", "p3", True))
         self.apply(g, answer(go="1"), {"1": "p3"})   # a new answer doesn't restart the route
         self.assertIs(g.executor.legs[1], it)
+
+    def test_shot_at_one_look_that_names_the_shooter_fires(self):
+        g = self.game()
+        self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
+        g.body.last_hit, g.body.last_hurt_kind, g.body.last_damage = self.clock.t, "shot", 30
+        ctx = g.actor._context([("1", g.world.get("p3"), None)])
+        self.assertTrue(ctx.endswith("YOU ARE BEING HURT by a gunshot: lost 30 health just now. "
+                                     "SHOOT BACK NOW at the person who is aiming at you: shoot = 1."))
+        two = [("1", g.world.get("p3"), None), ("4", g.world.get("p3"), None)]
+        self.assertTrue(g.actor._context(two).endswith("shoot = their number (1 or 4)."))
+        self.assertIn("Nobody is on the screen: the shooter is out of sight. Turn to find them", g.actor._context([]))
+        self.apply(g, answer(shoot="1"), {"1": "p3"})
+        self.assertIsNotNone(g.executor.fire)                        # no second look asked for
+        g.body.last_hurt_kind = "fall"                               # a fall has no shooter: nothing to shoot back at
+        self.assertTrue(g.actor._context(two).endswith("YOU ARE BEING HURT by a fall: lost 30 health just now."))
 
     def test_shooting_locks_the_eyes_and_fires_only_at_that_player(self):
         g = self.game()

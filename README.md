@@ -28,7 +28,7 @@ Runs on **Windows** and **Linux**.
 | **Talk** | It speaks in voice chat through a virtual microphone (Voicemod, VB-CABLE, ...) with [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), optionally in a custom voice ([Applio](https://github.com/IAHispano/Applio) RVC models). It waits for a pause before speaking and stops if someone talks over it. |
 | **Know the map** | Its exact position (from the game's console) and the map's walls, floors, lava, water, doors and ladders, read from the map file the game already has. Hidden things a player can't see (traps that are off, traitor-only doors) are left out. |
 | **Move** | The actor says where; routes go around walls, lava and deadly drops, through doors, up ladders and onto ledges. Walking by itself it is told what it needs to judge its steps (legs that push without moving, a walk that gets nowhere, where the floor ends ahead and what the fall costs) and decides. |
-| **Fight** | The actor picks the target the moment something happens; the aim follows that person like a decent human would, and the trigger fires only once a second look agrees and only while that person, by box and by name, is under the crosshair. Shot at, it turns to the shooter at once and fires back when exactly one player is there. |
+| **Fight** | The actor picks the target the moment something happens; the aim follows that person like a decent human would, and the trigger fires only while that person, by box and by name, is under the crosshair. Shot at, one look that names the shooter is enough (and a reflex turns to the shooter at once and fires back when exactly one player is there); shooting someone who is not shooting it needs a second look to agree. |
 | **Follow the round** | Its role, the round state, every chat line, bodies found and their roles, and last words, from the console; the planner keeps its own notes on who did what. |
 | **Stay safe** | Input stops the moment you switch away from the game or open the Steam overlay; frames of the overlay are never sent anywhere. A web page lets you pause it at any time. |
 
@@ -54,8 +54,8 @@ Runs on **Windows** and **Linux**.
   state (health, being hurt or not, sounds, blocked legs, where the floor ends ahead) and
   what was just said in voice and chat. Every look decides anew. It picks; the body walks the
   way it picked, around furniture and through doors. Everything that happens in the moment
-  is its call; it never waits for the planner. Its trigger starts only
-  when two looks in a row name the same person. Default model: Qwen3.5-4B (Q4 with its draft
+  is its call; it never waits for the planner. Shot at, its first look that names the
+  shooter fires; anyone else takes two looks in a row. Default model: Qwen3.5-4B (Q4 with its draft
   heads, just under 5 GB of VRAM), started by the daemon through llama.cpp and downloaded on first
   use; `--actor-model` picks another.
 - **Planner:** Claude through Claude Code (`claude -p`), so it runs on your Claude subscription,
