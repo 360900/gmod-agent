@@ -621,19 +621,22 @@ class Game:
         return door is not None and nav.doors()[door]["usable"] == "use"
 
     def floor_text(self) -> str:
-        """Where the floor ends in front of the body, how far down it goes and what the fall costs
-        (from the map: the plan where it has one, the solid shapes where it has none). The actor
-        checks its own steps; this is what it has to check them with."""
+        """Where the floor ends in the way of the body (the way it moves; standing, the way it
+        looks), how far down it goes and what the fall costs (from the map: the plan where it has
+        one, the solid shapes where it has none). The actor checks its own steps; this is what it
+        has to check them with. What lies down there (spikes, fire, a body) only its eyes can
+        tell: until they have looked down, a drop it could take is said with "look down first"."""
         nav = self.maps.nav if getattr(self, "maps", None) else None
         pose = self.pose.current(1.0) if getattr(self, "pose", None) is not None else None
         view = self.pose.world_yaw() if pose is not None else None
         if nav is None or view is None or self.body.dead:
             return ""
+        way = math.degrees(math.atan2(pose.vel[1], pose.vel[0])) if pose.hspeed() > 60 else view
         if nav.locate(pose.feet) is not None:
-            pr = nav.probe(pose.feet, view, FLOOR_AHEAD)
+            pr = nav.probe(pose.feet, way, FLOOR_AHEAD)
             at = pr["safe_dist"]
         else:
-            pr, at = next(((p, d) for d in (48.0, 96.0, 144.0) if (p := nav.drop_ahead(pose.feet, view, d))["reason"]), ({}, 0))
+            pr, at = next(((p, d) for d in (48.0, 96.0, 144.0) if (p := nav.drop_ahead(pose.feet, way, d))["reason"]), ({}, 0))
         # the answers that exist are named, never "forward": measured on 28 edge frames, a line
         # that said "forward walks over the edge" made it walk on in 14-21% (5% with no line at
         # all); with these it walks on into a deadly fall in 0%, into a costly one in 4%
@@ -649,9 +652,14 @@ class Game:
         cost, deep = float(ttt_fall_damage(pr["drop"])), f"a drop of {pr['drop'] * 0.0254:.0f} m"
         if cost >= 100:
             return f"THE FLOOR ENDS {m} AHEAD: {deep}, a deadly fall. {away}."
+        harm = f"{deep} that costs about {cost:.0f} health" if cost >= 1 else f"{deep}, no harm in the fall"
+        if self.input.pitch > -25:      # the eyes are not on what is down there (measured on 19 edges: with
+            # this it stands in 89% and looks down in 82%; told only "look down first" it walked on in 42%)
+            return f"THE FLOOR ENDS {m} AHEAD: {harm}. Do not step off yet: go = stay and look = down, to see what is below."
         if cost >= 1:
-            return f"THE FLOOR ENDS {m} AHEAD: {deep} that costs about {cost:.0f} health. {away}, unless the GOAL is worth the health."
-        return f"THE FLOOR ENDS {m} AHEAD: {deep}, no harm in it. Walk on to drop down, or turn away (look = left, right or behind)."
+            return f"THE FLOOR ENDS {m} AHEAD: {harm}. {away}, unless the GOAL is worth the health and nothing bad is below."
+        return (f"THE FLOOR ENDS {m} AHEAD: {harm}. Walk on to drop down if nothing bad is below (spikes, fire, water), "
+                "or turn away (look = left, right or behind).")
 
     def hand_text(self) -> str:
         """No gun in the hand (the HUD shows no clip): said with the keys that take one, and once

@@ -768,7 +768,7 @@ class FakeNav:
 
 class WaysTest(World):
     def at(self, g, x, y=0.0, yaw=0.0):
-        pose = types.SimpleNamespace(eye=(x, y, 64.0), feet=(x, y, 0.0), yaw=yaw, pitch=0.0)
+        pose = types.SimpleNamespace(eye=(x, y, 64.0), feet=(x, y, 0.0), yaw=yaw, pitch=0.0, hspeed=lambda: 0.0)
         g.pose = types.SimpleNamespace(at=lambda t, within=0.12: pose, current=lambda age=1.0: pose, world_yaw=lambda: yaw)
         return g.ways.look(Image.new("RGB", (W, H)), 0.0)
 
@@ -851,7 +851,7 @@ class BlockedTest(unittest.TestCase):
     def test_legs_blocked_by_a_door_are_told_to_open_it(self):
         g = make_game()
         g.pose_tuple = lambda: ((0.0, 0.0, 64.0), (0.0, 90.0))
-        g.pose = types.SimpleNamespace(current=lambda age: types.SimpleNamespace(feet=(0.0, 0.0, 0.0), yaw=90.0),
+        g.pose = types.SimpleNamespace(current=lambda age: types.SimpleNamespace(feet=(0.0, 0.0, 0.0), yaw=90.0, hspeed=lambda: 0.0),
                                        world_yaw=lambda: 90.0)
         asked = []
         doors = {7: {"usable": "use"}, 8: {"usable": "locked"}}
@@ -870,7 +870,8 @@ class FactsTest(unittest.TestCase):
 
     def game(self, probe):
         g = make_game()
-        pose = types.SimpleNamespace(feet=(0.0, 0.0, 0.0), eye=(0.0, 0.0, 64.0), yaw=0.0, pitch=0.0)
+        pose = types.SimpleNamespace(feet=(0.0, 0.0, 0.0), eye=(0.0, 0.0, 64.0), yaw=0.0, pitch=0.0, vel=(0.0, 0.0, 0.0),
+                                     hspeed=lambda: 0.0)
         g.pose = types.SimpleNamespace(current=lambda age=1.0: pose, world_yaw=lambda: 0.0, at=lambda t, within=0.1: pose)
         g.maps = types.SimpleNamespace(nav=types.SimpleNamespace(
             locate=lambda feet: True, probe=lambda feet, yaw, dist: probe, region_of=lambda feet: -1))
@@ -878,9 +879,13 @@ class FactsTest(unittest.TestCase):
 
     def test_where_the_floor_ends_ahead_is_said_with_what_the_fall_costs(self):
         g = self.game({"safe_dist": 80.0, "reason": "drop", "drop": 120.0, "lethal": False})
-        self.assertIn("THE FLOOR ENDS 2 m AHEAD: a drop of 3 m, no harm in it. Walk on to drop down, or turn away", g.actor._context([]))
+        self.assertIn("THE FLOOR ENDS 2 m AHEAD: a drop of 3 m, no harm in the fall. Do not step off yet: go = stay and look = down, "
+                      "to see what is below.", g.actor._context([]))
+        g.input.pitch = -30.0                                    # it has looked down: now it can judge
+        self.assertIn("a drop of 3 m, no harm in the fall. Walk on to drop down if nothing bad is below", g.actor._context([]))
         g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 40.0, "reason": "drop", "drop": 400.0, "lethal": True}
         self.assertIn("a drop of 10 m that costs about 97 health. Turn away (look = left, right or behind) or go another way, unless", g.actor._context([]))
+        g.input.pitch = 0.0
         g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 40.0, "reason": "void", "drop": None, "lethal": True}
         self.assertIn("THE FLOOR ENDS 1 m AHEAD: open air, a deadly fall. Turn away", g.actor._context([]))
         g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 40.0, "reason": "drop", "drop": 30.0, "lethal": False}

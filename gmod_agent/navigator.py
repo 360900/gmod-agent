@@ -274,11 +274,11 @@ class RouteDriver:
         if act == "ladder":
             return self._ladder(brain, ctx, feet, wp)
 
-        # the eyes (if nobody more important has them): along the route, a little below level,
-        # where the people and the bodies of the place ahead are
-        far = 200.0
+        # the eyes (if nobody more important has them): along the route, on the floor a few steps
+        # ahead: what it is about to step on is in the picture, and the people of the place beyond
+        far = 250.0
         self._look(brain, (feet[0] + math.cos(math.radians(move_yaw)) * far,
-                           feet[1] + math.sin(math.radians(move_yaw)) * far, feet[2] + 40))
+                           feet[1] + math.sin(math.radians(move_yaw)) * far, feet[2] + 8))
 
         # the legs: the keys only walk 8 directions relative to the view; the brain alternates
         # the two nearest to move_yaw. Both must be safe, else only the safe one is used.

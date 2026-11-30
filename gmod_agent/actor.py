@@ -78,7 +78,7 @@ go: where the legs walk.
   a number = walk up to the person with that number, to 3 m from them, and keep up with them.
   a letter = walk that way of WAYS.
   point = walk to the spot in "point".
-look: where the eyes and the gun point.
+look: where the eyes and the gun point. What the legs are about to step on shows only in the picture: a trap, spikes, a hole, fire. While walking, keep the floor ahead in the picture; a person is looked at in glances.
   keep = keep looking the same way.
   a number = look at the person with that number.
   point = look at the spot in "point".
