@@ -38,6 +38,7 @@ KEYS_TTL = 1.2       # walking keys outlive one answer by a little
 SHOOT_TTL = 0.7      # the trigger keeps going this long after the last answer that said shoot (two answers)
 TAP_GAP = 1.0
 AIMED = 2.5          # degrees off at most for "the eyes are on it"
+STILL_S = 0.8     # a walk that has not moved for this long (two looks) is said so
 GO_KEYS = {"forward": "w", "back": "s", "left": "a", "right": "d"}
 TURNS = {"left": (-90.0, 0.0), "right": (90.0, 0.0), "behind": (180.0, 0.0), "up": (0.0, 30.0), "down": (0.0, -30.0)}
 TAPS = {"use": "e", "reload": "r", "zoom": "mouse2", "drop": "q", **{f"slot{i}": str(i) for i in range(1, 7)}}
@@ -112,16 +113,15 @@ class Executor:
         if not g.driving():
             return
         brain = g.brain
-        self._stalled(brain)
+        self._still()
         self._legs(a, ids, frame, frame_t, brain, ways)
         look = self._eyes(a, ids, frame, frame_t, brain)
         self._trigger(a, ids, brain)
         self._key(a, frame, brain, look)
 
-    def _stalled(self, brain) -> None:
-        """A walk that gets nowhere is over, and where it led is no place to go: the route driver
-        can stand near a spot it cannot quite reach, and the actor kept sending it there (22 s on
-        one spot, live). Standing near someone in sight is not that: it is being with them."""
+    def _still(self) -> None:
+        """Since when the body has not moved on the walk the actor ordered (see still_text).
+        Standing near someone in sight is not that: it is being with them."""
         g = self.game
         at, now = g.pose_tuple(), time.monotonic()
         it = self.legs[1] if self._live(self.legs) and self.legs[1].kind == "move" else None
@@ -130,9 +130,22 @@ class Executor:
             self.moved = None
         elif self.moved is None or self.moved[0] is not it or math.dist(at[0], self.moved[1]) > 40:
             self.moved = (it, at[0], now)
-        elif now - self.moved[2] > 3.0:
-            brain.finish(it, "failed: got nowhere near where they were last seen; they are not there" if e is not None
-                         else "failed: got nowhere that way")
+
+    def still_text(self) -> str:
+        """Said from the second look on which a walk does not move: the route driver can stand near
+        a spot it cannot quite reach, and live the actor kept sending it there for 22 s. The fact
+        is the body's to tell; what to do about it is the actor's to decide (measured on those
+        looks: with this wording it goes there again in 15% of them, 100% without)."""
+        if self.moved is None or not self.moved[0].live or time.monotonic() - self.moved[2] < STILL_S:
+            return ""
+        it, s = self.moved[0], time.monotonic() - self.moved[2]
+        n = self.game.actor.numbers.get(it.target.get("entity"))
+        if n is not None:
+            return (f"THE PLAYER STANDS WHERE {n} WAS LAST SEEN ({s:.0f} seconds now) AND {n} IS NOT THERE. "
+                    f"go = {n} does not work now. Go somewhere else (a way, forward) or turn the eyes to look for "
+                    "people (look = left, right or behind).")
+        return (f"THE WALK IS NOT MOVING ({s:.0f} seconds now). That way does not work now. Go another way or turn "
+                "the eyes (look = left, right or behind).")
 
     def _legs(self, a, ids, frame, frame_t, brain, ways=()) -> None:
         go = a["go"]
@@ -202,7 +215,7 @@ class Executor:
         if not it.status.startswith("failed") or "not moving" in it.status:     # legs that push: the body says so
             return
         e = g.world.get(it.target.get("entity", ""))
-        if e is not None and any(x in it.status for x in ("gone from there", "no way there", "got nowhere")):
+        if e is not None and ("gone from there" in it.status or "no way there" in it.status):
             e.missed = e.seen
         if "way" in it.target:
             g.ways.failed[it.target["way"]] = time.monotonic()

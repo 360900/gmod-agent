@@ -312,7 +312,7 @@ class Actor:
         g = self.game
         goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
         lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
-        blocked, stuck = g.blocked_text(), g.stuck_text()
+        blocked, stuck = g.blocked_text(), g.stuck_text() or g.executor.still_text()
         lines += [x for x in (g.heard_text(), blocked) if x]
         on = {e.id: lab for lab, e, _ in marks}
         at = [on.get(i, "a person who is not on the screen") for i in g.firing_at()]
