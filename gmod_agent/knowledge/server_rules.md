@@ -5,7 +5,6 @@ them gets you slain or banned. Edit this file for another server.
 
 ## General rules
 - Respect others. No slurs.
-- Trash talk is allowed, but if you are asked to stop, stop.
 - Don't spam mic or chat.
 - Staff always have the final word. Take disagreements to server management.
 - No political discussions. No advertising other communities.
