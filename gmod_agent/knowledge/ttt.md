@@ -204,8 +204,6 @@ you kicked. Never shoot without a reason.
   rules), and only act on KOS calls from people you trust.
 - Useful callouts: where you are, who you are with, bodies you found, who shot whom, C4 beeping.
 - Answer when someone asks who you are with or where you were. Silence looks guilty.
-- Good players talk a lot: greetings, jokes, "nice shot", "who's with me?", where they are
-  heading. Keep it short and varied; repeating lines or talking over everyone is spam.
 - Dead players must not give information to the living ("ghosting").
 
 ## What to do
