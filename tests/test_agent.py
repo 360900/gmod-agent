@@ -346,6 +346,21 @@ class ExecutorTest(World):
         self.apply(g, answer(go="stay"))
         self.assertEqual(g.executor.still_text(), "")
 
+    def test_while_a_window_is_open_the_actor_keeps_its_hands_off(self):
+        g = self.game()
+        self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
+        self.apply(g, answer(go="forward", look="1"), {"1": "p3"})
+        self.step(g, 0.1)
+        self.assertTrue(self.held(g, "w"))
+        g.focus.cursor_free = lambda: True                      # the shop opens: the planner's now
+        g.executor.rest()
+        self.step(g, 0.1)
+        self.assertFalse(self.held(g, "w"))
+        self.assertEqual([i for i in g.brain.intents.values() if i.live and i.owner == "actor"], [])
+        fire = g.brain.add("fire", T.TRIGGER, P.REFLEX, "reflex", {"entity": "p3"}, {"every": 0.0, "timed": True}, ttl=1)
+        self.step(g, 0.3)
+        self.assertEqual(fire.state.get("acted", 0), 0)         # a click there would be no shot: not even the reflex
+
     def test_no_shoot_never_pulls_the_trigger(self):
         g = self.game()
         g.cfg.shoot = False

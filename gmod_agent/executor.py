@@ -119,6 +119,13 @@ class Executor:
         self._trigger(a, ids, brain)
         self._key(a, frame, brain, look)
 
+    def rest(self) -> None:
+        """Hands off: everything the actor ordered ends (a window of the game has the mouse and
+        the planner works it; a held key or a turn beside its clicks would interfere)."""
+        if any(x is not None for x in (self.legs, self.gaze, self.fire, self.stance)):
+            self.game.brain.cancel("all", owner=OWNER, why="a window of the game is open")
+        self.legs = self.gaze = self.fire = self.stance = self.asked = self.way_asked = self.moved = None
+
     def _still(self) -> None:
         """Since when the body has not moved on the walk the actor ordered (see still_text).
         Standing near someone in sight is not that: it is being with them."""

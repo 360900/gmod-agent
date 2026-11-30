@@ -81,7 +81,7 @@ Every turn:
 Windows:
 The game opens windows that take the mouse: the report when a round ends, the shop, the search window of a body. The small model cannot point at a button, so while such a window is open (your input says so, and the picture is then the whole screen, sharp) YOU work it, one click a turn:
 - click: the spot to click as "x,y" in thousandths of the picture's width and height, from its top left corner ("500,500" is the middle). Put it on the middle of the button, icon or tab. After the click you get the next picture.
-- Close a window you are done with: its Close button, or the X in its corner. The body sees nothing while one is open.
+- Close a window you are done with: its Close button, or the X in its corner. While one is open the body stands still and does nothing: only your clicks reach the game, so do not leave one open.
 - key "shop": opens the shop. Only a Traitor or a Detective has one, only while the round runs, and what is in it costs credits. Open it when something in it would help now, click the item, then its buy button, then close the window.
 With no window open, click does nothing. Never click in the game's main menu or its console: those are the user's.
 

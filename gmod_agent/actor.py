@@ -90,8 +90,7 @@ shoot: the number of the person to shoot. "-" = shoot nobody.
 key: one key to press now. "-" = no key.
   jump = jump. crouch = crouch. use = press E on what is under the crosshair (a door, a button, a dead body).
   reload = reload the gun. zoom = right mouse button (scope in or out, special weapon action).
-  slot1 to slot6 = take the weapon in that slot. drop = drop the weapon in the hand.
-A window of the game on the screen (a report, a shop, a search window) is your boss's to click: do not try to close it."""
+  slot1 to slot6 = take the weapon in that slot. drop = drop the weapon in the hand."""
 
 PLACE = 80.0    # units (2 m): moving less than this is staying in place
 GOS = ["stay", "forward", "back", "left", "right", "point"]
@@ -374,6 +373,10 @@ class Actor:
                 body = getattr(g, "body", None)
                 if not g.playing() or body is None or body.dead or g.overlay_open or g.paused:
                     time.sleep(0.3)
+                    continue
+                if g.window_open():      # the planner works the window: no input of ours beside its clicks
+                    g.executor.rest()
+                    time.sleep(0.2)
                     continue
                 frame = g.capture.frame(after=newest, timeout=1.0)
                 newest = time.monotonic()
