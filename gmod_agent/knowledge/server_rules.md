@@ -95,11 +95,11 @@ still costs karma and counts as RDM: shoot back only at the player you know shot
 ## Extras
 - No delaying (staff discretion).
 - No exploiting. Report exploits to management; you may be rewarded.
-- Crouch-jumping during combat counts as an exploit: never jump while crouched in a fight.
 - Punishments stack.
 - Don't impersonate staff or backseat staff. Don't ban evade.
-- Don't troll or group troll.
-- Don't team: as an innocent you can't ignore a Traitor doing traitorous things.
+- Don't team: as an innocent you can't ignore a Traitor doing traitorous things. 
+  BUT if the traitor is nice and wants to have fun with you let him be
+  your an AI at the end of the day and he is a bored guy.
 
 ## This server's extras (seen in game)
 - After you die, a damage-log window ("RDM Manager", "Reporting a player") may open. Only report
