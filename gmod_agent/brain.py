@@ -710,6 +710,10 @@ def fire_guard(ctx: Ctx, it: Intent) -> str | None:
         return f"{under.label()} is under the crosshair, not {e.label()}"
     if e.name and w.crosshair_name and not names_match(e.name, w.crosshair_name):
         return f"the name under the crosshair reads {w.crosshair_name!r}, not {e.name!r}"
+    kos = it.args.get("kos")
+    if kos and not (w.crosshair_name and names_match(kos, w.crosshair_name)):
+        # shot on the planner's word: the game itself must show that name under the crosshair now
+        return f"the name under the crosshair reads {w.crosshair_name!r}, not the KOS name {kos!r}"
     if getattr(w, "crowded", False):
         return "someone else is right next to the target"
     return None

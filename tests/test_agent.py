@@ -239,19 +239,29 @@ class ExecutorTest(World):
 
     def test_shooting_locks_the_eyes_and_fires_only_at_that_player(self):
         g = self.game()
-        self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
-        self.apply(g, answer(shoot="1"), {"1": "p3"})
-        self.assertEqual(g.executor.gaze[1].target["entity"], "p3")   # the eyes go there at once
-        self.assertIsNone(g.executor.fire)                            # the trigger waits for a second look
-        self.apply(g, answer(), {"1": "p3"})
-        self.apply(g, answer(shoot="1"), {"1": "p3"})                 # not in a row: still one look
+        self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3", name="Bob")
+        g.world.get("p3").name = "Bob"
+        for _ in range(3):                                            # nobody is hurting it, nobody is KOS: however
+            self.apply(g, answer(shoot="1"), {"1": "p3"})             # often it asks, it may not shoot him
+        self.assertEqual(g.executor.gaze[1].target["entity"], "p3")   # (the eyes do go there)
         self.assertIsNone(g.executor.fire)
+        g.planner._kos(["Zed"])                                       # someone else is KOS: still not him
+        self.apply(g, answer(shoot="1"), {"1": "p3"})
+        self.assertIsNone(g.executor.fire)
+        g.planner._kos(["Zed", "bob"])                                # the planner cleared him by name
+        self.assertIn("KOS (shoot on sight): Zed, not on the screen; bob = 1, on the screen",
+                      g.actor._context([("1", g.world.get("p3"), None)]))
         self.apply(g, answer(shoot="1"), {"1": "p3"})
         fire = g.executor.fire[1]
         self.assertIn("SHOOTING: the player is shooting at 1 now.", g.actor._context([("1", g.world.get("p3"), None)]))
         self.assertIn("SHOOTING: the player is shooting at a person who is not on the screen now.", g.actor._context([]))
-        for _ in range(8):                            # the reaction delay, then the trigger
+        for _ in range(8):                            # no name under the crosshair: on the planner's word alone it holds
             self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3")
+            self.step(g, 1 / 30)
+        self.assertFalse(g.brain.firing)
+        self.assertIn("not the KOS name", fire.status)
+        for _ in range(8):                            # the game shows his name there: the reaction delay, then the trigger
+            self.see(g, {"p3": (500.0, 0.0, 0.0)}, under="p3", name="Bob")
             self.step(g, 1 / 30)
         self.assertTrue(g.brain.firing)
         self.see(g, {"p3": (500.0, 0.0, 0.0), "p5": (480.0, 0.0, 0.0)}, under="p5")   # someone steps in
@@ -263,8 +273,8 @@ class ExecutorTest(World):
         self.step(g, 1.2)                             # ...but it runs out without a new one
         self.assertFalse(fire.live)
         told = [e.text for e in g.events.since(0) if e.kind == "action"]   # the planner answers for it in voice chat
-        self.assertEqual(told[0], "started shooting at a person whose name is not read yet")
-        self.assertRegex(told[1], r"stopped shooting at a person .*: the trigger was pulled for 0\.\d s and held back")
+        self.assertEqual(told[0], "started shooting at Bob")
+        self.assertRegex(told[1], r"stopped shooting at Bob: the trigger was pulled for 0\.\d s and held back")
 
     def test_turns_and_keys(self):
         g = self.game()
@@ -578,6 +588,32 @@ class PlannerTest(unittest.TestCase):
         g._probe_t = 0.0
         g.mouse_free()
         self.assertEqual(len(moves), 4)                     # in the middle of the screen: nothing to ask
+
+    def test_who_may_be_shot_is_the_planners_list_and_a_kos_is_called_at_once(self):
+        g = make_game()
+        p = g.planner
+        g.actor.image = Image.new("RGB", (64, 36))
+        said = []
+        g.speech = types.SimpleNamespace(can_speak=True, say=lambda text, team=False, urgent=False: said.append((text, urgent)))
+        a = {"goal": "same", "notes": "same", "click": "", "key": "", "say": "KOS Bob", "kos": ["Bob"]}
+        p._call = lambda jpeg, text: dict(a)
+        p.turn([])
+        self.assertEqual((p.kos, said), (["Bob"], [("KOS Bob", True)]))          # urgent: over whoever is talking
+        self.assertEqual((p.cleared("B0b"), p.cleared("Rob"), p.cleared("")), ("Bob", "", ""))
+        self.assertIn("KOS: Bob may be shot on sight", [e.text for e in g.events.since(0)])
+        a.update(say="nice weather", kos=["Bob"])
+        p.turn([])                                                               # it talks little: nothing so soon after
+        self.assertEqual(len(said), 1)
+        p.turn([g.events.add("heard", "sonnet, who did it?")])                   # unless it is spoken to
+        g.cfg.player_name = "Sonnet"
+        p.turn([g.events.add("heard", "sonnet, who did it?")])
+        self.assertEqual(said[-1], ("nice weather", False))
+        a.update(kos=[])
+        p.turn([])
+        self.assertEqual(p.kos, [])                                              # its whole list, every turn
+        p._kos(["Bob"])
+        p.reset()
+        self.assertEqual(p.kos, [])                                              # a new round: nobody is KOS
 
     def test_same_keeps_the_goal_and_the_notes_and_renews_the_goal(self):
         g = make_game()

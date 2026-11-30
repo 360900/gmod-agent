@@ -83,9 +83,10 @@ look: where the eyes and the gun point.
 point: a spot on the image as "x,y". x and y go from 0 (left or top edge) to 1000 (right or bottom edge). "-" if go and look are not point.
 shoot: the number of the person to shoot. "-" = shoot nobody.
   Read the text first. When it says "Nobody is hurting the player", nobody is shooting at you, whatever the image looks like: do not say that someone shoots at you.
-  Shoot a person the GOAL says to shoot.
-  Shoot a person you see kill or attack someone who did nothing.
-  Shoot back: when the text says YOU ARE BEING HURT by a gunshot or a blade, the person on the screen who aims at you is hurting you. Shoot that person, even when the GOAL says to shoot nobody.
+  There are two cases for shooting, and no other:
+  1. Shoot back: the text says YOU ARE BEING HURT by a gunshot or a blade. The person on the screen who aims at you is hurting you: shoot that person.
+  2. KOS: the text has a line "KOS" with names. A person named there is shot on sight: shoot = their number.
+  Nobody else is shot, whatever they hold or do. When you see a person shoot or kill someone, do not shoot: say who shot whom in "see"; your boss decides.
   Stop shooting when someone else is in front of that person.
 key: one key to press now. "-" = no key.
   jump = jump. crouch = crouch. use = press E on what is under the crosshair (a door, a button, a dead body).
@@ -333,6 +334,10 @@ class Actor:
                          + "; ".join(f"{self._who(lab, e)}, {self._where(e)}" for lab, e in away))
         if ways:
             lines.append("WAYS: " + "; ".join(w.text for w in ways))
+        if g.planner.kos:      # who may be shot on sight, with their number when they are on the screen
+            on_screen = {g.planner.cleared(e.name): lab for lab, e, _ in marks if e.name}
+            lines.append("KOS (shoot on sight): " + "; ".join(
+                k + (f" = {on_screen[k]}, on the screen" if k in on_screen else ", not on the screen") for k in g.planner.kos))
         if news := g.news_text():
             lines.append(news)
         # Its own last answers are not shown: it copies them (measured), which locked in standing

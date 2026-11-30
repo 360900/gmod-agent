@@ -824,7 +824,7 @@ class SpeechQueueTest(unittest.TestCase):
         from gmod_agent.speech import SpeechSystem
 
         sp = SpeechSystem.__new__(SpeechSystem)
-        sp._q, sp.speaking, sp.states, sp._tickets, sp._cancelled = q.Queue(), False, {}, 0, 0
+        sp._q, sp.speaking, sp.states, sp._tickets, sp._cancelled, sp._current = q.Queue(), False, {}, 0, 0, 0
         self.assertEqual(sp.say("one"), 0)
         self.assertEqual(sp.say("two"), 1)
         sp.say("three")                                  # three waiting: the oldest goes
@@ -833,6 +833,12 @@ class SpeechQueueTest(unittest.TestCase):
         t = sp.say_line("four")
         sp.cancel(t)                                     # taken back before it started
         self.assertEqual(sp.state(t), "dropped")
+        sp.say("five")
+        sp.say("six")
+        sp._current = 9                                  # a line is being said
+        sp.say("KOS Bob", urgent=True)                   # goes out at once: nothing waits ahead of it, the line being said is cut
+        self.assertEqual([x[1:] for x in iter(lambda: sp._q.get() if sp._q.qsize() else None, None)], [("KOS Bob", False, True)])
+        self.assertEqual(sp._cancelled, 9)
 
 
 class JumpTest(unittest.TestCase):

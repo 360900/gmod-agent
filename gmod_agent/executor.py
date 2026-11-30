@@ -273,11 +273,18 @@ class Executor:
         if who is None:
             return                            # the last one runs out by itself (one flickering answer won't stop it)
         what = ("fire", who)
-        # Shot at, one look that names the shooter is enough. Shooting someone who is not shooting us
-        # needs the next look to say it too: a single look can be wrong, and that is someone's life.
-        if self._keep(self.fire, what, SHOOT_TTL) or (asked != who and not self.game.being_shot()):
+        # Whom it may shoot is not its own to say, beyond shooting back: being hurt (the health went
+        # down) it shoots back at once; anyone else only when the planner cleared them by name (KOS)
+        # and that name is the one read off this player. Two looks that agreed were not enough: live
+        # it read "aims gun at player" twice in a row off an innocent holding a gun, and killed him.
+        e = self.game.world.get(who)
+        kos = self.game.planner.cleared(e.name if e is not None else "")
+        if not (self.game.being_shot() or kos):
             return
-        it = brain.add("fire", T.TRIGGER, P.COMBAT, OWNER, {"entity": who, "ref": who}, {"every": 0.0, "timed": True},
+        if self._keep(self.fire, what, SHOOT_TTL):
+            return
+        it = brain.add("fire", T.TRIGGER, P.COMBAT, OWNER, {"entity": who, "ref": who},
+                       {"every": 0.0, "timed": True, "kos": "" if self.game.being_shot() else kos},
                        ttl=SHOOT_TTL, guard=fire_guard, why=f"shoot {a['shoot']}", on_end=self._stopped)
         self.fire = (what, it)
         self.game.events.add("action", f"started shooting at {self._name(who)}")

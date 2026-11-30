@@ -646,6 +646,7 @@ class SpeechSystem:
         self.states: dict[int, str] = {}     # ticket -> queued | speaking | spoken | cut off | dropped | failed
         self._tickets = 0
         self._cancelled = 0
+        self._current = 0                    # the ticket being spoken
 
     @property
     def can_speak(self) -> bool:
@@ -765,18 +766,21 @@ class SpeechSystem:
 
     GAP = 4.0   # seconds of silence between our own lines: no wall of talk (the server bans spam)
 
-    def say(self, text: str, team: bool = False) -> int:
+    def say(self, text: str, team: bool = False, urgent: bool = False) -> int:
         """Queue a line; returns how many lines are ahead of it (see say_line)."""
-        ahead = self._q.qsize() + (1 if self.speaking else 0)
-        self.say_line(text, team)
+        ahead = 0 if urgent else self._q.qsize() + (1 if self.speaking else 0)
+        self.say_line(text, team, urgent)
         return min(ahead, 2)
 
-    def say_line(self, text: str, team: bool = False) -> int:
+    def say_line(self, text: str, team: bool = False, urgent: bool = False) -> int:
         """Queue a line and return its ticket: state(ticket) says how it's going (queued,
         speaking, spoken, cut off, dropped, failed) and cancel(ticket) takes it back or stops it
         mid-line. Only the newest two wait: older ones are dropped, a stale line is worse
-        than none."""
-        while self._q.qsize() >= 2:
+        than none. An urgent line (a KOS call) goes out at once: what waits is dropped, what is
+        being said is cut, and it neither waits for a pause nor stops when talked over."""
+        if urgent:
+            self._cancelled = self._current
+        while self._q.qsize() >= (0 if urgent else 2):
             try:
                 old = self._q.get_nowait()
                 self.states[old[0]] = "dropped"
@@ -791,7 +795,7 @@ class SpeechSystem:
         if len(self.states) > 200:
             for k in sorted(self.states)[:100]:
                 del self.states[k]
-        self._q.put((t, text, team))
+        self._q.put((t, text, team, urgent))
         return t
 
     def state(self, ticket: int) -> str:
@@ -835,17 +839,18 @@ class SpeechSystem:
 
     def _speak_loop(self) -> None:
         while True:
-            ticket, text, team = self._q.get()
+            ticket, text, team, urgent = self._q.get()
             if self.states.get(ticket) == "dropped":
                 continue
             pause = self.GAP - (time.monotonic() - getattr(self, "_last_end", 0.0))
-            if pause > 0:
+            if pause > 0 and not urgent:
                 time.sleep(pause)
             if self.states.get(ticket) == "dropped":
                 continue
             self.states[ticket] = "speaking"
+            self._current = ticket
             try:
-                self.states[ticket] = self._speak(text, team, ticket)
+                self.states[ticket] = self._speak(text, team, ticket, urgent)
             except Exception:
                 log.exception("speaking failed")
                 self.states[ticket] = "failed"
@@ -853,7 +858,7 @@ class SpeechSystem:
                 self.speaking = False
                 self._last_end = time.monotonic()
 
-    def _speak(self, text: str, team: bool, ticket: int = 0) -> str:
+    def _speak(self, text: str, team: bool, ticket: int = 0, urgent: bool = False) -> str:
         """Say one line. The event says how it went: "said" only when all of it went out (or
         "said ... (cut off ...)" with what stopped it), a system event when nothing did."""
         g = self.game
@@ -874,7 +879,7 @@ class SpeechSystem:
                 log.warning("voice conversion failed, speaking unconverted: %s", exc)
         # Traitor voice: holding Shift (+speed) as a Traitor talks to Traitors only.
         ptt = g.input.code("shift" if team else g.cfg.ptt_key)
-        quiet = self._wait_for_quiet()
+        quiet = False if urgent else self._wait_for_quiet()      # not quiet: it goes out over the talk, uncut
         tr = self.transcriber
         state = {"t0": None, "why": ""}
 
