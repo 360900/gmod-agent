@@ -95,6 +95,7 @@ class EventLog:
 TURN_RATE_MIN, TURN_RATE_MAX = 15.0, 200.0   # mouse counts per ms (227 counts/deg: 66 to 880 deg/s)
 STUCK = ('THE LEGS ARE BLOCKED: the player walks against something and does not move. The same "go" does not work now. '
          "Turn the eyes away from it (look = left, right or behind) and go where the way is open.")
+TRIED_S = 20.0          # both gun keys pressed within this and still no gun in hand: there is none
 FLOOR_AHEAD = 160.0     # units in front of the body that floor_text looks at
 DROP = 60.0             # a step down of less than this (1.5 m) is not worth a line
 SEARCH = ("THE CROSSHAIR IS ON A DEAD BODY that nobody has searched. Walk up to it (go = point, point = 500,500) "
@@ -510,7 +511,8 @@ class Game:
         h = body.hud
         if h.hp is None:
             return "alive, health not visible (a scope or a menu covers the HUD)"
-        return f"alive, health {h.hp}" + ("" if h.ammo is None else f", clip {h.ammo:.0%}" if h.ammo else ", gun clip empty")
+        return f"alive, health {h.hp}, " + ("no gun in hand" if h.ammo is None else
+                                             f"gun in hand, clip {h.ammo:.0%}" if h.ammo else "gun in hand, clip empty")
 
     def being_shot(self) -> bool:
         """Someone is hurting the body right now: a gunshot, a blade."""
@@ -629,6 +631,19 @@ class Game:
         if cost >= 1:
             return f"THE FLOOR ENDS {m} AHEAD: {deep} that costs about {cost:.0f} health. {away}, unless the GOAL is worth the health."
         return f"THE FLOOR ENDS {m} AHEAD: {deep}, no harm in it. Walk on to drop down, or turn away (look = left, right or behind)."
+
+    def hand_text(self) -> str:
+        """No gun in the hand (the HUD shows no clip): said with the keys that take one, and once
+        both were tried, that there is none to take. Whether to hold one is the actor's call;
+        live it walked a round with the crowbar out and never pressed a slot key, having been told
+        neither what it held nor which key holds what."""
+        h = self.body.hud
+        if self.body.dead or h.hp is None or h.ammo is not None:
+            return ""
+        now, tapped = time.monotonic(), self.executor.tapped
+        if all(now - tapped.get(k, -1e9) < TRIED_S for k in ("slot2", "slot3")):
+            return "THE PLAYER HAS NO GUN: slot3 and slot2 are empty, so key = -. A gun lying on the floor is picked up by walking over it."
+        return "THE PLAYER HOLDS NO GUN (a crowbar or bare hands). key = slot3 takes the big gun, key = slot2 the pistol."
 
     def body_text(self) -> str:
         """The game prints "Unidentified body" under the crosshair on a body nobody has searched.

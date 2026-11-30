@@ -90,7 +90,8 @@ shoot: the number of the person to shoot. "-" = shoot nobody.
 key: one key to press now. "-" = no key.
   jump = jump. crouch = crouch. use = press E on what is under the crosshair (a door, a button, a dead body).
   reload = reload the gun. zoom = right mouse button (scope in or out, special weapon action).
-  slot1 to slot6 = take the weapon in that slot. drop = drop the weapon in the hand."""
+  slot1 = take the crowbar in the hand. slot2 = the pistol. slot3 = the big gun (rifle, shotgun). slot4 = a grenade. slot5 = the magneto stick. slot6 = bare hands.
+  A gun lying on the floor is picked up by walking over it; it is in the hand only after its slot key. drop = drop the weapon in the hand."""
 
 PLACE = 80.0    # units (2 m): moving less than this is staying in place
 GOS = ["stay", "forward", "back", "left", "right", "point"]
@@ -337,7 +338,7 @@ class Actor:
         # Its own last answers are not shown: it copies them (measured), which locked in standing
         # still, then lettered ways past people, then one person it walked into. Every look decides
         # anew from what is the case.
-        lines += [x for x in (g.floor_text(), g.body_text(), stuck) if x]
+        lines += [x for x in (g.hand_text(), g.floor_text(), g.body_text(), stuck) if x]
         if hurt := g.hurt_text([lab for lab, *_ in marks]):
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)

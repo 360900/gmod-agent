@@ -139,7 +139,7 @@ class ActorTest(unittest.TestCase):
         g.note_blocked("walking but not moving: something is in the way")
         ctx = g.actor._context([("1", Entity("p1", None, 0.0), (0, 0, 9, 9))])
         self.assertIn("GOAL: Stay with Bob in the red shirt.", ctx)
-        self.assertIn("alive, health 54, clip 50%", ctx)
+        self.assertIn("alive, health 54, gun in hand, clip 50%", ctx)
         self.assertTrue(ctx.endswith("YOU ARE BEING HURT by a gunshot: lost 46 health just now. "
                                      "SHOOT BACK NOW at the person who is aiming at you: shoot = 1."))   # the last word
         self.assertIn("HEARD: gunshot: Deagle 70° right (or behind)\n", ctx)
@@ -828,6 +828,19 @@ class FactsTest(unittest.TestCase):
         self.assertNotIn("THE FLOOR ENDS", g.actor._context([]))        # a step down is no news
         g.maps.nav.probe = lambda feet, yaw, dist: {"safe_dist": 12.0, "reason": "wall", "drop": None, "lethal": False}
         self.assertNotIn("THE FLOOR ENDS", g.actor._context([]))
+
+    def test_no_gun_in_the_hand_is_said_with_the_keys_that_take_one(self):
+        g = make_game()
+        g.body.hud.hp, g.body.hud.ammo = 100, None
+        ctx = g.actor._context([])
+        self.assertIn("STATE: alive, health 100, no gun in hand", ctx)
+        self.assertIn("THE PLAYER HOLDS NO GUN (a crowbar or bare hands). key = slot3 takes the big gun, key = slot2 the pistol.", ctx)
+        g.executor.tapped.update(slot2=time.monotonic(), slot3=time.monotonic())      # both tried, the HUD still shows no clip
+        self.assertIn("THE PLAYER HAS NO GUN: slot3 and slot2 are empty, so key = -. A gun lying on the floor is picked up by walking over it.", g.actor._context([]))
+        g.body.hud.ammo = 0.4
+        ctx = g.actor._context([])
+        self.assertIn("gun in hand, clip 40%", ctx)
+        self.assertNotIn("NO GUN", ctx)
 
     def test_marked_people_come_with_their_distance_and_whether_they_walk(self):
         g = self.game({"safe_dist": 160.0, "reason": None})
