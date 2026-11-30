@@ -125,6 +125,7 @@ class Game:
         self.turn_log: deque = deque(maxlen=400)   # (time, yaw, pitch) of every turn
         self.yaw_total = 0.0                       # all yaw turned since start: a heading reference
         self._mouse_was_free = False
+        self._probe_t = 0.0        # when the still cursor was last nudged (see _probe_cursor)
         self.last_turn_t = 0.0
         self.turn_rate = 60.0        # mouse counts per ms at most; tuned from where the cursor drifts
         self._overshoot_t = 0.0
@@ -461,7 +462,22 @@ class Game:
                 log.info("turning slower (%.0f counts/ms): the game recenters the cursor only every frame", new)
             self.turn_rate = new
 
+    def _probe_cursor(self) -> None:
+        """A cursor is only heard of when it moves, so one that lies still in a window of the game
+        looks, after three seconds, like a mouse the game holds again (live: the actor took over
+        every three seconds while the planner worked the round report). Nudged there and back, a
+        free cursor answers with a move; a held mouse does not."""
+        f, now = self.focus, time.monotonic()
+        if getattr(f, "off_since", None) is None or now - f.cursor_t < 1.0 or not self.driving():
+            return
+        if now - self._probe_t < (1.0 if now - f.cursor_t < 4.0 else 5.0):
+            return
+        self._probe_t = now
+        self.input.move_counts(3, 0)
+        self.input.move_counts(-3, 0)
+
     def mouse_free(self) -> bool:
+        self._probe_cursor()
         free = bool(getattr(self.focus, "cursor_free", None) and self.focus.cursor_free())
         if free != self._mouse_was_free:
             self._mouse_was_free = free

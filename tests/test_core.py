@@ -111,6 +111,9 @@ class FakeInput:
     def tap(self, code, hold=0.03):
         self.taps.append(code)
 
+    def move_counts(self, dx, dy, duration=0.0):
+        pass
+
     def press(self, code, protected=False):
         (self.protected if protected else self.held).add(code)
 

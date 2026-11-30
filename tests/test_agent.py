@@ -556,6 +556,29 @@ class PlannerTest(unittest.TestCase):
         p.turn([])
         self.assertEqual(len(clicks), 1)
 
+    def test_a_still_cursor_in_a_window_is_nudged_to_see_whether_the_game_holds_the_mouse(self):
+        from gmod_agent.game import FocusGuard
+
+        g = make_game()
+        f = g.focus
+        now = time.monotonic()
+        f.off_since, f.cursor_t = now - 5, now - 2.5        # away from the middle and still for a while
+        f.cursor_free = lambda: FocusGuard.cursor_free(f)
+        moves = []
+        g.input.move_counts = lambda dx, dy, duration=0.0: (moves.append(dx), setattr(f, "cursor_t", time.monotonic()))
+        self.assertTrue(g.window_open())                    # nudged there and back: it moved, so it is free
+        self.assertEqual(moves, [3, -3])
+        self.assertTrue(g.window_open())                    # and not nudged again at once
+        self.assertEqual(len(moves), 2)
+        g.input.move_counts = lambda dx, dy, duration=0.0: moves.append(dx)      # a held mouse: no cursor moves
+        f.cursor_t = time.monotonic() - 3.5
+        g._probe_t = 0.0
+        self.assertFalse(g.window_open())                   # nudged, silent, three seconds still: the game has it
+        f.off_since = None
+        g._probe_t = 0.0
+        g.mouse_free()
+        self.assertEqual(len(moves), 4)                     # in the middle of the screen: nothing to ask
+
     def test_same_keeps_the_goal_and_the_notes_and_renews_the_goal(self):
         g = make_game()
         p = g.planner
