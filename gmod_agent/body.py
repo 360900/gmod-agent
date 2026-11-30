@@ -33,6 +33,7 @@ class Hud:
     role: str | None = None      # traitor | innocent | detective | ghost | none (no active round)
     hp: int | None = None
     ammo: float | None = None    # clip fraction 0..1; None = no ammo bar (melee, no weapon)
+    spectator: bool = False      # the lone grey round box of someone who is out: no bars above it
     t: float = 0.0
 
 
@@ -73,9 +74,15 @@ def read_hud(frame) -> Hud:
         # Dead players on some servers play "ghost deathmatch": the world turns grey and the
         # role box reuses a role colour, so it says nothing about this round's role.
         role = "ghost"
+    # out of the round, the HUD is one grey box at the very bottom: the round's state in white
+    # letters, the clock, grey between them
+    low = strip[sh - 38: sh - 14]
+    white = (low > 190).all(axis=-1)
+    spectator = (hp_frac is None and np.abs(strip[sh - 29: sh - 23, 168:186].reshape(-1, 3).mean(0) - 100).sum() < 60
+                 and white[:, 20:160].sum() >= 40 and white[:, 190:250].sum() >= 15)
     return Hud(role=role if hp_frac is not None else None,
                hp=None if hp_frac is None else round(hp_frac * 100),
-               ammo=ammo if hp_frac is not None else None, t=time.monotonic())
+               ammo=ammo if hp_frac is not None else None, spectator=bool(spectator), t=time.monotonic())
 
 
 def _desaturated(frame) -> bool:
@@ -103,6 +110,7 @@ class Body:
         self._hp_cand: int | None = None
         self._last_drop = 0.0               # when confirmed health last went down
         self._ghost_since: float | None = None
+        self._spec_since: float | None = None
         self.last_hit = 0.0
         self.last_round_boundary = 0.0
         self.last_fire = 0.0           # our own trigger: our gunshots are not someone shooting at us
@@ -193,15 +201,18 @@ class Body:
 
     def _dead_tick(self, hud: Hud, old_hp: int | None, now: float) -> None:
         """Dead, judged carefully (a false death silences the player for the rest of the round):
-        health confirmed at 0; ghost deathmatch (grey world) for 3 s; or the health bar gone
-        for 6 s right after taking damage (killed, now spectating). A menu, the scoreboard or an
+        health confirmed at 0; ghost deathmatch (grey world) for 3 s; the health bar gone for 6 s
+        right after taking damage (killed, now spectating); or the spectator's HUD for 2 s. A menu, the scoreboard or an
         overlay hides the bar too, but without damage just before. Alive again with a real bar."""
         self._no_hp_since = (self._no_hp_since or now) if hud.hp is None else None
         self._ghost_since = (self._ghost_since or now) if hud.role == "ghost" else None
+        self._spec_since = (self._spec_since or now) if hud.spectator else None
         killed = (self._no_hp_since is not None and now - self._no_hp_since > 6
                   and 0 < self._no_hp_since - self._last_drop < 2 and self.in_round)
         ghost = self._ghost_since is not None and now - self._ghost_since > 3
-        if not self.dead and ((self.hp_ok == 0 and old_hp) or ghost or killed):
+        # killed by one shot there is no frame with less health: the spectator's HUD says it
+        out = self._spec_since is not None and now - self._spec_since > 2
+        if not self.dead and ((self.hp_ok == 0 and old_hp) or ghost or killed or out):
             self.dead = True
             self.stop_all()
             self.game.on_death()

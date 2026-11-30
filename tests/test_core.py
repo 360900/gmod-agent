@@ -863,6 +863,31 @@ class JumpTest(unittest.TestCase):
 
 
 class DeadTest(unittest.TestCase):
+    def test_killed_by_one_shot_the_spectators_hud_says_so(self):
+        from PIL import ImageDraw
+
+        from gmod_agent.body import Hud, read_hud
+
+        img = Image.new("RGB", (2560, 1440), (150, 140, 120))       # the HUD of someone who is out: one grey box
+        d = ImageDraw.Draw(img)
+        d.rectangle((10, 1440 - 42, 260, 1440 - 10), fill=(100, 100, 100))
+        d.rectangle((24, 1440 - 34, 150, 1440 - 18), fill=(255, 255, 255))     # "In progress"
+        d.rectangle((196, 1440 - 34, 244, 1440 - 18), fill=(255, 255, 255))    # the clock
+        self.assertTrue(read_hud(img).spectator)
+        self.assertFalse(read_hud(vanilla_hud((25, 200, 25), 100, 0.5)).spectator)
+        self.assertFalse(read_hud(Image.new("RGB", (2560, 1440), (100, 100, 100))).spectator)   # a grey wall through a scope
+        g = make_game()
+        b = g.body
+        b.in_round = True
+        b._confirm_hp(100)
+        b._confirm_hp(100)
+        for k in range(15):                # full health, then at once the box of someone who is out: no hit was seen
+            b._dead_tick(Hud(spectator=True, t=5.0 + k * 0.1), 100, 5.0 + k * 0.1)
+        self.assertFalse(b.dead)           # a second and a half: could be a flicker
+        for k in range(15, 25):
+            b._dead_tick(Hud(spectator=True, t=5.0 + k * 0.1), 100, 5.0 + k * 0.1)
+        self.assertTrue(b.dead)
+
     def test_dead_only_on_real_evidence(self):
         from gmod_agent.body import Hud
 
