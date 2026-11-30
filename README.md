@@ -201,8 +201,8 @@ API would have charged; with `--planner-api-key` every $10 spent is reported).
 prints what it decides and how fast, so a changed prompt (`--system`) or server setting
 (`--flags`) is tried on what really happened first (`--port 9932` borrows the running daemon's
 model); `tools/replay.py planner` does the same for the planner's turns. The planner's guide is [`gmod_agent/knowledge/`](gmod_agent/knowledge/):
-TTT's rules, roles, weapons and menus, and this server's rules, in plain Markdown, so edit them
-freely.
+TTT's rules, roles, weapons and menus, this server's rules, and its voice personality
+([`persona.md`](gmod_agent/knowledge/persona.md)), in plain Markdown, so edit them freely.
 
 ## Options
 
@@ -270,7 +270,7 @@ sound files, which helps on servers with custom weapons.
 | `tools/replay.py` | recorded looks and planner turns again through the models: prompts and settings tried on real play |
 | `gmod_agent/audio*.py`, `speech.py`, `rvc*.py` | hearing, speech in and out, voice conversion |
 | `gmod_agent/capture*`, `inputdev*`, `focus*` | screen capture, virtual input, focus guard per platform |
-| `gmod_agent/knowledge/` | what the planner knows: TTT and the server's rules |
+| `gmod_agent/knowledge/` | what the planner knows: TTT, the server's rules, and voice personality |
 
 ## License
 
