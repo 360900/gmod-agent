@@ -117,9 +117,8 @@ senses -> world model -> actor (3 looks/s) -> executor -> brain (30 Hz) -> keys 
   GOAL, STATE, HEARD, BLOCKED, SHOOTING, ROLE, MARKED, REMEMBERED, WAYS, NEWS, its last answers and
   the hurt line. The answer is one schema-bound JSON `{see, go, look, point, shoot, key}` whose
   choices are what that look offers. A GOAL the planner hasn't renewed for 45 s is dropped.
-- **Ways** (`ways.py`): what lies beyond the room the body is in (the places in sight within
-  10 m), from the nav mesh, a letter each, marked "leaves this room" or "inside this room" and
-  "new" until it has been there this round. Picking one look after look is roaming.
+- **Ways** (`ways.py`): the rooms and halls next to the body, from the nav mesh, a letter each,
+  "new" until visited this round. Picking one look after look is roaming.
 - **Executor** (`executor.py`): the answer as intents, held until the next one. The trigger and a
   change of way each need two looks in a row.
 - **Brain** (`brain.py`): the one executive, 30 ticks a second. Intents on tracks (GAZE, LEGS,

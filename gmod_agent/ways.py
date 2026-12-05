@@ -1,17 +1,11 @@
-"""Ways to walk from where the body stands: what lies beyond the room it is in, each with a letter.
+"""Ways to walk from where the body stands: the rooms and halls next to it, each with a letter.
 
 The small model steers badly with raw keys (it walks into walls, measured live) and picks well
 among marked things. So where the legs can go from here is offered the way people are: a letter
-on the frame where that way runs, and a line saying which way it is, how far, whether it leaves
-the room and whether the body has been there this round. The model picks one ("go" = the letter)
-and the route driver walks it, around furniture and through doors; at every look the ways are
-those of the place the body is in then, so picking again and again is roaming. "forward" takes
-the way ahead.
-
-The room is what the body sees around it: the places in sight within 10 m. They are not ways and
-count as been there (measured live: offered the corners of the room it stood in, it took letter
-A, the nearest new one, in 54 of 92 picks and the way out once in the 37 looks that had it under
-another letter). A way leaves the room (its place is out of sight) or leads to a far part of it.
+on the frame where that way runs, and a line saying which way it is, how far, and whether the
+body has been there this round. The model picks one ("go" = the letter) and the route driver
+walks it, around furniture and through doors; at every look the ways are those of the place the
+body is in then, so picking again and again is roaming. "forward" takes the way ahead.
 
 Nothing a player would not know: the floor plan the client has (world/mapnav regions), and the
 body's own steps.
@@ -24,7 +18,7 @@ import time
 from dataclasses import dataclass
 
 MIN_WAY = 160.0       # a way leads at least this far (4 m): into the next place, not to its door
-ROOM = 400.0          # a place in sight and nearer than this (10 m) is the room the body is in, not a way
+DEPTH = 4             # so many places on, at most, to get that far
 MAX_WAYS = 5
 LETTERS = "ABCDE"
 FAILED_S = 20.0       # a way the legs could not walk is not offered again for this long
@@ -107,9 +101,9 @@ class Ways:
             self.visited.add(here)
             self.trail.append(tuple(pose.feet))
         regions, feet = nav.regions(), pose.feet
-        found, seen, queue = [], {here}, list(regions[here]["neighbours"])
+        found, seen, queue = [], {here}, [(n, 1) for n in regions[here]["neighbours"]]
         while queue:
-            r = queue.pop(0)
+            r, depth = queue.pop(0)
             if r in seen:
                 continue
             seen.add(r)
@@ -118,13 +112,11 @@ class Ways:
                 continue
             pts = [w["p"] for w in res["waypoints"]]
             length = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
-            c = regions[r]["center"]
-            sight = nav.los(pose.eye, (c[0], c[1], c[2] + 40.0))
-            if length < MIN_WAY or sight and length < ROOM:      # a doorway, a step, a corner of this room: what lies beyond
-                if r not in self.visited:
-                    self.visited.add(r)
-                    self.trail.append(tuple(c))
-                queue += [n for n in regions[r]["neighbours"] if n not in seen]
+            more = [n for n in regions[r]["neighbours"] if n not in seen]
+            if length < MIN_WAY and depth < DEPTH and more:      # a doorway, a step: what lies beyond it
+                queue += [(n, depth + 1) for n in more]
+                continue
+            if length < 64:
                 continue
             first = along(pts, 96.0)
             bearing = wrap(math.degrees(math.atan2(first[1] - feet[1], first[0] - feet[0])) - pose.yaw)
@@ -132,7 +124,7 @@ class Ways:
             if not ladder:      # this way ends at the ladder's foot; the next look offers the climb
                 ladder = any(any(w["action"] == "ladder" for w in nav.path(pts[-1], regions[n]["center"]).get("waypoints", []))
                              for n in regions[r]["neighbours"])
-            found.append((r, pts, length, bearing, any(w["action"] == "door" for w in res["waypoints"]), ladder, sight))
+            found.append((r, pts, length, bearing, any(w["action"] == "door" for w in res["waypoints"]), ladder))
         found.sort(key=lambda f: (not f[5], f[0] in self.visited, f[2]))  # ladders, then new places, then near ones
         chosen, per_side = [], {}
         for f in found:
@@ -142,14 +134,14 @@ class Ways:
                 chosen.append(f)
         self.letters = {r: lab for r, lab in self.letters.items() if any(r == f[0] for f in chosen)}
         ways = []
-        for r, pts, length, bearing, door, ladder, sight in chosen:
+        for r, pts, length, bearing, door, ladder in chosen:
             if r not in self.letters:
                 self.letters[r] = next(c for c in LETTERS if c not in self.letters.values())
             lab = self.letters[r]
             dz = regions[r]["center"][2] - feet[2]
             text = (f"{lab} = {side(bearing)}" + (", up" if dz > 40 else ", down" if dz < -40 else "")
                     + (", through a door" if door else "") + (", ladder" if ladder else "") + f", {length * UNIT_M:.0f} m, "
-                    + ("inside this room, " if sight else "leaves this room, ") + ("been there" if r in self.visited else "new"))
+                    + ("been there" if r in self.visited else "new"))
             ways.append(Way(lab, r, tuple(regions[r]["center"]), text, bearing, self._pixel(nav, pose, pts, length, frame)))
         return sorted(ways, key=lambda w: w.label)
 

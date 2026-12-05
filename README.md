@@ -50,7 +50,7 @@ Runs on **Windows** and **Linux**.
 
 - **Actor:** the newest frame with a number on every person (a person keeps theirs) and the
   name of each one it has looked at, a letter on every way it can walk from where it stands
-  (what lies beyond the room it is in, "new" until it has been there this round), the GOAL, its
+  (the rooms and halls next door, "new" until it has been there this round), the GOAL, its
   state (health, being hurt or not, sounds, blocked legs, where the floor ends ahead) and
   what was just said in voice and chat. Every look decides anew. It picks; the body walks the
   way it picked, around furniture and through doors. Everything that happens in the moment
@@ -262,7 +262,7 @@ sound files, which helps on servers with custom weapons.
 | `gmod_agent/planner.py` | the planner: Claude through Claude Code, goals and voice lines |
 | `gmod_agent/executor.py`, `brain.py` | the actor's answers as intents; the 30 Hz executive (aim, trigger guard, keys) |
 | `gmod_agent/navigator.py`, `reflex.py` | routes on the map; the shoot-back reflex |
-| `gmod_agent/ways.py` | what lies beyond the room the body is in, offered to the actor as lettered ways to walk |
+| `gmod_agent/ways.py` | the rooms and halls next to the body, offered to the actor as lettered ways to walk |
 | `gmod_agent/worldmodel.py`, `perceive.py`, `track.py`, `follow.py`, `ocr.py` | the players around us; the person detector (D-FINE-N), the follower that keeps a watched player's box between its looks, and name reading |
 | `gmod_agent/world/` | map files: geometry, walkable grid, route planner, map identification |
 | `gmod_agent/pose.py`, `showpos.py`, `maps.py`, `conlog.py` | exact position, the current map, the console log (role, round, chat) |

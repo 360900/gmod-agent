@@ -812,7 +812,6 @@ class FakeNav:
         self.rooms = [{"id": i, "center": [x, 400.0 if i == 4 else 0.0, 0.0], "neighbours": n}
                       for (i, x), n in zip(mid.items(), ([1, 3, 4], [0, 2], [1], [0], [0]))]
         self.unreachable = set()
-        self.open = set()       # rooms in sight from anywhere
 
     def regions(self):
         return self.rooms
@@ -828,8 +827,7 @@ class FakeNav:
         return {"ok": True, "waypoints": [{"p": list(feet), "action": "start"}, {"p": list(goal), "action": "door" if door else "walk"}]}
 
     def los(self, a, b):
-        ra, rb = self.region_of(a), self.region_of(b)
-        return ra == rb or 1 in (ra, rb) or rb in self.open     # walls between the rooms, the doorway seen from both
+        return True
 
     def locate(self, feet):
         return True
@@ -852,9 +850,8 @@ class WaysTest(World):
     def test_the_places_next_door_are_offered_with_a_letter_each(self):
         g = self.game()
         ways = self.at(g, 300.0)                     # in room 0, looking along +x
-        self.assertEqual([w.text for w in ways], ["A = ahead, through a door, 9 m, leaves this room, new",
-                                                  "B = left, 10 m, leaves this room, new",
-                                                  "C = behind, 13 m, leaves this room, new"])   # not the doorway: what lies beyond it
+        self.assertEqual([w.text for w in ways], ["A = ahead, through a door, 9 m, new", "B = left, 10 m, new",
+                                                  "C = behind, 13 m, new"])     # not the doorway: what lies beyond it
         self.assertEqual([w.region for w in ways], [2, 4, 3])
         self.assertIsNotNone(ways[0].pixel)          # ahead and in sight: its letter goes on the frame
         self.assertIsNone(ways[2].pixel)
@@ -862,29 +859,20 @@ class WaysTest(World):
         x, y = (round(v * 768 / W) for v in ways[0].pixel)
         self.assertEqual(im.getpixel((x - 14, y)), (0, 255, 255))
         ctx = g.actor._context([], [], ways)
-        self.assertIn("WAYS: A = ahead, through a door, 9 m, leaves this room, new; B = left, 10 m, leaves this room, new; "
-                      "C = behind, 13 m, leaves this room, new", ctx)
+        self.assertIn("WAYS: A = ahead, through a door, 9 m, new; B = left, 10 m, new; C = behind, 13 m, new", ctx)
         self.assertEqual(actor_mod.schema([], [], [w.label for w in ways])["properties"]["go"]["enum"][-3:], ["A", "B", "C"])
 
     def test_a_way_keeps_its_letter_and_a_place_the_body_was_in_is_not_new(self):
         g = self.game()
         self.at(g, 300.0)
         ways = self.at(g, 540.0, yaw=180.0)          # through the door into room 2, looking back
-        self.assertEqual([w.text for w in ways], ["A = ahead, 9 m, leaves this room, been there"])
+        self.assertEqual([w.text for w in ways], ["A = ahead, 9 m, been there"])
         ways = self.at(g, 300.0)                     # back in room 0: 2 has been seen now
         self.assertEqual({w.region: w.text.rsplit(", ", 1)[1] for w in ways}, {4: "new", 3: "new", 2: "been there"})
         g.ways.reset()                               # a new round
         again = self.at(g, 300.0)
         self.assertEqual([w.text[-3:] for w in again], ["new", "new", "new"])
         self.assertEqual({w.region: w.label for w in again}, {w.region: w.label for w in ways})   # the same letters, look after look
-
-    def test_a_place_in_sight_is_this_room_and_no_way_until_it_is_far(self):
-        g = self.game()
-        g.maps.nav.open = {4}
-        self.assertIn("B = left, 10 m, inside this room, new", [w.text for w in self.at(g, 300.0)])    # in sight, 10 m off
-        self.assertEqual([w.region for w in self.at(g, 300.0, 100.0)], [2, 3])      # nearer: the room the body is in
-        g.maps.nav.open = set()
-        self.assertIn("B = left, 10 m, leaves this room, been there", [w.text for w in self.at(g, 300.0)])
 
     def test_go_a_letter_walks_that_way_and_forward_takes_the_way_ahead(self):
         g = self.game()
