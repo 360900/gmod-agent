@@ -1,4 +1,4 @@
-"""The planner: Claude (Sonnet by default) thinks about the round and does all the talking.
+"""The planner: a vision model thinks about the round and does all the talking.
 
 It never touches the controls and never decides what happens in the next second (that is the
 actor's job). A moment after something happens to us or someone speaks to us, a few seconds after
@@ -12,8 +12,8 @@ names, what the actor reported and its own notes, and answers:
 - say: a line for voice chat, or nothing;
 - notes: its memory of the round ("same" when nothing changed).
 
-It runs through Claude Code (`claude -p`), so it uses the Claude Code login (a Claude
-subscription) rather than per-token API billing.
+It runs through Claude Code (`claude -p`) with a model name such as `sonnet`, or OpenCode
+(`opencode run`) with `provider/model#variant`. Claude uses its login rather than per-token billing.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -57,6 +58,17 @@ HURRY = "\n\nYou are on a clock: the round moves on while you think. Decide in a
 LEAN_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
             "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1", "ENABLE_TOOL_SEARCH": "false",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+OPENCODE_AGENT = """---
+description: Play TTT through the small model, without tools
+mode: primary
+permissions:
+  - action: "*"
+    resource: "*"
+    effect: deny
+steps: 1
+---
+
+"""
 
 SYSTEM = """You are the mind of one player in Garry's Mod, game mode Trouble in Terrorist Town (TTT), on a public server with real people. You never touch the controls yourself, except in the game's own windows (see "Windows" below).
 
@@ -109,7 +121,7 @@ class Planner:
     def __init__(self, game, model: str = "sonnet", effort: str = "low", api_key: bool = False):
         self.game = game
         self.model, self.effort, self.api_key = model, effort, api_key
-        self.enabled = shutil.which("claude") is not None
+        self.enabled = shutil.which("claude") is not None or shutil.which("opencode") is not None
         self.goal = self.notes = self.say = ""
         self.kos: list[str] = []      # who the body may shoot on sight (see "Shooting" in SYSTEM)
         self._said_t = -1e9
@@ -120,10 +132,11 @@ class Planner:
         self._ten_t = time.monotonic()   # when the last $10 on the API were full
         self._stop = False
         self._file = state_dir() / "planner-system.md"
+        self._opencode = state_dir() / "opencode-planner"
 
     def start(self) -> None:
         if not self.enabled:
-            log.warning("planner off: Claude Code (`claude`) isn't installed; the actor plays without a GOAL")
+            log.warning("planner off: neither `claude` nor `opencode` is installed; the actor plays without a GOAL")
             return
         text = system_text()
         if not self._file.exists() or self._file.read_text(encoding="utf-8") != text:
@@ -142,8 +155,10 @@ class Planner:
 
     # one call ----------------------------------------------------------------------------
     def _call(self, jpeg: bytes, text: str) -> dict:
-        """One `claude -p`. The answer is taken from the stream the moment it is there: the process
-        needs most of a second more to exit."""
+        """One planner call, through OpenCode for provider/model or Claude Code otherwise."""
+        if "/" in self.model:
+            return self._call_opencode(jpeg, text)
+        # The answer is taken from the stream the moment it is there: the process needs longer to exit.
         env = dict(os.environ) | LEAN_ENV
         if not self.api_key:
             env.pop("ANTHROPIC_API_KEY", None)   # use the Claude Code login, not per-token billing
@@ -177,6 +192,72 @@ class Planner:
             raise RuntimeError(said[-300:] or "no answer")
         finally:
             threading.Thread(target=lambda: (p.stdout.read(), p.wait(), killer.cancel()), daemon=True).start()
+
+    def _call_opencode(self, jpeg: bytes, text: str) -> dict:
+        agent = self._opencode / ".opencode" / "agents" / "planner.md"
+        content = OPENCODE_AGENT + system_text()
+        if not agent.exists() or agent.read_text(encoding="utf-8") != content:
+            agent.parent.mkdir(parents=True, exist_ok=True)
+            agent.write_text(content, encoding="utf-8")
+        frame = self._opencode / "frame.jpg"
+        frame.write_bytes(jpeg)
+        cmd = [shutil.which("opencode") or "opencode", "run", "--agent", "planner", "--model", self.model,
+               "--format", "json", "--archived", "--file", str(frame)]
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, encoding="utf-8", cwd=self._opencode,
+                             env=dict(os.environ) | {"PWD": str(self._opencode)})
+        killer = threading.Timer(TIMEOUT, p.kill)
+        killer.start()
+        parts, said, session_id = {}, "", ""
+        try:
+            p.stdin.write(text + HURRY + "\n\nAnswer with only one JSON object matching this schema: "
+                          + json.dumps(SCHEMA))
+            p.stdin.close()
+            for line in p.stdout:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    said = line.strip() or said
+                    continue
+                session_id = r.get("sessionID") or session_id
+                if r.get("type") == "text" and isinstance(r.get("part"), dict):
+                    part = r["part"]
+                    parts[part.get("id", len(parts))] = part.get("text", "")
+                elif r.get("type") == "error":
+                    said = str(r.get("error") or r)[:300]
+                elif r.get("type") == "step_finish" and parts:
+                    return self._opencode_answer("".join(parts.values()))
+            if parts:
+                return self._opencode_answer("".join(parts.values()))
+            raise RuntimeError(said[-300:] or "no answer")
+        finally:
+            def cleanup():
+                p.stdout.read()
+                p.wait()
+                killer.cancel()
+                if session_id:
+                    try:
+                        subprocess.run([shutil.which("opencode") or "opencode", "api", "delete",
+                                        f"/api/session/{session_id}"], cwd=self._opencode,
+                                       env=dict(os.environ) | {"PWD": str(self._opencode)},
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+            threading.Thread(target=cleanup, daemon=True).start()
+
+    @staticmethod
+    def _opencode_answer(text: str) -> dict:
+        try:
+            d, _ = json.JSONDecoder().raw_decode(text[text.index("{"):])
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"invalid planner answer: {text[-300:]}") from exc
+        strings = ("notes", "goal", "say", "click", "key")
+        if (not isinstance(d, dict) or set(d) != set(SCHEMA["required"])
+                or any(not isinstance(d[k], str) for k in strings)
+                or not isinstance(d["kos"], list) or any(not isinstance(n, str) for n in d["kos"])
+                or d["key"] not in ("", "shop") or not re.fullmatch(r"([0-9]{1,4},[0-9]{1,4})?", d["click"])):
+            raise RuntimeError("planner answer did not match the schema")
+        return d
 
     def _input(self, events) -> str:
         g = self.game

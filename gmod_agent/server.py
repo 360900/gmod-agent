@@ -392,7 +392,7 @@ def main() -> None:
                                    "by the daemon), off, or an OpenAI-compatible chat URL (remembered)")
     p.add_argument("--actor-model", help=f"Hugging Face GGUF for --actor auto (default {Config.actor_model}; "
                                          "remembered)")
-    p.add_argument("--planner-model", help="Claude model for the planner, e.g. sonnet or opus (default sonnet; "
+    p.add_argument("--planner-model", help="Claude model (sonnet, opus), or OpenCode provider/model#variant (default sonnet; "
                                            "remembered)")
     p.add_argument("--planner-api-key", action="store_true",
                    help="let the planner's Claude Code use ANTHROPIC_API_KEY (per-token billing) instead of its login")

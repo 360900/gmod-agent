@@ -76,8 +76,10 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(opts.check("voice", " kokoro:am_michael "), ("kokoro:am_michael", ""))
         self.assertEqual(opts.check("voice", "pocket:Greggy")[1], "")
         self.assertTrue(opts.check("voice", "espeak")[1])
+        self.assertEqual(opts.check("planner_model", "opencode-go/deepseek-v4.1-flash#low"),
+                         ("opencode-go/deepseek-v4.1-flash#low", ""))
         self.assertEqual(opts.check("planner_model", "opus")[1], "")
-        self.assertTrue(opts.check("planner_model", "--dangerously-skip-permissions")[1])   # no flags for claude
+        self.assertTrue(opts.check("planner_model", "--dangerously-skip-permissions")[1])   # no CLI flags
         self.assertTrue(opts.check("actor", "file:///etc/passwd")[1])
         self.assertEqual(opts.check("actor", "http://127.0.0.1:9932/v1")[1], "")
         self.assertTrue(opts.check("actor_model", "not a repo")[1])

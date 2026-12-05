@@ -213,7 +213,7 @@ TTT's rules, roles, weapons and menus, this server's rules, and its voice person
 | `--name` | Your in-game name (remembered). |
 | `--voice`, `--voice-device`, `--rvc-model`, `--rvc-pitch`, `--gpu-voice` | Voice, see above. |
 | `--actor`, `--actor-model` | The actor: `auto` (llama.cpp, started by the daemon), `off`, or an OpenAI-compatible chat URL; the GGUF it runs (remembered). |
-| `--planner-model` | The planner's Claude model, e.g. `sonnet` (default) or `opus` (remembered). |
+| `--planner-model` | The planner's Claude model (`sonnet`, `opus`), or an OpenCode `provider/model#variant` such as `opencode-go/deepseek-v4.1-flash#low` (remembered). |
 | `--planner-api-key` | Let the planner use `ANTHROPIC_API_KEY` (per-token billing) instead of the Claude Code login. |
 | `--watch` | Send no input: the models only decide and log. |
 | `--no-shoot` | Never pull the trigger (the actor's shooting and shooting back are off): it only walks and looks. |

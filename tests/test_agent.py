@@ -472,6 +472,47 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(seen["msg"]["message"]["content"][0]["type"], "image")
         self.assertAlmostEqual(p.spent, 0.004)
 
+    def test_call_through_opencode_has_no_tools_and_parses_the_json_answer(self):
+        import tempfile
+        from pathlib import Path
+
+        out = {"goal": "Find people.", "say": "", "notes": "innocent", "click": "", "key": "", "kos": []}
+        lines = [json.dumps({"type": "text", "part": {"id": "p1", "text": "```json\n" + json.dumps(out) + "\n```"}}),
+                 json.dumps({"type": "step_finish", "part": {"reason": "stop"}})]
+        seen = {}
+
+        class Out(list):
+            def read(self):
+                return ""
+
+        def popen(cmd, **kw):
+            seen.update(cmd=cmd, cwd=kw["cwd"], env=kw["env"])
+            stdin = types.SimpleNamespace(write=lambda s: seen.update(prompt=s), close=lambda: None)
+            return types.SimpleNamespace(stdin=stdin, stdout=Out(lines), wait=lambda: None, kill=lambda: None)
+
+        saved = planner_mod.subprocess.Popen, planner_mod.state_dir, planner_mod.shutil.which
+        with tempfile.TemporaryDirectory() as tmp:
+            planner_mod.subprocess.Popen = popen
+            planner_mod.state_dir = lambda: Path(tmp)
+            planner_mod.shutil.which = lambda name: "/usr/bin/" + name
+            try:
+                p = make_game().planner
+                p.model = "opencode-go/deepseek-v4.1-flash#low"
+                d = p._call(b"jpeg", "STATE: alive")
+                agent = (p._opencode / ".opencode" / "agents" / "planner.md").read_text()
+            finally:
+                planner_mod.subprocess.Popen, planner_mod.state_dir, planner_mod.shutil.which = saved
+        self.assertEqual(d, out)
+        self.assertEqual(seen["cmd"][:2], ["/usr/bin/opencode", "run"])
+        self.assertIn("opencode-go/deepseek-v4.1-flash#low", seen["cmd"])
+        self.assertEqual(seen["cwd"], Path(tmp) / "opencode-planner")
+        self.assertEqual(seen["env"]["PWD"], str(Path(tmp) / "opencode-planner"))
+        self.assertIn('action: "*"', agent)
+        self.assertIn("Voice & Talk-Back Guidelines", agent)
+        self.assertIn("STATE: alive", seen["prompt"])
+        with self.assertRaisesRegex(RuntimeError, "schema"):
+            planner_mod.Planner._opencode_answer(json.dumps(out | {"goal": 4}))
+
     def test_a_refused_or_missing_answer_is_an_error_with_its_words(self):
         with self.assertRaisesRegex(RuntimeError, "usage limit"):
             self.call([json.dumps({"type": "result", "is_error": True, "result": "You've hit your usage limit"}) + "\n"])
