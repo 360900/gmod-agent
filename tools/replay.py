@@ -66,7 +66,7 @@ def looks(run: Path) -> list[dict]:
         return out
     return [{"t": r["t"], "frame": run.with_suffix("") / r["frame"], "context": r["context"],
              "labels": r.get("seen", list(r["ids"])), "away": [x for x in r["ids"] if x not in r.get("seen", r["ids"])],
-             "ways": r.get("ways", []), "aim": r.get("aim", [None, ""]), "answer": r["answer"]}
+             "aim": r.get("aim", [None, ""]), "answer": r["answer"]}
             for r in rows(run) if r.get("frame") and (run.with_suffix("") / r["frame"]).exists()]
 
 
@@ -89,7 +89,7 @@ def actor(args) -> None:
     got, t0 = [], time.monotonic()
     try:
         for x in todo:
-            ans = a.ask(x["frame"].read_bytes(), x["context"], x["labels"], system, x.get("away", ()), x.get("ways", ()))
+            ans = a.ask(x["frame"].read_bytes(), x["context"], x["labels"], system, x.get("away", ()))
             if ans:
                 got.append((x, ans, a.latency, dict(a.timings)))
     finally:
@@ -107,8 +107,9 @@ def actor(args) -> None:
     print(f"look: a person {share(lambda x, ans: ans['look'] in x['labels'])}, keep {share(lambda x, ans: ans['look'] == 'keep')}, "
           f"a turn {share(lambda x, ans: ans['look'] in turns)}, a spot {share(lambda x, ans: ans['look'] == 'point')}")
     print(f"go: a person {share(lambda x, ans: ans['go'] in x['labels'])}, stay {share(lambda x, ans: ans['go'] == 'stay')}, "
-          f"a way {share(lambda x, ans: ans['go'] in x.get('ways', ()))}, a spot {share(lambda x, ans: ans['go'] == 'point')}, "
-          f"raw {share(lambda x, ans: ans['go'] in ('forward', 'back', 'left', 'right'))}")
+          f"a spot {share(lambda x, ans: ans['go'] == 'point')}")
+    spots = collections.Counter(ans["point"] for _, ans, *_ in got if ans["go"] == "point")
+    print("go spots: " + ", ".join(f"{p} x{k}" for p, k in spots.most_common(8)))
     shots = [(x, ans) for x, ans, *_ in got if ans["shoot"] != "-"]
     print(f"shoot: {len(shots)} of {n} ({sum(not hurt(x) for x, _ in shots)} while nobody was hurting it); "
           f"hurt in {sum(hurt(x) for x, *_ in got)} looks, shot back in {sum(hurt(x) for x, _ in shots)}")

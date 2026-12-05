@@ -80,7 +80,7 @@ part's exact contract. This file is what I want and how we work.
 - **While I play**, my game shares the CPU and GPU with you: `nice`, one thread, small samples,
   and borrow the daemon's model (`tools/replay.py --port 9932`) instead of loading a second one.
   I approve commands mid-game: one purpose per command, readable at a glance, deletions alone.
-- **Prompting the actor:** facts about now (STATE, BLOCKED, MARKED, WAYS) in short literal lines,
+- **Prompting the actor:** facts about now (STATE, BLOCKED, MARKED) in short literal lines,
   and choices offered as marked things. Measured on Qwen3.5-4B: it picks well among marked things
   and cannot steer with raw keys; it copies whatever of its own answers it is shown; a line late in
   the text wins (the hurt line is last on purpose); told of a deadly drop it walks on.
@@ -113,14 +113,13 @@ senses -> world model -> actor (3 looks/s) -> executor -> brain (30 Hz) -> keys 
 - **World model** (`worldmodel.py`): players only, each with a stable id, placed on the map. A name
   is dropped 30 s after it was last read.
 - **Actor** (`actor.py`): llama.cpp, one look at a time. A look is the frame with a numbered box on
-  every person (a person keeps their number) and a lettered circle on every way, plus the lines
-  GOAL, STATE, HEARD, BLOCKED, SHOOTING, ROLE, MARKED, REMEMBERED, WAYS, NEWS, its last answers and
-  the hurt line. The answer is one schema-bound JSON `{see, go, look, point, shoot, key}` whose
-  choices are what that look offers. A GOAL the planner hasn't renewed for 45 s is dropped.
-- **Ways** (`ways.py`): the rooms and halls next to the body, from the nav mesh, a letter each,
-  "new" until visited this round. Picking one look after look is roaming.
-- **Executor** (`executor.py`): the answer as intents, held until the next one. The trigger and a
-  change of way each need two looks in a row.
+  every person (a person keeps their number), plus the lines GOAL, STATE, HEARD, BLOCKED,
+  SHOOTING, ROLE, MARKED, REMEMBERED, NEWS and the hurt line. The answer is one schema-bound JSON
+  `{see, go, look, point, shoot, key}` whose choices are what that look offers. It walks to what
+  it sees: `go = point` with a spot of the picture. A GOAL the planner hasn't renewed for 45 s
+  is dropped.
+- **Executor** (`executor.py`): the answer as intents, held until the next one. A pointed spot
+  becomes a place on the map and a route there. The trigger needs two looks in a row.
 - **Brain** (`brain.py`): the one executive, 30 ticks a second. Intents on tracks (GAZE, LEGS,
   STANCE, TRIGGER, HANDS) with a priority (`NAV < MODEL < COMBAT < REFLEX < SURVIVAL`) and a guard
   checked every tick, merged into one set of keys and one mouse move. Composition comes from here.

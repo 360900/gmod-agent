@@ -191,20 +191,6 @@ class SyntheticWorldTest(unittest.TestCase):
             G.links = links
             self.nav._build_regions()
 
-    def test_ways_offer_the_ladder_and_say_so(self):
-        import types
-        from PIL import Image
-        from gmod_agent.ways import Ways
-
-        feet = (900.0, 700.0, 0.0)
-        pose = types.SimpleNamespace(feet=feet, eye=(900.0, 700.0, 64.0), yaw=90.0, pitch=0.0)
-        game = types.SimpleNamespace(maps=types.SimpleNamespace(nav=self.nav),
-                                     pose=types.SimpleNamespace(at=lambda *a: pose), fov=100.0)
-        ways = Ways(game).look(Image.new("RGB", (2560, 1440)), 0.0)
-        ladders = [w for w in ways if "ladder" in w.text]
-        self.assertTrue(ladders, [w.text for w in ways])
-        self.assertIn("ladder", [w["action"] for w in self.path(feet, ladders[0].point)])
-
     def test_gap_jump_over_lava_trench(self):
         wps = self.path((1200, 500, 0), (1800, 500, 0))
         gaps = [w for w in wps if w["action"] == "jump" and w.get("gap")]

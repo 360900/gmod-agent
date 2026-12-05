@@ -56,7 +56,6 @@ Every yellow box and number marks a possible person. Posters, statues and other 
 A marked person who lies on the floor and does not move is a dead body. A body nobody has searched is worth searching when nothing else is going on: look and go = its number, and when the text says THE CROSSHAIR IS ON A DEAD BODY, key = use.
 MARKED lists the numbers on the screen now, each with the name of that person, how far away they are, and "walking" when they are going somewhere. "name not read" means no name has been read yet: look directly at that possible person once to check. If the game shows no player name under the crosshair, it is scenery, not a player: never follow, watch or shoot it. Look somewhere else.
 REMEMBERED lists people who are not on the screen now: the number they keep, how long ago they were seen and where that was from here. "go" with such a number walks to where they were last seen. "look" with it turns the eyes there.
-WAYS lists where the legs can walk from here: the rooms and halls next to this place. Each has a letter (drawn in a circle on the image when that way is in sight), its direction, how far it is, and "new" when the player has not been there in this round. "go" with the letter walks there, around things and through doors.
 You answer several times every second. Each answer is what the player does now.
 
 GOAL comes from your boss. It is the long-term plan: who is who, where to go, whom to keep in sight.
@@ -65,7 +64,7 @@ Being with people is one of two things, and they are not the same:
 - Watching (the GOAL says "watch", "keep in sight", "stay with the group", "stay near people"): the player stands where it sees them. go = stay while a person on the screen is within 10 m; look = the number of one person, of another person the next time. Walk closer (go = a number) only when all of them are farther than 10 m or walking away.
 - Following (the GOAL says "follow", "go to", "walk up to", "stay within 3 m of" a person): go = their number. The player walks up to 3 m from them and keeps up.
 When the GOAL names nobody to follow, watch.
-When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, find it: walk a way (go = a letter of WAYS, a "new" one first) or a visible floor spot (go = point), and turn the eyes (look = left, right, behind or point). Standing still and looking the same way finds nothing.
+When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, find it: walk on to where the image shows a way on, an opening, a doorway, a hall or stairs (go = point), and turn the eyes (look = left, right, behind or point). Standing still and looking the same way finds nothing.
 STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
 BLOCKED means the legs did not get where you sent them, and why. When the text says BLOCKED, go another way: another direction, a spot ("point") beside the thing in the way, or jump over it.
 NEWS is what other players said in voice or chat and what the game announced in the last seconds.
@@ -76,8 +75,7 @@ see: what is happening right now. At most 6 words.
 go: where the legs walk. The ground at the destination and on the way there must be visible and safe. If it is not, stay and look at it first; decide whether to move on the next image. Never walk toward a wall or a place not inspected.
   stay = stand still.
   a number = walk up to the person with that number, to 3 m from them, and keep up with them.
-  a letter = walk that way of WAYS.
-  point = walk to the visible safe floor spot in "point", never to a wall or object.
+  point = walk to the floor spot in "point". The legs walk there around things and through doors. To go through an opening, a doorway or a hall, point at the floor in it or behind it. Never point at a wall or an object. When a wall fills the image, turn the eyes to find floor to walk to: look = left, right or behind.
 look: where the eyes and the gun point. Whatever the player does, the ground has to stay in the picture: what the legs are about to step on (a trap, spikes, a hole, fire) and what lies there (a body, a gun) show only there. Looking up is for a moment.
   Lava, fire, spikes, holes and a floor ending are dangers, whatever the GOAL says. Do not walk into them. To cross one, look at a safe floor landing beyond it, go = point there and key = jump if it is reachable; otherwise go another way.
   keep = keep looking the same way.
@@ -106,12 +104,12 @@ KEYS = ["-", "jump", "crouch", "use", "reload", "zoom", "slot1", "slot2", "slot3
         "drop"]
 
 
-def schema(labels: list[str], away: list[str] = (), ways: list[str] = ()) -> dict:
+def schema(labels: list[str], away: list[str] = ()) -> dict:
     """The answer's form: the people on the screen (`labels`) can be walked to, looked at and shot;
-    the remembered ones (`away`) walked to and looked toward; the `ways` walked."""
+    the remembered ones (`away`) walked to and looked toward."""
     return {"type": "object", "properties": {
         "see": {"type": "string", "maxLength": 40},
-        "go": {"enum": GOS + labels + list(away) + list(ways)},
+        "go": {"enum": GOS + labels + list(away)},
         "look": {"enum": LOOKS + labels + list(away)},
         "point": {"type": "string", "pattern": "^(-|[0-9]{1,4},[0-9]{1,4})$"},
         "shoot": {"enum": ["-"] + labels},
@@ -227,14 +225,14 @@ class Actor:
             old.unlink(missing_ok=True)
         self._log = open(d / f"{run}.jsonl", "a")
 
-    def _record(self, jpeg: bytes, ctx: str, a: dict, ids: dict, seen: list[str], ways: list[str] = ()) -> None:
+    def _record(self, jpeg: bytes, ctx: str, a: dict, ids: dict, seen: list[str]) -> None:
         name = f"{self.looks:06d}.jpg"
         (self._frames / name).write_bytes(jpeg)
         (self._frames / f"{self.looks - FRAMES_KEPT:06d}.jpg").unlink(missing_ok=True)
         if a["shoot"] != "-":     # what it saw whenever it wants someone shot: the proof, or the mistake
             (self._shots / f"{time.time():.2f}.jpg").write_bytes(jpeg)
         self._log.write(json.dumps({"t": time.time(), "latency": round(self.latency, 3), **self.timings, "frame": name,
-                                    "context": ctx, "answer": a, "ids": ids, "seen": seen, "ways": list(ways),
+                                    "context": ctx, "answer": a, "ids": ids, "seen": seen,
                                     # whom the crosshair is on and the name the game prints there: what never shows one?
                                     "aim": [self.numbers.get(self.game.world.crosshair), self.game.world.crosshair_name],
                                     "pose": self.game.pose_tuple()}) + "\n")
@@ -264,16 +262,11 @@ class Actor:
             marks.append((n, str(n), e, e.box))
         return [m[1:] for m in sorted(marks, key=lambda m: m[0])]
 
-    def _image(self, frame, marks, ways=()):
+    def _image(self, frame, marks):
         im = frame.convert("RGB").resize((IMAGE_W, round(IMAGE_W * frame.height / frame.width)))
         s = IMAGE_W / frame.width
         d = ImageDraw.Draw(im)
         font = ImageFont.load_default(size=22)
-        for w in ways:                              # a way: its letter in a circle where it runs
-            if w.pixel is not None:
-                x, y = w.pixel[0] * s, w.pixel[1] * s
-                d.ellipse((x - 15, y - 15, x + 15, y + 15), fill=(0, 0, 0), outline=(0, 255, 255), width=3)
-                d.text((x, y), w.label, fill=(0, 255, 255), font=font, anchor="mm")
         for lab, _, (x1, y1, x2, y2) in marks:      # the number only: the names are in MARKED
             d.rectangle((x1 * s, y1 * s, x2 * s, y2 * s), outline=(255, 230, 0), width=2)
             d.text((x1 * s + 2, max(0, y1 * s - 24)), lab, fill=(255, 230, 0), font=font, stroke_width=2,
@@ -328,7 +321,7 @@ class Actor:
         return (f"THE CROSSHAIR IS ON {lab}, AND THE GAME SHOWS NO PLAYER NAME: {lab} is scenery, not a player. "
                 "Do not follow, watch or shoot it.")
 
-    def _context(self, marks, away=(), ways=()) -> str:
+    def _context(self, marks, away=()) -> str:
         g = self.game
         goal = self.goal if time.monotonic() - self.goal_t < GOAL_S else ""
         lines = [f"GOAL: {goal or NO_GOAL}", f"STATE: {g.state_text()}"]
@@ -346,8 +339,6 @@ class Actor:
         if away:
             lines.append("REMEMBERED (not on the screen now): "
                          + "; ".join(f"{self._who(lab, e)}, {self._where(e)}" for lab, e in away))
-        if ways:
-            lines.append("WAYS: " + "; ".join(w.text for w in ways))
         if g.planner.kos:      # who may be shot on sight, with their number when they are on the screen
             on_screen = {g.planner.cleared(e.name): lab for lab, e, _ in marks if e.name}
             lines.append("KOS (shoot on sight): " + "; ".join(
@@ -362,15 +353,14 @@ class Actor:
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)
 
-    def ask(self, jpeg: bytes, context: str, labels: list[str], system: str = "", away: list[str] = (),
-            ways: list[str] = ()) -> dict | None:
+    def ask(self, jpeg: bytes, context: str, labels: list[str], system: str = "", away: list[str] = ()) -> dict | None:
         body = {"messages": [
             {"role": "system", "content": system or SYSTEM},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
                 {"type": "text", "text": context}]}],
             "max_tokens": 80, "temperature": 0.2,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "act", "schema": schema(labels, away, ways)}}}
+            "response_format": {"type": "json_schema", "json_schema": {"name": "act", "schema": schema(labels, away)}}}
         t = time.perf_counter()
         with urlopen(Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"}),
                      timeout=10) as r:
@@ -405,14 +395,13 @@ class Actor:
                     g.perception.look(frame, frame_t, full=True)     # the marks are of this very frame
                 marks = self._marks(frame, frame_t)
                 away = self._remembered(marks)
-                ways = g.ways.look(frame, frame_t)
                 seen = [lab for lab, _, _ in marks]
                 ids = {lab: e.id for lab, e, _ in marks} | {lab: e.id for lab, e in away}
-                im = self._image(frame, marks, ways)
+                im = self._image(frame, marks)
                 buf = io.BytesIO()
                 im.save(buf, "JPEG", quality=85)
-                ctx = self._context(marks, away, ways)
-                a = self.ask(buf.getvalue(), ctx, seen, away=[lab for lab, _ in away], ways=[w.label for w in ways])
+                ctx = self._context(marks, away)
+                a = self.ask(buf.getvalue(), ctx, seen, away=[lab for lab, _ in away])
                 if errors >= GIVE_UP:
                     g.events.add("system", "The actor answers again")
                 errors = 0
@@ -426,8 +415,8 @@ class Actor:
                 who = {lab: f"{lab} ({e.name})" for lab, e in [m[:2] for m in marks] + away if e.name}   # the planner thinks in names
                 self.reports.append(f"{a['see']} (go {who.get(a['go'], a['go'])}, look {who.get(a['look'], a['look'])}, "
                                     f"shoot {who.get(a['shoot'], a['shoot'])})")
-                g.executor.apply(a, ids, frame, frame_t, ways)
-                self._record(buf.getvalue(), ctx, a, ids, seen, [w.label for w in ways])
+                g.executor.apply(a, ids, frame, frame_t)
+                self._record(buf.getvalue(), ctx, a, ids, seen)
             except Exception as exc:
                 if type(exc).__name__ == "PortalError":    # no frame (the game isn't in front): nothing to look at
                     time.sleep(0.4)

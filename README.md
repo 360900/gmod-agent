@@ -49,11 +49,10 @@ Runs on **Windows** and **Linux**.
 ```
 
 - **Actor:** the newest frame with a number on every person (a person keeps theirs) and the
-  name of each one it has looked at, a letter on every way it can walk from where it stands
-  (the rooms and halls next door, "new" until it has been there this round), the GOAL, its
+  name of each one it has looked at, the GOAL, its
   state (health, being hurt or not, sounds, blocked legs, where the floor ends ahead) and
-  what was just said in voice and chat. Every look decides anew. It picks; the body walks the
-  way it picked, around furniture and through doors. Everything that happens in the moment
+  what was just said in voice and chat. Every look decides anew. It points at the spot in the
+  picture it wants to walk to; the body walks there, around furniture and through doors. Everything that happens in the moment
   is its call; it never waits for the planner, except for shooting someone who is not
   shooting it (see Fight). Default model: Qwen3.5-4B (Q4 with its draft
   heads, just under 5 GB of VRAM), started by the daemon through llama.cpp and downloaded on first
@@ -262,7 +261,6 @@ sound files, which helps on servers with custom weapons.
 | `gmod_agent/planner.py` | the planner: Claude through Claude Code, goals and voice lines |
 | `gmod_agent/executor.py`, `brain.py` | the actor's answers as intents; the 30 Hz executive (aim, trigger guard, keys) |
 | `gmod_agent/navigator.py`, `reflex.py` | routes on the map; the shoot-back reflex |
-| `gmod_agent/ways.py` | the rooms and halls next to the body, offered to the actor as lettered ways to walk |
 | `gmod_agent/worldmodel.py`, `perceive.py`, `track.py`, `follow.py`, `ocr.py` | the players around us; the person detector (D-FINE-N), the follower that keeps a watched player's box between its looks, and name reading |
 | `gmod_agent/world/` | map files: geometry, walkable grid, route planner, map identification |
 | `gmod_agent/pose.py`, `showpos.py`, `maps.py`, `conlog.py` | exact position, the current map, the console log (role, round, chat) |

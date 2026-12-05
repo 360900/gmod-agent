@@ -58,7 +58,6 @@ class Executor:
         self.fire: tuple | None = None
         self.stance = None
         self.asked: str | None = None        # whom the answer before this one wanted shot
-        self.way_asked = None      # the way the last look asked for (see _legs)
         self.moved = None          # (walk, where, since when) the body has not moved on it
         self.tapped: dict[str, float] = {}
 
@@ -84,7 +83,9 @@ class Executor:
         there (go). None without the map or the exact position."""
         g = self.game
         nav = g.maps.nav if getattr(g, "maps", None) is not None else None
-        pose = g.pose.at(frame_t) if getattr(g, "pose", None) is not None else None
+        # a reading up to a third of a second from the frame will do (our own turns since are known
+        # exactly): with the default every other look had no pose, and a point was no place
+        pose = g.pose.at(frame_t, 0.35) if getattr(g, "pose", None) is not None else None
         if nav is None or pose is None:
             return None
         try:
@@ -108,13 +109,13 @@ class Executor:
         return False
 
     # the answer --------------------------------------------------------------------------
-    def apply(self, a: dict, ids: dict[str, str], frame, frame_t: float, ways=()) -> None:
+    def apply(self, a: dict, ids: dict[str, str], frame, frame_t: float) -> None:
         g = self.game
         if not g.driving():
             return
         brain = g.brain
         self._still()
-        self._legs(a, ids, frame, frame_t, brain, ways)
+        self._legs(a, ids, frame, frame_t, brain)
         look = self._eyes(a, ids, frame, frame_t, brain)
         self._trigger(a, ids, brain)
         self._key(a, frame, brain, look)
@@ -124,7 +125,7 @@ class Executor:
         the planner works it; a held key or a turn beside its clicks would interfere)."""
         if any(x is not None for x in (self.legs, self.gaze, self.fire, self.stance)):
             self.game.brain.cancel("all", owner=OWNER, why="a window of the game is open")
-        self.legs = self.gaze = self.fire = self.stance = self.asked = self.way_asked = self.moved = None
+        self.legs = self.gaze = self.fire = self.stance = self.asked = self.moved = None
 
     def _still(self) -> None:
         """Since when the body has not moved on the walk the actor ordered (see still_text).
@@ -149,40 +150,18 @@ class Executor:
         n = self.game.actor.numbers.get(it.target.get("entity"))
         if n is not None:
             return (f"THE PLAYER STANDS WHERE {n} WAS LAST SEEN ({s:.0f} seconds now) AND {n} IS NOT THERE. "
-                    f"go = {n} does not work now. Go somewhere else (a way or a visible floor spot) or turn the eyes to look for "
+                    f"go = {n} does not work now. Go somewhere else (a visible floor spot) or turn the eyes to look for "
                     "people (look = left, right or behind).")
         return (f"THE WALK IS NOT MOVING ({s:.0f} seconds now). That way does not work now. Go another way or turn "
                 "the eyes (look = left, right or behind).")
 
-    def _legs(self, a, ids, frame, frame_t, brain, ways=()) -> None:
+    def _legs(self, a, ids, frame, frame_t, brain) -> None:
         go = a["go"]
         if go == "stay":
             if self._live(self.legs):
                 brain.finish(self.legs[1], "cancelled: stay")
-            self.legs = self.way_asked = None
+            self.legs = None
             return
-        # a way by its letter; "forward" is the way ahead when there is one (the route driver steers
-        # it around things and through doors, where the bare key walks into them)
-        way = next((w for w in ways if w.label == go), None)
-        if way is None and go == "forward":
-            way = min((w for w in ways if abs(w.bearing) <= 45), key=lambda w: abs(w.bearing), default=None)
-        if way is not None:
-            what = ("way", way.region)
-            on = self.legs[0] if self._live(self.legs) else None
-            # It picks among the ways anew at every look, and not steadily (measured: the same one
-            # again 41% of the time; live it swung between two, turning round each time). As with the
-            # trigger: another way than the one being walked is taken when two looks in a row ask for it.
-            if on is not None and on[0] == "way" and on != what and self.way_asked != what:
-                self.way_asked = what
-                self._keep(self.legs, on, 20)
-                return
-            self.way_asked = what
-            if not self._keep(self.legs, what, 20):
-                it = brain.add("move", T.LEGS, P.MODEL, OWNER, {"point": way.point, "label": f"way {way.label}", "way": way.region},
-                               {"near": 40.0}, ttl=20, why=f"walk way {way.label}", on_end=self._walked)
-                self.legs = (what, it)
-            return
-        self.way_asked = None
         if go in GO_KEYS:
             what = ("keys", go)
             if not self._keep(self.legs, what, KEYS_TTL):
@@ -224,8 +203,6 @@ class Executor:
         e = g.world.get(it.target.get("entity", ""))
         if e is not None and ("gone from there" in it.status or "no way there" in it.status):
             e.missed = e.seen
-        if "way" in it.target:
-            g.ways.failed[it.target["way"]] = time.monotonic()
         if g.blocked is None or time.monotonic() - g.blocked[0] > 0.5:
             g.note_blocked(it.status.split(": ", 1)[1])
 
