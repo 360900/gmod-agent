@@ -531,9 +531,8 @@ class MapNav:
                 nbr_sets[x].add(y)
         a, b = reg[G.links["src"]], reg[G.links["dst"]]
         for x, y in set(zip(a.tolist(), b.tolist())):
-            if x != y:      # ladders, jumps, drops and teleports join places just as walking does
+            if x != y:      # a ladder, jump, drop or teleport leads there as walking does; a drop not back up
                 nbr_sets[x].add(y)
-                nbr_sets[y].add(x)
         order = np.argsort(reg, kind="stable")
         starts = np.r_[0, np.nonzero(np.diff(reg[order]))[0] + 1] if len(reg) else np.zeros(0, np.int64)
         ends = np.r_[starts[1:], len(order)]

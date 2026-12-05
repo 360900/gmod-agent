@@ -173,6 +173,24 @@ class SyntheticWorldTest(unittest.TestCase):
         self.assertTrue(any(w["action"] in ("ladder", "drop") for w in down))
         self.assertEqual(len(self.nav.ladders()), 1)
 
+    def test_a_drop_leads_down_and_not_back_up(self):
+        from gmod_agent.world import navgrid as NG
+
+        G, links = self.nav.G, self.nav.G.links
+        G.links = {k: v[links["kind"] != NG.KIND_NAMES.index("jump")] for k, v in links.items()}   # no jump back up
+        try:
+            self.nav._build_regions()
+            reg, regions = self.nav._node_region, self.nav.regions()
+            led = set(zip(reg[G.links["src"]].tolist(), reg[G.links["dst"]].tolist()))
+            one_way = {(a, b) for a, b in led if a != b and (b, a) not in led}
+            self.assertTrue(one_way)
+            for a, b in one_way:
+                self.assertIn(b, regions[a]["neighbours"])
+                self.assertNotIn(a, regions[b]["neighbours"])
+        finally:
+            G.links = links
+            self.nav._build_regions()
+
     def test_ways_offer_the_ladder_and_say_so(self):
         import types
         from PIL import Image
