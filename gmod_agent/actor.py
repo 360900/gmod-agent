@@ -84,6 +84,7 @@ look: where the eyes and the gun point. Whatever the player does, the ground has
   a number = look at the person with that number.
   point = look at the spot in "point".
   left = turn left. right = turn right. behind = turn around. up, down = look up or down.
+  After a turn or a look at a spot, inspect that new view (look = keep). Do not turn back immediately or keep rotating.
 point: a spot on the image as "x,y". x and y go from 0 (left or top edge) to 1000 (right or bottom edge). "-" if go and look are not point.
 shoot: the number of the person to shoot. "-" = shoot nobody.
   Read the text first. When it says "Nobody is hurting the player", nobody is shooting at you, whatever the image looks like: do not say that someone shoots at you.
