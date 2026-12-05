@@ -107,7 +107,8 @@ def actor(args) -> None:
     print(f"look: a person {share(lambda x, ans: ans['look'] in x['labels'])}, keep {share(lambda x, ans: ans['look'] == 'keep')}, "
           f"a turn {share(lambda x, ans: ans['look'] in turns)}, a spot {share(lambda x, ans: ans['look'] == 'point')}")
     print(f"go: a person {share(lambda x, ans: ans['go'] in x['labels'])}, stay {share(lambda x, ans: ans['go'] == 'stay')}, "
-          f"a direction {share(lambda x, ans: ans['go'] in A.GOS[1:5])}, a spot {share(lambda x, ans: ans['go'] == 'point')}")
+          f"a way {share(lambda x, ans: ans['go'] in x.get('ways', ()))}, a spot {share(lambda x, ans: ans['go'] == 'point')}, "
+          f"raw {share(lambda x, ans: ans['go'] in ('forward', 'back', 'left', 'right'))}")
     shots = [(x, ans) for x, ans, *_ in got if ans["shoot"] != "-"]
     print(f"shoot: {len(shots)} of {n} ({sum(not hurt(x) for x, _ in shots)} while nobody was hurting it); "
           f"hurt in {sum(hurt(x) for x, *_ in got)} looks, shot back in {sum(hurt(x) for x, _ in shots)}")

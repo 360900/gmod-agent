@@ -149,7 +149,7 @@ class Executor:
         n = self.game.actor.numbers.get(it.target.get("entity"))
         if n is not None:
             return (f"THE PLAYER STANDS WHERE {n} WAS LAST SEEN ({s:.0f} seconds now) AND {n} IS NOT THERE. "
-                    f"go = {n} does not work now. Go somewhere else (a way, forward) or turn the eyes to look for "
+                    f"go = {n} does not work now. Go somewhere else (a way or a visible floor spot) or turn the eyes to look for "
                     "people (look = left, right or behind).")
         return (f"THE WALK IS NOT MOVING ({s:.0f} seconds now). That way does not work now. Go another way or turn "
                 "the eyes (look = left, right or behind).")

@@ -65,7 +65,7 @@ Being with people is one of two things, and they are not the same:
 - Watching (the GOAL says "watch", "keep in sight", "stay with the group", "stay near people"): the player stands where it sees them. go = stay while a person on the screen is within 10 m; look = the number of one person, of another person the next time. Walk closer (go = a number) only when all of them are farther than 10 m or walking away.
 - Following (the GOAL says "follow", "go to", "walk up to", "stay within 3 m of" a person): go = their number. The player walks up to 3 m from them and keeps up.
 When the GOAL names nobody to follow, watch.
-When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, find it: walk a way (go = a letter of WAYS, a "new" one first) and turn the eyes (look = left, right, behind or point). Standing still and looking the same way finds nothing.
+When nothing happens right now, bring the player closer to the GOAL. If the thing the GOAL needs is not on the screen, find it: walk a way (go = a letter of WAYS, a "new" one first) or a visible floor spot (go = point), and turn the eyes (look = left, right, behind or point). Standing still and looking the same way finds nothing.
 STATE says if the player is alive, hurt, blocked, and what it hears. A dead player does nothing.
 BLOCKED means the legs did not get where you sent them, and why. When the text says BLOCKED, go another way: another direction, a spot ("point") beside the thing in the way, or jump over it.
 NEWS is what other players said in voice or chat and what the game announced in the last seconds.
@@ -73,12 +73,13 @@ Everybody in this game carries a gun. A person who only holds or aims a gun is n
 
 Fill every field:
 see: what is happening right now. At most 6 words.
-go: where the legs walk.
-  stay = stand still. forward, back, left, right = walk that way.
+go: where the legs walk. The ground at the destination and on the way there must be visible and safe. If it is not, stay and look at it first; decide whether to move on the next image. Never walk toward a wall or a place not inspected.
+  stay = stand still.
   a number = walk up to the person with that number, to 3 m from them, and keep up with them.
   a letter = walk that way of WAYS.
-  point = walk to the spot in "point".
+  point = walk to the visible safe floor spot in "point", never to a wall or object.
 look: where the eyes and the gun point. Whatever the player does, the ground has to stay in the picture: what the legs are about to step on (a trap, spikes, a hole, fire) and what lies there (a body, a gun) show only there. Looking up is for a moment.
+  Lava, fire, spikes, holes and a floor ending are dangers, whatever the GOAL says. Do not walk into them. To cross one, look at a safe floor landing beyond it, go = point there and key = jump if it is reachable; otherwise go another way.
   keep = keep looking the same way.
   a number = look at the person with that number.
   point = look at the spot in "point".
@@ -98,7 +99,7 @@ key: one key to press now. "-" = no key.
   A gun lying on the floor is picked up by walking over it; it is in the hand only after its slot key. drop = drop the weapon in the hand."""
 
 PLACE = 80.0    # units (2 m): moving less than this is staying in place
-GOS = ["stay", "forward", "back", "left", "right", "point"]
+GOS = ["stay", "point"]
 LOOKS = ["keep", "left", "right", "behind", "up", "down", "point"]
 KEYS = ["-", "jump", "crouch", "use", "reload", "zoom", "slot1", "slot2", "slot3", "slot4", "slot5", "slot6",
         "drop"]

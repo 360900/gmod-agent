@@ -128,6 +128,8 @@ class ActorTest(unittest.TestCase):
         self.assertIn("1", s["go"]["enum"])
         self.assertIn("behind", s["look"]["enum"])
         self.assertNotIn("2", s["look"]["enum"])
+        for raw in ("forward", "back", "left", "right"):
+            self.assertNotIn(raw, s["go"]["enum"])               # only observed targets, never bare walking
 
     def test_a_marked_thing_with_no_player_name_is_called_scenery(self):
         g = make_game()
