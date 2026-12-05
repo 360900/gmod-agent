@@ -28,7 +28,7 @@ import math
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import showpos
 
@@ -46,12 +46,13 @@ class Pose:
     pitch: float                              # Source pitch (+ down) at that frame
     speed: float | None                       # 3D speed from the game, units/s
     vel: tuple[float, float, float]           # our own estimate from successive positions
-    crouched: bool
+    crouched: bool                            # our crouch key was down
+    floor: float | None = None                # the map's floor under the eye, when the body stands on it
 
     @property
     def feet(self) -> tuple[float, float, float]:
         x, y, z = self.eye
-        return (x, y, z - (EYE_CROUCH if self.crouched else EYE_STAND))
+        return (x, y, z - (EYE_CROUCH if self.crouched else EYE_STAND) if self.floor is None else self.floor)
 
     def age(self, now: float | None = None) -> float:
         return (time.monotonic() if now is None else now) - self.t
@@ -103,7 +104,7 @@ class PoseTracker:
             return p
         vx, vy, vz = p.vel
         eye = (p.eye[0] + vx * dt, p.eye[1] + vy * dt, p.eye[2])
-        return Pose(p.t, eye, p.yaw, p.pitch, p.speed, p.vel, p.crouched)
+        return replace(p, eye=eye)
 
     def at(self, t: float, within: float = 0.12) -> Pose | None:
         """The pose of the frame that arrived at t: the closest reading, moved on by what happened
@@ -128,7 +129,7 @@ class PoseTracker:
             yaw += wrap(b.yaw - a.yaw) / (b.t - a.t) * dt
             pitch += (b.pitch - a.pitch) / (b.t - a.t) * dt
         eye = (p.eye[0] + p.vel[0] * dt, p.eye[1] + p.vel[1] * dt, p.eye[2])
-        return Pose(t, eye, wrap(yaw), pitch, p.speed, p.vel, p.crouched)
+        return replace(p, t=t, eye=eye, yaw=wrap(yaw), pitch=pitch)
 
     def world_yaw(self) -> float | None:
         """The view's Source yaw right now, including turns made since the last frame."""
@@ -218,7 +219,7 @@ class PoseTracker:
             vel = tuple((a - b) / dt for a, b in zip(r.pos, prev.eye))
             if prev.crouched != crouched:   # the eye moves 36 u when ducking, the body doesn't
                 vel = (vel[0], vel[1], prev.vel[2])
-        pose = Pose(t, tuple(r.pos), yaw, pitch, r.vel, vel, crouched)
+        pose = Pose(t, tuple(r.pos), yaw, pitch, r.vel, vel, crouched, self._floor(r.pos))
         self.pose = pose
         self.history.append(pose)
         for fn in list(self.listeners):
@@ -227,6 +228,14 @@ class PoseTracker:
             except Exception:
                 log.exception("pose listener")
         return pose
+
+    def _floor(self, eye) -> float | None:
+        """The map's floor under the eye when the eye is between crouching and standing height
+        over it: the feet are on it. The crouch key doesn't say so: a duck outlasts its key, a
+        crouch-jump lands ducked, and feet put under the floor read as standing over open air."""
+        nav = getattr(getattr(self.game, "maps", None), "nav", None)
+        hit = nav.raycast(eye, (0.0, 0.0, -1.0), EYE_STAND + 2.0, "solid") if nav is not None else None
+        return eye[2] - hit["dist"] if hit is not None and hit["dist"] > EYE_CROUCH - 2.0 else None
 
     def _anchor_yaw(self, shown: float, turned_since: float) -> None:
         """Offset such that world yaw = offset - yaw_total, from a reading taken `turned_since`

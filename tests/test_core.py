@@ -228,6 +228,17 @@ class PoseTest(unittest.TestCase):
         self.assertAlmostEqual(p.eye[0], 15.0, delta=0.5)
         self.assertAlmostEqual(g.pose.at(100.25).yaw, 50.0, delta=0.5)   # carried on past the last reading
 
+    def test_the_feet_are_on_the_floor_under_the_eye_whatever_the_crouch_key_says(self):
+        from types import SimpleNamespace
+
+        g = self.game()
+        g.maps = SimpleNamespace(nav=SimpleNamespace(
+            raycast=lambda eye, down, far, what: {"dist": eye[2]} if eye[2] <= far else None))   # a floor at z 0
+        self.assertEqual(g.pose.feed((0, 0, 28), 0.0, 0.0, 100.0).feet[2], 0.0)     # ducked with our key up
+        self.assertEqual(g.pose.feed((0, 0, 45), 0.0, 0.0, 100.2).feet[2], 0.0)     # standing up
+        self.assertEqual(g.pose.at(100.25).feet[2], 0.0)
+        self.assertEqual(g.pose.feed((0, 0, 94), 0.0, 0.0, 100.4).feet[2], 30.0)    # in a jump: no floor that near
+
 
 class BodyTest(unittest.TestCase):
     def test_read_hud(self):
