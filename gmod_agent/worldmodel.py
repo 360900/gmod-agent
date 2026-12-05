@@ -10,7 +10,8 @@ while p3 is under the crosshair").
   the map's floor, or its size when there is no map) and matched to the nearest known player
   that could have moved there; the name is attached when the crosshair is on them and the game
   prints it, read again with every look at them and dropped half a minute after the last one
-  (names change). Seen recently = their screen box is fresh enough to aim at.
+  (names change). A nameless detection kept under the crosshair is scenery and leaves the player
+  model until it moves or shows a name. Seen recently = their screen box is fresh enough to aim at.
 - under_crosshair: the player whose box holds the screen centre in the newest frame, with the
   name printed under the crosshair, if any.
 
@@ -54,6 +55,8 @@ class Entity:
     speed: float = 0.0                      # how fast they move over the floor, units a second (see WALKING)
     track: tuple | None = None              # (where, when) the speed was last taken from
     missed: float = -1.0                    # `seen` as it was when a walk to where they were found nobody
+    scenery: bool = False                   # no player name after a direct look: a poster, statue or prop
+    no_name_since: float | None = None      # when the current nameless look at it began
 
     def __post_init__(self):
         if self.name and not self.name_t:
@@ -82,6 +85,7 @@ class WorldModel:
         self.crosshair: str | None = None        # id of the player under the crosshair
         self.crosshair_t = 0.0
         self.crosshair_name = ""                 # what the game prints there
+        self.name_shown = False                  # whether the game shows any name line there
         self.crowded = False                     # someone else stands right at the player under the crosshair
 
     # lookups --------------------------------------------------------------------------------
@@ -109,7 +113,7 @@ class WorldModel:
 
     def players(self) -> list[Entity]:
         with self.lock:
-            return list(self.entities.values())
+            return [e for e in self.entities.values() if not e.scenery]
 
     def note(self, ref: str, text: str) -> None:
         e = self.get(ref)
@@ -142,7 +146,7 @@ class WorldModel:
 
     # perception -------------------------------------------------------------------------------
     def observe_people(self, boxes: list[tuple], frame_t: float, frame_size: tuple[int, int],
-                       name_under_crosshair: str = "") -> None:
+                       name_under_crosshair: str = "", name_shown: bool = False) -> None:
         """One frame's person detections (frame-pixel boxes, our own hands removed): place each
         in the world, match it to a known player or make a new one, and note who is under the
         crosshair."""
@@ -155,6 +159,7 @@ class WorldModel:
         pitch_then = g.input.pitch - turned_pitch
         now = time.monotonic()
         cx, cy = W / 2, H / 2
+        rejected = []
         with self.lock:
             taken: set[str] = set()
             centre_id = None
@@ -165,6 +170,8 @@ class WorldModel:
                     e = Entity(f"p{next(self._ids)}", pos, now)
                     self.entities[e.id] = e
                 taken.add(e.id)
+                if e.scenery and pos is not None and e.pos is not None and math.dist(pos[:2], e.pos[:2]) > 96:
+                    e.scenery = False       # scenery stays put; a player can move, or our first match was wrong
                 if pos is not None:      # how fast they move: over two thirds of a second at least (a step of the placing is noise)
                     if e.track is None or frame_t - e.track[1] > 3.0:
                         e.speed, e.track = 0.0, (pos, frame_t)
@@ -177,7 +184,17 @@ class WorldModel:
                     if centre_id is None:
                         centre_id = e.id
             self.crosshair, self.crosshair_t = centre_id, frame_t
-            self.crosshair_name = name_under_crosshair
+            self.crosshair_name, self.name_shown = name_under_crosshair, name_shown
+            for e in self.entities.values():
+                if e.id != centre_id or name_shown:
+                    e.no_name_since = None
+                    if e.id == centre_id and name_shown:
+                        e.scenery = False
+                elif not e.name and not e.scenery:
+                    e.no_name_since = e.no_name_since or now
+                    if now - e.no_name_since >= 0.8:
+                        e.scenery = True
+                        rejected.append(e.id)
             if centre_id and unsearched(name_under_crosshair):       # not a name: what they are
                 e = self.entities[centre_id]
                 if BODY_NOTE not in e.notes:
@@ -192,6 +209,8 @@ class WorldModel:
                     del self.entities[e.id]
                 elif e.name and now - e.name_t > NAME_S:
                     e.name, e.name_votes = "", ("", 0)
+        for eid in rejected:
+            g.brain.cancel("all", entity=eid, why="no player name under the crosshair: scenery")
 
     def _name_reading(self, e: Entity, read: str) -> None:
         """A name read under the crosshair over this player's box. It becomes their name once two

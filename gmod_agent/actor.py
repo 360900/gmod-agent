@@ -52,9 +52,9 @@ RUNS_KEPT = 3            # runs
 
 SYSTEM = """You control one player in the video game Garry's Mod, game mode Trouble in Terrorist Town.
 The image is the player's screen right now. The crosshair is the exact centre of the image.
-Every person on the screen has a yellow box and a yellow number. A person keeps the same number.
+Every yellow box and number marks a possible person. Posters, statues and other scenery can be marked by mistake. A marked person keeps the same number.
 A marked person who lies on the floor and does not move is a dead body. A body nobody has searched is worth searching when nothing else is going on: look and go = its number, and when the text says THE CROSSHAIR IS ON A DEAD BODY, key = use.
-MARKED lists the numbers on the screen now, each with the name of that person, how far away they are, and "walking" when they are going somewhere. "name not read" means the eyes have not been on that person for a while: look at that person (look = their number) and the game shows their name.
+MARKED lists the numbers on the screen now, each with the name of that person, how far away they are, and "walking" when they are going somewhere. "name not read" means no name has been read yet: look directly at that possible person once to check. If the game shows no player name under the crosshair, it is scenery, not a player: never follow, watch or shoot it. Look somewhere else.
 REMEMBERED lists people who are not on the screen now: the number they keep, how long ago they were seen and where that was from here. "go" with such a number walks to where they were last seen. "look" with it turns the eyes there.
 WAYS lists where the legs can walk from here: the rooms and halls next to this place. Each has a letter (drawn in a circle on the image when that way is in sight), its direction, how far it is, and "new" when the player has not been there in this round. "go" with the letter walks there, around things and through doors.
 You answer several times every second. Each answer is what the player does now.
@@ -296,7 +296,7 @@ class Actor:
         on = {e.id for _, e, _ in marks}
         known = self.game.world.entities
         away = [(str(n), known[i]) for i, n in self.numbers.items() if i in known and i not in on
-                and known[i].pos is not None and known[i].missed != known[i].seen]
+                and not known[i].scenery and known[i].pos is not None and known[i].missed != known[i].seen]
         return sorted(away, key=lambda m: -m[1].seen)[:4]
 
     def _where(self, e) -> str:
@@ -316,6 +316,15 @@ class Actor:
     def in_place(self) -> float:
         """Seconds the body has not left the spot it is on."""
         return time.monotonic() - self.place[1] if self.place else 0.0
+
+    def _scenery_text(self) -> str:
+        """A marked thing under the crosshair with no player name is not a player."""
+        world = self.game.world
+        e = world.under_crosshair(0.5)
+        if e is None or world.name_shown or (lab := self.numbers.get(e.id)) is None:
+            return ""
+        return (f"THE CROSSHAIR IS ON {lab}, AND THE GAME SHOWS NO PLAYER NAME: {lab} is scenery, not a player. "
+                "Do not follow, watch or shoot it.")
 
     def _context(self, marks, away=(), ways=()) -> str:
         g = self.game
@@ -346,7 +355,7 @@ class Actor:
         # Its own last answers are not shown: it copies them (measured), which locked in standing
         # still, then lettered ways past people, then one person it walked into. Every look decides
         # anew from what is the case.
-        lines += [x for x in (g.hand_text(), g.ground_text(), g.floor_text(), g.body_text(), stuck) if x]
+        lines += [x for x in (g.hand_text(), g.ground_text(), g.floor_text(), self._scenery_text(), g.body_text(), stuck) if x]
         if hurt := g.hurt_text([lab for lab, *_ in marks]):
             lines.append(hurt)     # last: measured, there it wins over what the picture seems to show
         return "\n".join(lines)

@@ -161,13 +161,14 @@ class Brain:
             self.intents[it.id] = it
         return it
 
-    def cancel(self, which: str = "all", owner: str | None = None, why: str = "cancelled") -> list[int]:
-        """End intents: '#5'/'5', a track name ('legs'), a kind ('fire'), or 'all' (of an owner)."""
+    def cancel(self, which: str = "all", owner: str | None = None, why: str = "cancelled",
+               entity: str | None = None) -> list[int]:
+        """End intents: '#5'/'5', a track name ('legs'), a kind ('fire'), or 'all' (of an owner/entity)."""
         which = which.strip().lower().lstrip("#")
         ended = []
         with self.lock:
             for it in list(self.intents.values()):
-                if not it.live or (owner and it.owner != owner):
+                if not it.live or (owner and it.owner != owner) or (entity and it.target.get("entity") != entity):
                     continue
                 hit = (which == "all" or which == str(it.id) or which == it.kind
                        or (which.upper() in T.__members__ and it.tracks & T[which.upper()]))

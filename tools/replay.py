@@ -66,13 +66,20 @@ def looks(run: Path) -> list[dict]:
         return out
     return [{"t": r["t"], "frame": run.with_suffix("") / r["frame"], "context": r["context"],
              "labels": r.get("seen", list(r["ids"])), "away": [x for x in r["ids"] if x not in r.get("seen", r["ids"])],
-             "ways": r.get("ways", []), "answer": r["answer"]} for r in rows(run) if r.get("frame") and (run.with_suffix("") / r["frame"]).exists()]
+             "ways": r.get("ways", []), "aim": r.get("aim", [None, ""]), "answer": r["answer"]}
+            for r in rows(run) if r.get("frame") and (run.with_suffix("") / r["frame"]).exists()]
 
 
 def actor(args) -> None:
     todo = [x for x in looks(args.run) if args.where in x["context"]][::args.every] * args.reps
     for x in todo:      # lines the actor is no longer given
         x["context"] = "\n".join(line for line in x["context"].split("\n") if not line.startswith(tuple(args.drop)))
+        lab, name = x.get("aim", [None, ""])
+        if lab is not None and not name and "GAME SHOWS NO PLAYER NAME" not in x["context"]:
+            x["context"] += (f"\nTHE CROSSHAIR IS ON {lab}, AND THE GAME SHOWS NO PLAYER NAME: {lab} is scenery, "
+                             "not a player. Do not follow, watch or shoot it.")
+            x["labels"] = [v for v in x["labels"] if str(v) != str(lab)]
+            x["away"] = [v for v in x.get("away", ()) if str(v) != str(lab)]
     a = A.Actor(None, "auto")
     a.url = f"http://127.0.0.1:{args.port}/v1/chat/completions"
     a.flags = shlex.split(args.flags)

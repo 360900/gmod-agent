@@ -150,7 +150,7 @@ class Perception:
             except Exception:
                 log.exception("name reader")
         world = self.game.world
-        world.observe_people(boxes, frame_t, (W, H), name)
+        world.observe_people(boxes, frame_t, (W, H), name, mask is not None)
         self._identity(world, boxes, mask, W, H)
         if whole:     # the detector just saw them: show each player we follow to their follower anew
             seen = {e.id: e for e in self._focus() if e.box_t == frame_t}

@@ -129,6 +129,33 @@ class ActorTest(unittest.TestCase):
         self.assertIn("behind", s["look"]["enum"])
         self.assertNotIn("2", s["look"]["enum"])
 
+    def test_a_marked_thing_with_no_player_name_is_called_scenery(self):
+        g = make_game()
+        e = Entity("p71", (0.0, 0.0, 0.0), time.monotonic(), box=(0.0, 0.0, 9.0, 9.0), box_t=time.monotonic())
+        g.world.entities[e.id] = e
+        g.world.crosshair, g.world.crosshair_t, g.world.name_shown = e.id, time.monotonic(), False
+        g.actor.numbers[e.id] = 1
+        ctx = g.actor._context([("1", e, e.box)])
+        self.assertIn("THE CROSSHAIR IS ON 1, AND THE GAME SHOWS NO PLAYER NAME: 1 is scenery, not a player", ctx)
+        g.world.name_shown = True
+        self.assertNotIn("is scenery", g.actor._context([("1", e, e.box)]))
+
+    def test_a_sustained_nameless_target_leaves_the_player_model_and_cancels_its_lock(self):
+        from gmod_agent.brain import P, T
+
+        g = make_game()
+        box = (1200.0, 600.0, 1400.0, 1300.0, 0.9)
+        g.world.observe_people([box], time.monotonic(), (W, H))
+        e = g.world.under_crosshair()
+        e.no_name_since = time.monotonic() - 1.0
+        it = g.brain.add("look", T.GAZE, P.MODEL, "actor", {"entity": e.id})
+        g.world.observe_people([box], time.monotonic(), (W, H))
+        self.assertTrue(e.scenery)
+        self.assertFalse(it.live)
+        self.assertNotIn(e, g.world.players())
+        g.actor.numbers[e.id] = 1
+        self.assertEqual(g.actor._marks(Image.new("RGB", (W, H)), e.box_t), [])
+
     def test_context_carries_goal_state_hurt_sounds_and_blocked_legs(self):
         g = make_game()
         g.actor.set_goal("Stay with Bob in the red shirt.")
