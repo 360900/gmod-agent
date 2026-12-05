@@ -57,6 +57,7 @@ class Executor:
         self.gaze: tuple | None = None
         self.fire: tuple | None = None
         self.stance = None
+        self.gaze_turned = -1e9              # when the eyes last turned or jumped to a spot
         self.asked: str | None = None        # whom the answer before this one wanted shot
         self.moved = None          # (walk, where, since when) the body has not moved on it
         self.tapped: dict[str, float] = {}
@@ -126,6 +127,13 @@ class Executor:
         if any(x is not None for x in (self.legs, self.gaze, self.fire, self.stance)):
             self.game.brain.cancel("all", owner=OWNER, why="a window of the game is open")
         self.legs = self.gaze = self.fire = self.stance = self.asked = self.moved = None
+        self.gaze_turned = -1e9
+
+    def gaze_text(self) -> str:
+        """Let the model inspect each new view instead of chaining turns into a spin."""
+        if time.monotonic() - self.gaze_turned < 1.5:
+            return "THE EYES JUST TURNED. look = keep and inspect this view before turning again."
+        return ""
 
     def _still(self) -> None:
         """Since when the body has not moved on the walk the actor ordered (see still_text).
@@ -221,6 +229,7 @@ class Executor:
             target = {"abs": (yaw_total + dyaw, max(-89.0, min(89.0, pitch + dpitch))), "label": look}
             it = brain.add("look", T.GAZE, P.MODEL, OWNER, target, {"once": True}, ttl=2, why=f"turn {look}")
             self.gaze = (("turn", look), it)
+            self.gaze_turned = time.monotonic()
             return it
         if look in ids:
             what = ("entity", ids[look], shooting)
@@ -242,6 +251,7 @@ class Executor:
             target = {"abs": (yaw_total + dyaw, max(-89.0, min(89.0, pitch + dpitch))), "label": "a spot"}
         it = brain.add("look", T.GAZE, P.MODEL, OWNER, target, {}, ttl=10, why="look at a spot")
         self.gaze = (("spot",), it)
+        self.gaze_turned = time.monotonic()
         return it
 
     def _trigger(self, a, ids, brain) -> None:
