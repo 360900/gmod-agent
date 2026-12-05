@@ -120,8 +120,12 @@ class Ways:
                 continue
             first = along(pts, 96.0)
             bearing = wrap(math.degrees(math.atan2(first[1] - feet[1], first[0] - feet[0])) - pose.yaw)
-            found.append((r, pts, length, bearing, any(w["action"] == "door" for w in res["waypoints"])))
-        found.sort(key=lambda f: (f[0] in self.visited, f[2]))          # new places first, then the near ones
+            ladder = any(w["action"] == "ladder" for w in res["waypoints"])
+            if not ladder:      # this way ends at the ladder's foot; the next look offers the climb
+                ladder = any(any(w["action"] == "ladder" for w in nav.path(pts[-1], regions[n]["center"]).get("waypoints", []))
+                             for n in regions[r]["neighbours"])
+            found.append((r, pts, length, bearing, any(w["action"] == "door" for w in res["waypoints"]), ladder))
+        found.sort(key=lambda f: (not f[5], f[0] in self.visited, f[2]))  # ladders, then new places, then near ones
         chosen, per_side = [], {}
         for f in found:
             s = side(f[3])
@@ -130,13 +134,13 @@ class Ways:
                 chosen.append(f)
         self.letters = {r: lab for r, lab in self.letters.items() if any(r == f[0] for f in chosen)}
         ways = []
-        for r, pts, length, bearing, door in chosen:
+        for r, pts, length, bearing, door, ladder in chosen:
             if r not in self.letters:
                 self.letters[r] = next(c for c in LETTERS if c not in self.letters.values())
             lab = self.letters[r]
             dz = regions[r]["center"][2] - feet[2]
             text = (f"{lab} = {side(bearing)}" + (", up" if dz > 40 else ", down" if dz < -40 else "")
-                    + (", through a door" if door else "") + f", {length * UNIT_M:.0f} m, "
+                    + (", through a door" if door else "") + (", ladder" if ladder else "") + f", {length * UNIT_M:.0f} m, "
                     + ("been there" if r in self.visited else "new"))
             ways.append(Way(lab, r, tuple(regions[r]["center"]), text, bearing, self._pixel(nav, pose, pts, length, frame)))
         return sorted(ways, key=lambda w: w.label)
