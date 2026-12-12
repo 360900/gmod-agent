@@ -114,7 +114,7 @@ Background knowledge:
 
 
 def system_text() -> str:
-    return SYSTEM + "\n\n".join((KNOWLEDGE / n).read_text().strip() for n in ("ttt.md", "server_rules.md", "persona.md"))
+    return SYSTEM + "\n\n".join((KNOWLEDGE / n).read_text(encoding="utf-8").strip() for n in ("ttt.md", "server_rules.md", "persona.md"))
 
 
 class Planner:
