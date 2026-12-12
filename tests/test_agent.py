@@ -2,6 +2,7 @@
 
 import io
 import json
+import sys
 import time
 import types
 import unittest
@@ -528,7 +529,7 @@ class PlannerTest(unittest.TestCase):
                 p = make_game().planner
                 p.model = "opencode-go/deepseek-v4.1-flash#low"
                 d = p._call(b"jpeg", "STATE: alive")
-                agent = (p._opencode / ".opencode" / "agents" / "planner.md").read_text()
+                agent = (p._opencode / ".opencode" / "agents" / "planner.md").read_text(encoding="utf-8")
             finally:
                 planner_mod.subprocess.Popen, planner_mod.state_dir, planner_mod.shutil.which = saved
         self.assertEqual(d, out)
@@ -636,6 +637,7 @@ class PlannerTest(unittest.TestCase):
         p.turn([])
         self.assertEqual(len(clicks), 1)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "cursor_free is only on the Linux focus guard")
     def test_a_still_cursor_in_a_window_is_nudged_to_see_whether_the_game_holds_the_mouse(self):
         from gmod_agent.game import FocusGuard
 
